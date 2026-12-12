@@ -1,0 +1,408 @@
+# encoding: UTF-8
+require 'sketchup.rb'
+require 'json'
+require 'fileutils'
+require 'securerandom'
+require 'base64'
+require 'net/http'
+require 'uri'
+require 'tmpdir'
+
+module ThreeSI
+  module Connector
+    extend self
+
+    EXECUTABLE_NAMES = ['3SI.exe'].freeze
+
+    def desktop_executable?(file)
+      File.file?(file) && EXECUTABLE_NAMES.any? { |name| File.basename(file).casecmp?(name) }
+    end
+
+    def desktop_executable
+      saved = Sketchup.read_default('ThreeSIConnector', 'executable', '')
+      return saved if desktop_executable?(saved)
+
+      roots = [File.join(ENV.fetch('LOCALAPPDATA'), 'Programs'), ENV['ProgramFiles']].compact
+      candidates = roots.flat_map do |root|
+        ['3SI'].flat_map do |folder|
+          EXECUTABLE_NAMES.map { |name| File.join(root, folder, name) }
+        end
+      end
+      candidate = candidates.find { |file| desktop_executable?(file) }
+      return candidate if candidate
+
+      selected = UI.openpanel('请选择已安装的 3SI 程序', roots.first, '3SI 程序|3SI.exe||')
+      return nil unless selected
+      unless desktop_executable?(selected)
+        raise '请选择安装目录中的 3SI.exe。'
+      end
+      Sketchup.write_default('ThreeSIConnector', 'executable', selected)
+      selected
+    end
+
+    def send_current_scene
+      return if @sending
+      @sending = true
+      handed_off = false
+      files = []
+      begin
+        model = Sketchup.active_model
+        raise '请先将当前 SketchUp 模型保存为 .skp，再连接 3SI。' if model.path.empty?
+        executable = desktop_executable
+        return unless executable
+
+        inbox = File.join(ENV.fetch('LOCALAPPDATA'), '3SI-Bridge', 'SketchUpBridge')
+        FileUtils.mkdir_p(inbox)
+        ticket = SecureRandom.uuid
+        glb = File.join(inbox, ticket + '.glb')
+        manifest = File.join(inbox, ticket + '.json')
+        files = [glb, manifest, manifest + '.pending']
+        source = File.realpath(model.path)
+
+        Sketchup.set_status_text('正在发送当前场景到 3SI…')
+        export_scene(model, glb)
+        write_result(manifest, scene_info(source))
+        pid = Process.spawn([executable, executable], "--threesi-sketchup=#{ticket}", chdir: File.dirname(executable))
+        Process.detach(pid)
+        handed_off = true
+        Sketchup.set_status_text('已发送，请在 3SI 查看接收结果。')
+      rescue StandardError => error
+        UI.messagebox("发送到 3SI 失败。\n#{error.message}")
+      ensure
+        files.each { |file| FileUtils.rm_f(file) } unless handed_off
+        @sending = false
+      end
+    end
+
+    def export_scene(model, output)
+      raise 'SketchUp 未能导出当前场景。请确认模型已保存，并使用支持 GLB 导出的 SketchUp 2025。' unless model.export(output, false) && File.file?(output)
+    end
+
+    def scene_info(source)
+      { version: 1, source: source, name: File.basename(source, File.extname(source)) }
+    end
+
+    def write_result(filename, data)
+      pending = filename + '.pending'
+      File.write(pending, JSON.generate(data), encoding: 'UTF-8')
+      File.rename(pending, filename)
+    ensure
+      FileUtils.rm_f(pending)
+    end
+
+    def job_active?(request, expires_at)
+      File.file?(request) && (Time.now.to_f * 1000) < expires_at
+    end
+
+    def same_source?(model, source)
+      !model.path.empty? && File.realpath(model.path).tr('\\', '/').casecmp?(source.tr('\\', '/'))
+    rescue SystemCallError
+      false
+    end
+
+    def run_requested_export(model, source, folder, request, expires_at)
+      glb = File.join(folder, 'scene.glb')
+      marker = File.join(folder, 'exporting')
+      begin
+        return unless job_active?(request, expires_at)
+        File.write(marker, '')
+        export_scene(model, glb)
+        write_result(File.join(folder, 'result.json'), scene_info(source)) if job_active?(request, expires_at)
+      rescue StandardError
+        write_result(File.join(folder, 'error.json'), { code: 'export' }) if job_active?(request, expires_at)
+      ensure
+        unless job_active?(request, expires_at)
+          FileUtils.rm_f([glb, marker])
+          Dir.rmdir(folder) rescue nil
+        end
+        active = Sketchup.active_model
+        Sketchup.quit if active == model && same_source?(active, source) && !active.modified?
+      end
+    end
+
+    def receive_path_request
+      folder = ENV.delete('THREE_SI_SKETCHUP_IMPORT_JOB')
+      return unless folder && File.basename(folder).match?(/\Apath-[A-Za-z0-9]{6}\z/)
+      request = File.join(folder, 'request.json')
+      return unless File.file?(request) && File.size(request) <= 16384
+      job = JSON.parse(File.read(request, encoding: 'UTF-8'))
+      source = job['source']
+      expires_at = job['expiresAt']
+      return unless job['version'] == 1 && source.is_a?(String) && expires_at.is_a?(Numeric) && job_active?(request, expires_at)
+      unless Sketchup.version.to_i == 25
+        write_result(File.join(folder, 'error.json'), { code: 'version' })
+        return
+      end
+
+      # A startup model can already be open before Ruby observers are registered.
+      ready_by = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
+      timer = UI.start_timer(0.25, true) do
+        model = Sketchup.active_model
+        if !job_active?(request, expires_at)
+          UI.stop_timer(timer)
+          Sketchup.quit if same_source?(model, source) && !model.modified?
+        elsif same_source?(model, source)
+          UI.stop_timer(timer)
+          run_requested_export(model, source, folder, request, expires_at)
+        elsif Process.clock_gettime(Process::CLOCK_MONOTONIC) >= ready_by
+          UI.stop_timer(timer)
+          write_result(File.join(folder, 'error.json'), { code: 'model' })
+        end
+      end
+    rescue StandardError => error
+      warn("3SI 无法读取导入任务：#{error.class}")
+    end
+
+    def bridge_info
+      bridge_file = File.join(ENV.fetch('LOCALAPPDATA'), '3SI-Bridge', 'dcc-bridge.json')
+      return nil unless File.file?(bridge_file)
+      data = JSON.parse(File.read(bridge_file, encoding: 'UTF-8'))
+      port = data['port'].to_i
+      token = data['token'].to_s.strip
+      return nil if port <= 0 || token.empty?
+      { port: port, token: token }
+    rescue StandardError
+      nil
+    end
+
+    def bridge_http(method, path, payload = nil, timeout = 4.0)
+      info = bridge_info
+      raise '未检测到运行中的 3SI 桌面端，请先打开 3SI Studio。' unless info
+
+      http = Net::HTTP.new('127.0.0.1', info[:port])
+      http.open_timeout = timeout
+      http.read_timeout = timeout
+      req = method == :post ? Net::HTTP::Post.new(path) : Net::HTTP::Get.new(path)
+      req['X-3SI-Bridge-Token'] = info[:token]
+      if payload
+        req['Content-Type'] = 'application/json; charset=utf-8'
+        req.body = JSON.generate(payload)
+      end
+      res = http.request(req)
+      raise "3SI 桥接返回状态 #{res.code}" unless res.code.to_i.between?(200, 299)
+      body = res.body.to_s.strip
+      body.empty? ? {} : JSON.parse(body)
+    end
+
+    def live_camera_info(view)
+      cam = view.camera
+      eye = cam.eye
+      target = cam.target
+      inch_to_m = 0.0254
+      pos = [(eye.x.to_f * inch_to_m).round(4), (eye.y.to_f * inch_to_m).round(4), (eye.z.to_f * inch_to_m).round(4)]
+      tgt = [(target.x.to_f * inch_to_m).round(4), (target.y.to_f * inch_to_m).round(4), (target.z.to_f * inch_to_m).round(4)]
+      fov = cam.perspective? ? cam.fov.to_f.round(2) : 35.0
+      w = [view.vpwidth.to_i, 320].max
+      h = [view.vpheight.to_i, 240].max
+      sig = "#{pos.join(',')}|#{tgt.join(',')}|#{fov}|#{w}x#{h}"
+      [{ name: 'SketchUp Viewport', fov: fov, position: pos, target: tgt, width: w, height: h }, sig]
+    rescue StandardError
+      [{ width: view.vpwidth.to_i, height: view.vpheight.to_i }, '']
+    end
+
+    def sync_live_viewport(silent: false)
+      return false if @live_syncing
+      @live_syncing = true
+      tmp_jpg = nil
+      begin
+        model = Sketchup.active_model
+        view = model&.active_view
+        raise '未找到可用的 SketchUp 视口。' unless view
+
+        w = [view.vpwidth.to_i, 320].max
+        h = [view.vpheight.to_i, 240].max
+        long_edge = [w, h].max
+        if long_edge > 1920
+          scale = 1920.0 / long_edge.to_f
+          w = [(w * scale).round, 320].max
+          h = [(h * scale).round, 240].max
+        end
+
+        tmp_jpg = File.join(Dir.tmpdir, "threesi_su_#{SecureRandom.hex(6)}.jpg")
+        ok = view.write_image(
+          filename: tmp_jpg,
+          width: w,
+          height: h,
+          antialias: true,
+          compression: 0.92
+        )
+        raise 'SketchUp 视口抓图失败。' unless ok && File.file?(tmp_jpg) && File.size(tmp_jpg) > 64
+
+        b64 = Base64.strict_encode64(File.binread(tmp_jpg))
+        camera_hash, sig = live_camera_info(view)
+        camera_hash[:width] = w
+        camera_hash[:height] = h
+        scene_name = model.path.empty? ? (model.title.to_s.strip.empty? ? 'SketchUpScene' : model.title) : File.basename(model.path, File.extname(model.path))
+
+        payload = {
+          provider: 'sketchup',
+          sceneName: scene_name,
+          sourcePath: model.path.to_s,
+          version: "SketchUp #{Sketchup.version}",
+          capabilities: ['viewport', 'camera'],
+          camera: camera_hash,
+          image: "data:image/jpeg;base64,#{b64}"
+        }
+        bridge_http(:post, '/v1/dcc/viewport', payload, 6.0)
+        @last_live_sig = sig
+        @last_live_push = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        Sketchup.set_status_text("3SI 实时视口已同步 (#{Time.now.strftime('%H:%M:%S')})")
+        true
+      rescue StandardError => error
+        Sketchup.set_status_text("3SI 实时同步失败：#{error.message}")
+        UI.messagebox("实时同步到 3SI 失败。\n#{error.message}") unless silent
+        false
+      ensure
+        FileUtils.rm_f(tmp_jpg) if tmp_jpg
+        @live_syncing = false
+      end
+    end
+
+    def toggle_live_follow
+      if @live_follow
+        @live_follow = false
+        if @live_follow_timer
+          UI.stop_timer(@live_follow_timer)
+          @live_follow_timer = nil
+        end
+        Sketchup.set_status_text('已关闭 3SI 实时跟随。')
+        return
+      end
+
+      return unless sync_live_viewport(silent: false)
+      @live_follow = true
+      @pending_live_sig = nil
+      @live_sig_changed_at = nil
+      @live_follow_timer = UI.start_timer(0.35, true) do
+        next unless @live_follow && !@live_syncing
+        view = Sketchup.active_model&.active_view
+        next unless view
+        _, sig = live_camera_info(view)
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        if sig != @last_live_sig
+          if sig != @pending_live_sig
+            @pending_live_sig = sig
+            @live_sig_changed_at = now
+          elsif @live_sig_changed_at && (now - @live_sig_changed_at) >= 0.35 && (now - (@last_live_push || 0.0)) >= 0.45
+            @pending_live_sig = nil
+            @live_sig_changed_at = nil
+            sync_live_viewport(silent: true)
+          end
+        else
+          @pending_live_sig = nil
+          @live_sig_changed_at = nil
+        end
+      end
+      Sketchup.set_status_text('已开启 3SI 实时跟随（镜头移动自动同步）。')
+    end
+
+    def live_follow_active?
+      @live_follow == true
+    end
+
+    def start_remote_command_poll
+      return if @remote_poll_timer
+      @poll_fail_count = 0
+      @poll_next_at = 0.0
+      @remote_poll_timer = UI.start_timer(1.2, true) do
+        next if @live_syncing || @polling_cmd
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        next if now < (@poll_next_at || 0.0)
+        info = bridge_info
+        next unless info
+        @polling_cmd = true
+
+        url = "http://127.0.0.1:#{info[:port]}/v1/dcc/commands/poll?provider=sketchup"
+        if defined?(Sketchup::Http::Request)
+          req = Sketchup::Http::Request.new(url, Sketchup::Http::GET)
+          req.headers = { 'X-3SI-Bridge-Token' => info[:token] }
+          req.start do |_request, response|
+            @polling_cmd = false
+            if response.status_code.to_i.between?(200, 299)
+              @poll_fail_count = 0
+              body = response.body.to_s.strip
+              res = body.empty? ? {} : (JSON.parse(body) rescue {})
+              cmd = res.is_a?(Hash) ? res['command'] : nil
+              if cmd.is_a?(Hash) && cmd['id']
+                handle_remote_command(cmd)
+              end
+            else
+              @poll_fail_count = (@poll_fail_count || 0) + 1
+              backoff = [@poll_fail_count * 2.0, 10.0].min
+              @poll_next_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + backoff
+            end
+          end
+        else
+          begin
+            res = bridge_http(:get, '/v1/dcc/commands/poll?provider=sketchup', nil, 0.5)
+            @poll_fail_count = 0
+            cmd = res.is_a?(Hash) ? res['command'] : nil
+            handle_remote_command(cmd) if cmd.is_a?(Hash) && cmd['id']
+          rescue StandardError
+            @poll_fail_count = (@poll_fail_count || 0) + 1
+            backoff = [@poll_fail_count * 2.0, 10.0].min
+            @poll_next_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + backoff
+          ensure
+            @polling_cmd = false
+          end
+        end
+      end
+    end
+
+    def handle_remote_command(cmd)
+      if cmd['action'] == 'capture_viewport'
+        ok = sync_live_viewport(silent: true)
+        bridge_http(:post, '/v1/dcc/commands/result', {
+          id: cmd['id'],
+          ok: ok,
+          error: ok ? nil : 'SketchUp 视口抓图失败'
+        }, 2.0)
+      else
+        bridge_http(:post, '/v1/dcc/commands/result', {
+          id: cmd['id'],
+          ok: false,
+          error: "暂不支持的指令：#{cmd['action']}"
+        }, 2.0)
+      end
+    rescue StandardError
+      # Ignore transient post-result failures.
+    end
+
+    unless file_loaded?(__FILE__)
+      command = UI::Command.new('导出模型到 3SI') { send_current_scene }
+      command.tooltip = '导出模型到 3SI（3D 视口）'
+      command.status_bar_text = '发送当前模型和贴图到 3SI 3D 视口。再次发送会更新同一个渲染项目。'
+      command.small_icon = File.join(__dir__, 'toolbar.png')
+      command.large_icon = command.small_icon
+
+      live_sync_cmd = UI::Command.new('同步当前视口到 3SI') { sync_live_viewport(silent: false) }
+      live_sync_cmd.tooltip = '同步当前视口到 3SI（实时画面）'
+      live_sync_cmd.status_bar_text = '免导出，直接将当前 SketchUp 视口画面同步到 3SI Studio 进行 AI 渲染。'
+      live_sync_cmd.small_icon = command.small_icon
+      live_sync_cmd.large_icon = command.large_icon
+
+      live_follow_cmd = UI::Command.new('3SI 实时跟随镜头') { toggle_live_follow }
+      live_follow_cmd.tooltip = '开启/关闭 3SI 实时跟随（自动同步镜头）'
+      live_follow_cmd.status_bar_text = '开启后，转动 SketchUp 镜头会自动同步最新画面到 3SI Studio。'
+      live_follow_cmd.small_icon = command.small_icon
+      live_follow_cmd.large_icon = command.large_icon
+      live_follow_cmd.set_validation_proc { live_follow_active? ? MF_CHECKED : MF_ENABLED }
+
+      submenu = UI.menu('Extensions').add_submenu('3SI Studio')
+      submenu.add_item(live_sync_cmd)
+      submenu.add_item(live_follow_cmd)
+      submenu.add_separator
+      submenu.add_item(command)
+
+      toolbar = UI::Toolbar.new('3SI')
+      toolbar.add_item(live_sync_cmd)
+      toolbar.add_item(live_follow_cmd)
+      toolbar.add_separator
+      toolbar.add_item(command)
+      toolbar.get_last_state == TB_NEVER_SHOWN ? toolbar.show : toolbar.restore
+      receive_path_request
+      start_remote_command_poll
+      file_loaded(__FILE__)
+    end
+  end
+end

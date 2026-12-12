@@ -1,0 +1,920 @@
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell } = require('electron');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { mkdirSync } = require('node:fs');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { desktopBackend } = require('./backend.cjs');
+const { createTrialClient } = require('./trial-client.cjs');
+const trialConfig = require('./trial-config.cjs');
+const { createSketchUpInbox, createSketchUpPathRunner, sketchUpTicket } = require('./sketchup.cjs');
+const { createDccBridge } = require('./dcc-bridge.cjs');
+const { createMobileCameraBridge } = require('./mobile-camera-bridge.cjs');
+const { codexBridge } = require('./codex-agent.cjs');
+const { claudeBridge } = require('./claude-agent.cjs');
+const { findClaudeExecutables } = require('./claude-installation.cjs');
+const { codeBuddyBridge } = require('./codebuddy-agent.cjs');
+const { antigravityBridge, findAntigravityDesktop } = require('./antigravity-agent.cjs');
+const { localAgents, manualAgentExecutable, agentLoginScript, runAgentInstaller } = require('./agent-installation.cjs');
+const { purposes, serviceOptions, validChoice, seedanceBaseUrl, seedanceModels,
+  googleBaseUrl, googleModels, openAiBaseUrl, openAiModels, magiBaseUrl, magiModel } = require('./image-services.cjs');
+
+const staticDir = path.join(__dirname, '../../three-app/dist');
+const commercialMode = process.env.THREE_SI_COMMERCIAL_MODE === '1';
+const themeModes = ['system', 'light', 'dark'];
+const sketchUpInbox = process.env.THREE_SI_SKETCHUP_INBOX
+  || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge', 'SketchUpBridge');
+const sketchup = createSketchUpInbox(sketchUpInbox);
+const maxInbox = createSketchUpInbox(process.env.THREE_SI_3DS_MAX_INBOX
+  || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge', '3dsMaxBridge'), '3ds-max');
+const blenderInbox = createSketchUpInbox(process.env.THREE_SI_BLENDER_INBOX
+  || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge', 'BlenderBridge'), 'blender');
+const serviceDefaults = {
+  render: { baseUrl: '', model: 'gemini-3-pro-image-preview' },
+  gpt: { baseUrl: '', model: 'gpt-image-2' },
+  openai: { baseUrl: openAiBaseUrl, model: openAiModels[0] },
+  google: { baseUrl: googleBaseUrl, model: googleModels[0] },
+  analysis: { baseUrl: '', model: 'gpt-4o' },
+  seedance: { baseUrl: seedanceBaseUrl, model: seedanceModels[0] },
+  magi: { baseUrl: magiBaseUrl, model: magiModel },
+  agent: { baseUrl: '', model: 'gpt-4o' },
+};
+
+const testProfile = process.env.THREE_SI_DESKTOP_PROFILE;
+if (testProfile) {
+  const profile = path.resolve(testProfile);
+  for (const [name, folder] of [['userData', profile], ['sessionData', path.join(profile, 'chromium')]]) {
+    mkdirSync(folder, { recursive: true });
+    app.setPath(name, folder);
+  }
+}
+
+let window;
+let backend;
+let dccBridge;
+let mobileCameraBridge;
+let origin;
+let preferences;
+let preferencesFile;
+let nativeWorker;
+let trial;
+let defaultProjectFolder;
+let codex;
+let codexAccount;
+let claude;
+let claudeStatus = { state: 'unchecked' };
+let codeBuddy;
+let codeBuddyStatus = { state: 'unchecked' };
+let antigravity;
+let antigravityStatus = { state: 'unchecked' };
+let writeQueue = Promise.resolve();
+
+function serializeChange(operation) {
+  const result = writeQueue.then(operation);
+  writeQueue = result.catch(() => {});
+  return result;
+}
+
+async function savePreferences(next) {
+  const pending = preferencesFile + '.pending';
+  await fs.writeFile(pending, JSON.stringify(next), 'utf8');
+  await fs.rename(pending, preferencesFile);
+  preferences = next;
+}
+
+function normalizedUrl(input) {
+  let url;
+  try { url = new URL(String(input).trim()); } catch {
+    throw new Error('请输入有效的服务地址。');
+  }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('服务地址请使用不含账号、密钥或查询参数的 HTTP 或 HTTPS 地址。');
+  }
+  if (url.href.length > 2048) throw new Error('服务地址过长。');
+  return url.href.replace(/\/+$/, '');
+}
+
+async function findSketchUpExecutable() {
+  const standard = process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'SketchUp', 'SketchUp 2025', 'SketchUp.exe');
+  for (const candidate of [preferences.sketchUpExecutable, standard]) {
+    if (typeof candidate === 'string' && path.isAbsolute(candidate) && path.basename(candidate).toLowerCase() === 'sketchup.exe'
+      && (await fs.stat(candidate).catch(() => null))?.isFile()) return candidate;
+  }
+  return null;
+}
+
+async function publicSettings() {
+  const projectParent = preferences.projectParent ?? preferences.folder;
+  const drive = await fs.statfs(projectParent).catch(() => null);
+  const services = Object.fromEntries(Object.entries(serviceDefaults).map(([kind, fallback]) => {
+    if (commercialMode) {
+      return [kind, { baseUrl: '', model: '', last4: null, configured: false }];
+    }
+    const saved = preferences.services[kind];
+    return [kind, {
+      baseUrl: saved?.baseUrl ?? fallback.baseUrl,
+      model: saved?.model ?? fallback.model,
+      last4: saved?.last4 ?? null,
+      configured: Boolean(saved?.encryptedKey),
+    }];
+  }));
+  const serviceAssignments = commercialMode
+    ? Object.fromEntries(
+        Object.entries(preferences.serviceAssignments ?? {})
+          .filter(([, choice]) => choice && choice.serviceId === '3si-cloud'),
+      )
+    : { ...preferences.serviceAssignments };
+  if (!commercialMode) {
+    for (const purpose of ['render', 'analysis']) {
+      if (!Object.hasOwn(serviceAssignments, purpose) && services[purpose].configured) {
+        serviceAssignments[purpose] = { serviceId: purpose, model: services[purpose].model };
+      }
+    }
+  }
+  return {
+    version: app.getVersion(), folder: projectParent, services, nativeSkp: Boolean(nativeWorker),
+    commercialMode,
+    freeBytes: drive ? drive.bsize * drive.bavail : null,
+    theme: nativeTheme.themeSource,
+    isDefaultFolder: sameFolder(projectParent, defaultProjectFolder),
+    sketchUpExecutable: nativeWorker ? null : await findSketchUpExecutable(),
+    codex: commercialMode
+      ? { enabled: false, connected: false, email: null, plan: null, usage: [] }
+      : { enabled: preferences.codex === true, connected: Boolean(codexAccount), email: codexAccount?.email ?? null,
+        plan: codexAccount?.plan ?? null, usage: codexAccount?.usage ?? [] },
+    claude: commercialMode ? { state: 'unchecked' } : claudeStatus,
+    codebuddy: commercialMode
+      ? { state: 'unchecked', enabled: false }
+      : { ...codeBuddyStatus, enabled: preferences.codebuddy === true && codeBuddyStatus.state === 'connected' },
+    antigravity: commercialMode
+      ? { state: 'unchecked', enabled: false, desktopFound: false }
+      : { ...antigravityStatus, enabled: preferences.antigravity === true && antigravityStatus.state === 'connected',
+        desktopFound: !antigravityStatus.version && await findAntigravityDesktop() },
+    agentPrograms: commercialMode
+      ? {}
+      : Object.fromEntries(Object.keys(localAgents).filter(id => preferences.agentPrograms?.[id])
+        .map(id => [id, path.basename(preferences.agentPrograms[id])])),
+    agentInstallCommands: commercialMode
+      ? {}
+      : Object.fromEntries(Object.entries(localAgents).map(([id, definition]) => [id, definition.install])),
+    agentModels: commercialMode ? {} : (preferences.agentModels ?? {}),
+    imageServices: commercialMode
+      ? []
+      : serviceOptions(preferences).map(profile => {
+        const saved = services[profile.id];
+        return saved ? { ...profile, baseUrl: saved.baseUrl, last4: saved.last4, preferredModel: saved.model } : profile;
+      }),
+    serviceAssignments,
+  };
+}
+
+function sameFolder(left, right) {
+  return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
+}
+
+async function changeProjectFolder(folder) {
+  if (sameFolder(folder, preferences.projectParent ?? preferences.folder)) return false;
+  await fs.mkdir(folder, { recursive: true });
+  await savePreferences({ ...preferences, projectParent: folder });
+  return true;
+}
+
+async function getService(kind) {
+  if (commercialMode) return null;
+  const saved = preferences.services[kind] ?? preferences.imageServices?.[kind];
+  if (!saved?.encryptedKey) return null;
+  try {
+    const { result: apiKey } = await safeStorage.decryptStringAsync(Buffer.from(saved.encryptedKey, 'base64'));
+    return { baseUrl: saved.baseUrl, model: saved.model, apiKey };
+  } catch {
+    throw new Error('无法读取此服务的密钥，请在设置中重新填写。');
+  }
+}
+
+async function resolveImageService(purpose, choice) {
+  if (commercialMode) return null;
+  const profile = validChoice(preferences, purpose, choice);
+  if (!profile) return null;
+  const service = await getService(profile.id);
+  return service && { ...service, id: profile.id, name: profile.name, model: choice.model, protocol: profile.protocol };
+}
+
+async function encryptedCredentials(inputKey, baseUrl, previous) {
+  const apiKey = String(inputKey || '').trim().replace(/^Bearer\s+/i, '');
+  if (!apiKey) {
+    if (!previous?.encryptedKey) throw new Error('请填写 API Key。');
+    if (baseUrl !== previous.baseUrl) throw new Error('更换服务地址时，请重新填写该地址的 API Key。');
+    return { encryptedKey: previous.encryptedKey, last4: previous.last4 };
+  }
+  if (apiKey.length < 4 || apiKey.length > 4096 || /[\s\x00-\x1F\x7F]/.test(apiKey)) throw new Error('请粘贴完整的 API Key。');
+  if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Windows 密钥保护暂不可用。');
+  return { encryptedKey: (await safeStorage.encryptStringAsync(apiKey)).toString('base64'), last4: apiKey.slice(-4) };
+}
+
+function allowRenderer(channel, listener) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!window || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame
+      || new URL(event.senderFrame.url).origin !== origin) {
+      return { error: '当前页面无法使用桌面设置。' };
+    }
+    try {
+      return { value: await listener(...args) };
+    } catch (error) {
+      return { error: error.message || '无法完成操作。' };
+    }
+  });
+}
+
+async function locateAgent(id) {
+  const manual = preferences.agentPrograms?.[id];
+  if (manual) {
+    const executable = await manualAgentExecutable(id, manual);
+    return executable && { executable };
+  }
+  return localAgents[id].locate();
+}
+
+async function refreshAgent(id) {
+  if (id === 'codex') {
+    codexAccount = await codex.account(AbortSignal.timeout(25000));
+    await savePreferences({ ...preferences, codex: true });
+  } else if (id === 'claude') {
+    claudeStatus = await claude.status(AbortSignal.timeout(12000)).catch(() => ({ state: 'unavailable' }));
+    await savePreferences({ ...preferences, claude: claudeStatus.state === 'connected' });
+  } else {
+    const bridge = id === 'antigravity' ? antigravity : codeBuddy;
+    const status = await bridge.status(AbortSignal.timeout(18000)).catch(() => ({ state: 'unavailable' }));
+    if (id === 'antigravity') antigravityStatus = status;
+    else codeBuddyStatus = status;
+    await savePreferences({ ...preferences, [id]: status.state === 'connected' });
+  }
+  return publicSettings();
+}
+
+function registerSettings() {
+  const ensureTrialActive = async () => {
+    if (trial) await trial.requireActive();
+  };
+  const assertNotCommercial = () => {
+    if (commercialMode) throw new Error('正式版仅支持 3SI 官方云服务。');
+  };
+  if (trial) {
+    allowRenderer('desktop:trial-status', () => trial.status());
+    allowRenderer('desktop:trial-usage', async () => { await ensureTrialActive(); return trial.getUsage(); });
+    allowRenderer('desktop:trial-charge-feature', async (body) => { await ensureTrialActive(); return trial.chargeFeature(body); });
+    allowRenderer('desktop:trial-send-code', (email) => trial.sendEmailCode(email));
+    allowRenderer('desktop:trial-connect', (purpose, input) => serializeChange(() => trial.connect(purpose, input)));
+    allowRenderer('desktop:trial-disconnect', () => serializeChange(() => trial.disconnect()));
+  } else {
+    allowRenderer('desktop:trial-status', () => ({ required: false }));
+  }
+  allowRenderer('desktop:settings', () => serializeChange(async () => {
+    if (!commercialMode && preferences.codex && codexAccount === undefined) {
+      codexAccount = await codex.account(AbortSignal.timeout(8000)).catch(() => null);
+    }
+    return publicSettings();
+  }));
+  allowRenderer('desktop:save-image-service', (id, input) => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    const entries = preferences.imageServices ?? {};
+    if (id !== null && (!Object.hasOwn(entries, id) || !id.startsWith('custom-'))) throw new Error('服务不存在。');
+    const name = String(input.name ?? '').trim();
+    const protocol = input.protocol;
+    const available = protocol === 'video' ? ['video'] : protocol === 'vision' ? ['analysis'] : protocol === 'gemini' ? ['render', 'generate', 'edit']
+      : protocol === 'gpt' ? ['render', 'generate', 'edit', 'analysis'] : [];
+    const selected = Array.isArray(input.purposes) ? [...new Set(input.purposes)] : [];
+    const models = Array.isArray(input.models) ? [...new Set(input.models.map(model => String(model).trim()))] : [];
+    if (!name || name.length > 60 || !selected.length || selected.some(purpose => !available.includes(purpose)) ||
+      !models.length || models.length > 30 || models.some(model => !model || model.length > 120 || /\s/.test(model))) {
+      throw new Error('请填写服务名称、有效模型和至少一种支持的用途。');
+    }
+    const baseUrl = normalizedUrl(input.baseUrl);
+    const credentials = await encryptedCredentials(input.apiKey, baseUrl, entries[id]);
+    const key = id ?? 'custom-' + randomUUID();
+    await savePreferences({ ...preferences, imageServices: { ...entries,
+      [key]: { name, baseUrl, protocol, models, purposes: selected, ...credentials },
+    } });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:set-service-assignment', (purpose, choice) => serializeChange(async () => {
+    await ensureTrialActive();
+    const isCloudChoice = choice && choice.serviceId === '3si-cloud' && typeof choice.model === 'string' && choice.model.trim().length > 0 && choice.model.length <= 160;
+    if (commercialMode && choice !== null && !isCloudChoice) {
+      throw new Error('正式版仅支持 3SI 官方云服务。');
+    }
+    if (!purposes.includes(purpose) || (choice !== null && !isCloudChoice && !validChoice(preferences, purpose, choice))) {
+      throw new Error('请选择支持该用途且已配置的服务模型。');
+    }
+    await savePreferences({ ...preferences, serviceAssignments: { ...preferences.serviceAssignments, [purpose]: choice } });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:detect-claude', () => serializeChange(async () => { assertNotCommercial(); await ensureTrialActive(); return refreshAgent('claude'); }));
+  allowRenderer('desktop:disconnect-claude', () => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    await savePreferences({ ...preferences, claude: false });
+    claude.clearUsage();
+    claudeStatus = { state: 'unchecked' };
+    return publicSettings();
+  }));
+  allowRenderer('desktop:claude-usage', () => { assertNotCommercial(); return shell.openExternal('https://claude.ai/settings/usage'); });
+  allowRenderer('desktop:connect-codebuddy', () => serializeChange(async () => { assertNotCommercial(); await ensureTrialActive(); return refreshAgent('codebuddy'); }));
+  allowRenderer('desktop:disconnect-codebuddy', () => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    await savePreferences({ ...preferences, codebuddy: false });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:connect-antigravity', () => serializeChange(async () => { assertNotCommercial(); await ensureTrialActive(); return refreshAgent('antigravity'); }));
+  allowRenderer('desktop:disconnect-antigravity', () => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    await savePreferences({ ...preferences, antigravity: false });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:agent-install', async (id) => { assertNotCommercial(); await ensureTrialActive(); return runAgentInstaller(id, app.getPath('userData'), file => shell.openPath(file)); });
+  allowRenderer('desktop:agent-login', async (id) => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    if (!Object.hasOwn(localAgents, id)) throw new Error('此智能体使用 API Key 登录。');
+    const command = await locateAgent(id);
+    if (!command) throw new Error(`请先安装官方连接组件（${localAgents[id].binary}）。`);
+    const folder = path.join(app.getPath('userData'), 'agent-login');
+    await fs.mkdir(folder, { recursive: true });
+    const file = path.join(folder, id + '.cmd');
+    await fs.writeFile(file, agentLoginScript(command, localAgents[id].login), 'ascii');
+    const error = await shell.openPath(file);
+    if (error) throw new Error('无法打开终端，请从官方安装说明进入登录。');
+  });
+  allowRenderer('desktop:agent-program', (id, reset = false) => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    if (!Object.hasOwn(localAgents, id)) throw new Error('此智能体没有本机组件。');
+    const programs = { ...preferences.agentPrograms };
+    if (reset === true) delete programs[id];
+    else {
+      const definition = localAgents[id];
+      const choice = await dialog.showOpenDialog(window, { title: `选择 ${definition.binary}`, properties: ['openFile'],
+        filters: [{ name: 'Windows 可执行程序', extensions: ['exe'] }] });
+      if (choice.canceled) return publicSettings();
+      const executable = await manualAgentExecutable(id, choice.filePaths[0]);
+      if (!executable) throw new Error(`请选择已安装的官方 ${definition.binary}。`);
+      programs[id] = executable;
+    }
+    await savePreferences({ ...preferences, agentPrograms: programs, [id]: false });
+    if (id === 'codex') codexAccount = null;
+    if (id === 'claude') claudeStatus = { state: 'unchecked' };
+    if (id === 'codebuddy') codeBuddyStatus = { state: 'unchecked' };
+    if (id === 'antigravity') antigravityStatus = { state: 'unchecked' };
+    return publicSettings();
+  }));
+  allowRenderer('desktop:agent-model', (id, model) => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    const status = id === 'antigravity' ? antigravityStatus : id === 'codebuddy' ? codeBuddyStatus : null;
+    if (status?.state !== 'connected' || (model !== '' && !status.models.some(item => item.id === model))) {
+      throw new Error('请先重新检测，再选择已返回的模型。');
+    }
+    await savePreferences({ ...preferences, agentModels: { ...preferences.agentModels, [id]: model } });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:official-api-keys', (kind) => {
+    assertNotCommercial();
+    const pages = { openai: 'https://platform.openai.com/api-keys', google: 'https://aistudio.google.com/api-keys',
+      magi: 'https://platform.sand.ai/app/keys/' };
+    if (!Object.hasOwn(pages, kind)) throw new Error('没有此服务的密钥页面。');
+    return shell.openExternal(pages[kind]);
+  });
+  allowRenderer('desktop:connect-codex', () => serializeChange(async () => { assertNotCommercial(); await ensureTrialActive(); return refreshAgent('codex'); }));
+  allowRenderer('desktop:disconnect-codex', () => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    await savePreferences({ ...preferences, codex: false });
+    codexAccount = null;
+    return publicSettings();
+  }));
+  allowRenderer('desktop:next-sketchup', async () => { await ensureTrialActive(); return await sketchup.next() ?? await maxInbox.next() ?? await blenderInbox.next(); });
+  allowRenderer('desktop:dismiss-sketchup', async (id, provider) => { await ensureTrialActive(); return (provider === '3ds-max' ? maxInbox : provider === 'blender' ? blenderInbox : sketchup).finish(id); });
+  allowRenderer('desktop:choose-sketchup', () => serializeChange(async () => {
+    await ensureTrialActive();
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择 SketchUp 2025 安装程序中的 SketchUp.exe',
+      defaultPath: await findSketchUpExecutable() || undefined,
+      properties: ['openFile'], filters: [{ name: 'SketchUp 程序', extensions: ['exe'] }],
+    });
+    if (result.canceled) return publicSettings();
+    const executable = await fs.realpath(result.filePaths[0]);
+    if (path.basename(executable).toLowerCase() !== 'sketchup.exe' || !(await fs.stat(executable)).isFile()) {
+      throw new Error('请选择 SketchUp 2025 安装文件夹里的 SketchUp.exe。');
+    }
+    await savePreferences({ ...preferences, sketchUpExecutable: executable });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:set-theme', (theme) => serializeChange(async () => {
+    if (!themeModes.includes(theme)) throw new Error('请选择有效的主题。');
+    await savePreferences({ ...preferences, theme });
+    nativeTheme.themeSource = theme;
+    return publicSettings();
+  }));
+  allowRenderer('desktop:save-service', (kind, input) => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    if (!Object.hasOwn(serviceDefaults, kind)) throw new Error('该服务不存在。');
+    const previous = preferences.services[kind];
+    const fixed = ['seedance', 'openai', 'google', 'magi'].includes(kind);
+    const baseUrl = fixed ? serviceDefaults[kind].baseUrl : normalizedUrl(input.baseUrl);
+    const model = fixed || kind === 'gpt' ? serviceDefaults[kind].model : String(input.model || serviceDefaults[kind].model).trim();
+    if (kind === 'render' && !['gemini-3-pro-image-preview', 'gemini-3.1-flash-image-preview', 'gemini-2.5-flash-image'].includes(model)) {
+      throw new Error('请选择支持的 Gemini 图像模型。');
+    }
+    if (model.length > 120 || !model) throw new Error('请输入有效的模型名称。');
+    const credentials = await encryptedCredentials(input.apiKey, baseUrl, previous);
+    const serviceAssignments = { ...preferences.serviceAssignments };
+    if ((kind === 'render' || kind === 'analysis') && !previous?.encryptedKey && !Object.hasOwn(serviceAssignments, kind)) {
+      serviceAssignments[kind] = null;
+    }
+    await savePreferences({ ...preferences, serviceAssignments,
+      services: { ...preferences.services, [kind]: { baseUrl, model, ...credentials } } });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:clear-service', (kind) => serializeChange(async () => {
+    assertNotCommercial();
+    await ensureTrialActive();
+    const custom = preferences.imageServices;
+    if (typeof kind === 'string' && kind.startsWith('custom-') && custom && Object.hasOwn(custom, kind)) {
+      await savePreferences({ ...preferences, imageServices: { ...custom, [kind]: { ...custom[kind], encryptedKey: null, last4: null } } });
+      return publicSettings();
+    }
+    if (!Object.hasOwn(serviceDefaults, kind)) throw new Error('该服务不存在。');
+    const services = { ...preferences.services };
+    if (services[kind]) services[kind] = { ...services[kind], encryptedKey: null, last4: null };
+    await savePreferences({ ...preferences, services });
+    return publicSettings();
+  }));
+  allowRenderer('desktop:open-folder', async () => {
+    await ensureTrialActive();
+    const error = await shell.openPath(preferences.projectParent ?? preferences.folder);
+    if (error) throw new Error('无法打开项目目录。');
+  });
+  allowRenderer('desktop:open-skills-folder', async () => {
+    await ensureTrialActive();
+    const dir = path.join(preferences.folder, 'skills');
+    await fs.mkdir(dir, { recursive: true });
+    const error = await shell.openPath(dir);
+    if (error) throw new Error('无法打开技能目录。');
+  });
+  const resolvePluginsDir = () => (app.isPackaged
+    ? path.join(process.resourcesPath, 'plugins')
+    : path.resolve(__dirname, '../../plugins'));
+  allowRenderer('desktop:open-plugins-folder', async () => {
+    await ensureTrialActive();
+    const dir = resolvePluginsDir();
+    const error = await shell.openPath(dir);
+    if (error) throw new Error('无法打开插件目录。');
+  });
+  // 清理旧版插件：早期版本的插件文件名带有旧品牌名，升级或卸载时一并删除，避免新旧两套插件同时加载。
+  const LEGACY_PLUGIN_FILES = {
+    sketchup: [['yian_3d_connector.rb', false], ['yian_3d_connector', true]],
+    blender: ['yian_3d_bridge.py'],
+    maxStartup: ['yian-3d-connector.ms', 'yian-3d-live-bridge.ms'],
+    maxMacros: /^Yian ?3D-Yian3D_.+\.mcr$/i,
+  };
+  const removePath = async (target, recursive = false) => {
+    if (!(await fs.stat(target).catch(() => null))) return false;
+    await fs.rm(target, { recursive, force: true }).catch(() => {});
+    return true;
+  };
+  const removeMaxMacros = async (macrosDir, pattern) => {
+    let removedAny = false;
+    for (const name of await fs.readdir(macrosDir).catch(() => [])) {
+      if (pattern.test(name) && await removePath(path.join(macrosDir, name))) removedAny = true;
+    }
+    return removedAny;
+  };
+  const removeLegacyPlugins = {
+    async sketchup(pluginsFolder) {
+      let removedAny = false;
+      for (const [name, recursive] of LEGACY_PLUGIN_FILES.sketchup) {
+        if (await removePath(path.join(pluginsFolder, name), recursive)) removedAny = true;
+      }
+      return removedAny;
+    },
+    async blender(addonsFolder) {
+      let removedAny = false;
+      for (const name of LEGACY_PLUGIN_FILES.blender) {
+        if (await removePath(path.join(addonsFolder, name))) removedAny = true;
+      }
+      return removedAny;
+    },
+    async max(scriptsFolder, macrosFolder) {
+      let removedAny = false;
+      for (const name of LEGACY_PLUGIN_FILES.maxStartup) {
+        if (await removePath(path.join(scriptsFolder, 'startup', name))) removedAny = true;
+      }
+      if (await removeMaxMacros(macrosFolder, LEGACY_PLUGIN_FILES.maxMacros)) removedAny = true;
+      return removedAny;
+    },
+  };
+  allowRenderer('desktop:install-dcc-plugins', async () => {
+    await ensureTrialActive();
+    const pluginsDir = resolvePluginsDir();
+    const installed = [];
+    const notFound = [];
+    const appData = process.env.APPDATA || app.getPath('appData');
+    const localAppData = process.env.LOCALAPPDATA || appData;
+
+    // 1. SketchUp (all installed 202x versions)
+    let suCount = 0;
+    const suRoot = path.join(appData, 'SketchUp');
+    const suDirs = await fs.readdir(suRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of suDirs) {
+      if (!entry.isDirectory() || !/^SketchUp\s+\d+/i.test(entry.name)) continue;
+      const targetPlugins = path.join(suRoot, entry.name, 'SketchUp', 'Plugins');
+      if (!(await fs.stat(targetPlugins).catch(() => null))?.isDirectory()) continue;
+      await removeLegacyPlugins.sketchup(targetPlugins);
+      const srcRb = path.join(pluginsDir, 'sketchup', 'threesi_sketchup.rb');
+      const srcDir = path.join(pluginsDir, 'sketchup', 'threesi_sketchup');
+      if ((await fs.stat(srcRb).catch(() => null))?.isFile()) {
+        await fs.copyFile(srcRb, path.join(targetPlugins, 'threesi_sketchup.rb'));
+      }
+      if ((await fs.stat(srcDir).catch(() => null))?.isDirectory()) {
+        await fs.cp(srcDir, path.join(targetPlugins, 'threesi_sketchup'), { recursive: true, force: true });
+      }
+      installed.push(entry.name);
+      suCount += 1;
+    }
+    if (!suCount) notFound.push('SketchUp');
+
+    // 2. Blender (all installed versions)
+    let blCount = 0;
+    const blRoot = path.join(appData, 'Blender Foundation', 'Blender');
+    const blDirs = await fs.readdir(blRoot, { withFileTypes: true }).catch(() => []);
+    const srcBl = path.join(pluginsDir, 'blender', 'threesi_blender.py');
+    if ((await fs.stat(srcBl).catch(() => null))?.isFile()) {
+      for (const entry of blDirs) {
+        if (!entry.isDirectory() || !/^\d+\.\d+/.test(entry.name)) continue;
+        const addonsDir = path.join(blRoot, entry.name, 'scripts', 'addons');
+        await fs.mkdir(addonsDir, { recursive: true });
+        await removeLegacyPlugins.blender(addonsDir);
+        await fs.copyFile(srcBl, path.join(addonsDir, 'threesi_blender.py'));
+        installed.push(`Blender ${entry.name}`);
+        blCount += 1;
+      }
+    }
+    if (!blCount) notFound.push('Blender');
+
+    // 3. 3ds Max (all installed versions, supporting ENU / CHS / CHT locales)
+    let maxCount = 0;
+    const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
+    const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of maxDirs) {
+      if (!entry.isDirectory()) continue;
+      for (const locale of ['ENU', 'CHS', 'CHT']) {
+        const localeDir = path.join(maxRoot, entry.name, locale);
+        if (!(await fs.stat(localeDir).catch(() => null))?.isDirectory()) continue;
+        const startupDir = path.join(localeDir, 'scripts', 'startup');
+        await fs.mkdir(startupDir, { recursive: true });
+        await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
+        const src = path.join(pluginsDir, '3ds-max', 'threesi_max.ms');
+        if ((await fs.stat(src).catch(() => null))?.isFile()) {
+          await fs.copyFile(src, path.join(startupDir, 'threesi_max.ms'));
+        }
+        installed.push(`3ds Max ${entry.name} (${locale})`);
+        maxCount += 1;
+      }
+    }
+    if (!maxCount) notFound.push('3ds Max');
+
+    return { installed, notFound, pluginsDir };
+  });
+  allowRenderer('desktop:uninstall-dcc-plugins', async () => {
+    await ensureTrialActive();
+    const removed = [];
+    const appData = process.env.APPDATA || app.getPath('appData');
+    const localAppData = process.env.LOCALAPPDATA || appData;
+
+    const removeIfExists = async (targetPath, recursive = false) => {
+      if (!(await fs.stat(targetPath).catch(() => null))) return false;
+      await fs.rm(targetPath, { recursive, force: true }).catch(() => {});
+      return true;
+    };
+
+    // 1. SketchUp
+    const suRoot = path.join(appData, 'SketchUp');
+    const suDirs = await fs.readdir(suRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of suDirs) {
+      if (!entry.isDirectory() || !/^SketchUp\s+\d+/i.test(entry.name)) continue;
+      const targetPlugins = path.join(suRoot, entry.name, 'SketchUp', 'Plugins');
+      const r1 = await removeIfExists(path.join(targetPlugins, 'threesi_sketchup.rb'));
+      const r2 = await removeIfExists(path.join(targetPlugins, 'threesi_sketchup'), true);
+      const r3 = await removeLegacyPlugins.sketchup(targetPlugins);
+      if (r1 || r2 || r3) removed.push(entry.name);
+    }
+
+    // 2. Blender
+    const blRoot = path.join(appData, 'Blender Foundation', 'Blender');
+    const blDirs = await fs.readdir(blRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of blDirs) {
+      if (!entry.isDirectory() || !/^\d+\.\d+/.test(entry.name)) continue;
+      const addonsDir = path.join(blRoot, entry.name, 'scripts', 'addons');
+      const b1 = await removeIfExists(path.join(addonsDir, 'threesi_blender.py'));
+      const b2 = await removeLegacyPlugins.blender(addonsDir);
+      if (b1 || b2) {
+        removed.push(`Blender ${entry.name}`);
+      }
+    }
+
+    // 3. 3ds Max (ENU / CHS / CHT)
+    const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
+    const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of maxDirs) {
+      if (!entry.isDirectory()) continue;
+      for (const locale of ['ENU', 'CHS', 'CHT']) {
+        const localeDir = path.join(maxRoot, entry.name, locale);
+        const m1 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms'));
+        const m2 = await removeMaxMacros(path.join(localeDir, 'usermacros'), /^3SI-ThreeSI_.+\.mcr$/i);
+        const m3 = await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
+        if (m1 || m2 || m3) removed.push(`3ds Max ${entry.name} (${locale})`);
+      }
+    }
+
+    return { removed };
+  });
+  const cloudOrigin = () => {
+    const raw = process.env.THREE_SI_TRIAL_CLOUD_ORIGIN || trialConfig?.cloudOrigin || 'https://3sicloud.yiandesign.cc';
+    return String(raw).replace(/\/+$/, '');
+  };
+  const compareSemver = (a, b) => {
+    const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  };
+  allowRenderer('desktop:check-updates', async () => {
+    const currentVersion = app.getVersion();
+    const res = await fetch(`${cloudOrigin()}/api/releases/latest`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`检查更新失败（HTTP ${res.status}）。`);
+    const data = await res.json();
+    const latestVersion = String(data?.version || currentVersion);
+    return {
+      currentVersion,
+      latestVersion,
+      hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+      notes: String(data?.notes || ''),
+      downloadUrl: String(data?.downloadUrl || `${cloudOrigin()}/`),
+      checkedAt: Date.now(),
+    };
+  });
+  allowRenderer('desktop:open-external', async (targetUrl) => {
+    const parsed = new URL(String(targetUrl || ''));
+    if (!['https:', 'http:'].includes(parsed.protocol)) throw new Error('不支持的链接地址。');
+    await shell.openExternal(parsed.toString());
+  });
+  allowRenderer('desktop:submit-feedback', async (payload) => {
+    await ensureTrialActive();
+    const res = await fetch(`${cloudOrigin()}/api/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authorLabel: String(payload?.authorLabel || '桌面端用户').slice(0, 80),
+        category: String(payload?.category || 'suggestion'),
+        content: String(payload?.content || '').slice(0, 2000),
+        contact: String(payload?.contact || '').slice(0, 120),
+        appVersion: app.getVersion(),
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || `提交失败（HTTP ${res.status}）。`);
+    return data;
+  });
+  allowRenderer('desktop:choose-folder', () => serializeChange(async () => {
+    await ensureTrialActive();
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择默认项目保存位置', defaultPath: preferences.projectParent ?? preferences.folder, properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled) return false;
+    return changeProjectFolder(await fs.realpath(result.filePaths[0]));
+  }));
+  allowRenderer('desktop:reset-folder', () => serializeChange(async () => {
+    await ensureTrialActive();
+    return changeProjectFolder(defaultProjectFolder);
+  }));
+  const selectProjectParent = async (title) => {
+    const result = await dialog.showOpenDialog(window, {
+      title, defaultPath: preferences.projectParent ?? preferences.folder, properties: ['openDirectory', 'createDirectory'],
+    });
+    return result.canceled ? null : fs.realpath(result.filePaths[0]);
+  };
+  allowRenderer('desktop:select-project-parent', async () => {
+    await ensureTrialActive();
+    return backend.rememberProjectParent(await selectProjectParent('选择项目保存位置'));
+  });
+  allowRenderer('desktop:skp-parent', async (filePath) => {
+    await ensureTrialActive();
+    if (typeof filePath !== 'string' || !filePath.trim() || !/\.skp$/i.test(filePath)) return null;
+    try {
+      const info = await fs.stat(filePath);
+      if (!info.isFile()) return null;
+      return backend.rememberProjectParent(await fs.realpath(path.dirname(filePath)));
+    } catch {
+      return null;
+    }
+  });
+  allowRenderer('desktop:open-project-folder', async (id) => {
+    await ensureTrialActive();
+    const error = await shell.openPath(backend.projectFolder(id));
+    if (error) throw new Error('无法打开项目文件夹。');
+  });
+  allowRenderer('desktop:open-project-file', async () => {
+    await ensureTrialActive();
+    const result = await dialog.showOpenDialog(window, {
+      title: '打开 3SI 项目文件', properties: ['openFile'], filters: [{ name: '3SI 项目', extensions: ['3si'] }],
+    });
+    return result.canceled ? null : backend.openProjectFile(result.filePaths[0]);
+  });
+}
+
+async function launch() {
+  const dataPath = app.getPath('userData');
+  defaultProjectFolder = path.join(dataPath, 'projects');
+  await fs.mkdir(dataPath, { recursive: true });
+  trial = createTrialClient({
+    cloudOrigin: process.env.THREE_SI_TRIAL_CLOUD_ORIGIN || trialConfig.cloudOrigin,
+    allowLoopback: !app.isPackaged,
+    profile: dataPath,
+    async protect(value) {
+      if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Windows 密钥保护不可用。');
+      return safeStorage.encryptStringAsync(value);
+    },
+    async unprotect(value) {
+      return (await safeStorage.decryptStringAsync(value)).result;
+    },
+    fetchImpl: (url, init) => session.defaultSession.fetch(url, init),
+  });
+  preferencesFile = path.join(dataPath, 'preferences.json');
+  try {
+    preferences = JSON.parse(await fs.readFile(preferencesFile, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    preferences = { folder: defaultProjectFolder, services: {} };
+  }
+  nativeTheme.themeSource = themeModes.includes(preferences.theme) ? preferences.theme : 'system';
+  await fs.access(path.join(staticDir, 'index.html'));
+  const token = randomBytes(32).toString('hex');
+  const candidate = app.isPackaged ? path.join(process.resourcesPath, 'native-trial', 'threesi-skp.exe')
+    : path.resolve(__dirname, '../../outputs/native-trial/threesi-skp.exe');
+  if ((await fs.stat(candidate).catch(() => null))?.isFile()) nativeWorker = candidate;
+  if (!commercialMode) {
+    codex = codexBridge(path.join(dataPath, 'codex-agent'), {
+      resolveProxy: () => session.defaultSession.resolveProxy('https://chatgpt.com'),
+      locate: async () => (await locateAgent('codex'))?.executable,
+      version: app.getVersion(),
+    });
+    claude = claudeBridge(path.join(dataPath, 'claude-agent'), {
+      locate: async () => preferences.agentPrograms?.claude
+        ? (await locateAgent('claude'))?.executable : findClaudeExecutables(),
+      onStatus(status) {
+        if (!preferences.claude) return;
+        claudeStatus = status;
+        window?.webContents.send('desktop:claude-status', status);
+      },
+    });
+    codeBuddy = codeBuddyBridge(path.join(dataPath, 'codebuddy-agent'), {
+      locate: () => locateAgent('codebuddy'), selectedModel: () => preferences.agentModels?.codebuddy, version: app.getVersion(),
+    });
+    antigravity = antigravityBridge(path.join(dataPath, 'antigravity-agent'), {
+      locate: () => locateAgent('antigravity'), selectedModel: () => preferences.agentModels?.antigravity, version: app.getVersion(),
+    });
+    const restoreStatus = (id, bridge) => preferences[id]
+      ? bridge.status(AbortSignal.timeout(12000)).catch(() => ({ state: 'unavailable' }))
+      : { state: 'unchecked' };
+    [claudeStatus, codeBuddyStatus, antigravityStatus] = await Promise.all([
+      restoreStatus('claude', claude), restoreStatus('codebuddy', codeBuddy), restoreStatus('antigravity', antigravity),
+    ]);
+  }
+  dccBridge = createDccBridge({
+    discoveryDir: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge'),
+  });
+  await dccBridge.start();
+  mobileCameraBridge = createMobileCameraBridge();
+  backend = desktopBackend({ folder: preferences.folder, getDefaultProjectParent: () => preferences.projectParent ?? preferences.folder,
+    staticDir, token, getService, resolveImageService, sketchup, maxInbox, blenderInbox, dccBridge, mobileCameraBridge, nativeWorker, trial,
+    commercialMode, requireLoginGate: commercialMode && Boolean(trial),
+    runSketchUpPath: createSketchUpPathRunner({ folder: sketchUpInbox, getExecutable: findSketchUpExecutable }),
+    getCodex: () => !commercialMode && preferences.codex === true ? codex : null,
+    getClaude: () => !commercialMode && preferences.claude === true ? claude : null,
+    getCodeBuddy: () => !commercialMode && preferences.codebuddy === true && codeBuddyStatus.state === 'connected' ? codeBuddy : null,
+    getAntigravity: () => !commercialMode && preferences.antigravity === true && antigravityStatus.state === 'connected' ? antigravity : null });
+  origin = await backend.start();
+  registerSettings();
+  let isClosing = false;
+  let closeApproved = false;
+  let closeTimer = null;
+  ipcMain.on('desktop:close-ready', async (event, saved) => {
+    if (!window || event.sender !== window.webContents || !isClosing) return;
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    isClosing = false;
+    if (saved === true) {
+      await writeQueue;
+      if (!window || event.sender !== window.webContents) return;
+      closeApproved = true;
+      window.close();
+    }
+  });
+
+  const appSession = session.fromPartition('persist:yian-desktop');
+  appSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (permission === 'media') {
+      const url = details?.requestingUrl || contents?.getURL?.() || '';
+      try {
+        if (origin && new URL(url).origin === origin) return callback(true);
+      } catch {}
+    }
+    callback(false);
+  });
+  appSession.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (details, callback) => {
+    if (details.webContentsId === window?.webContents.id && new URL(details.url).origin === origin) {
+      details.requestHeaders['X-3SI-Desktop'] = token;
+    }
+    callback({ requestHeaders: details.requestHeaders });
+  });
+  function createWindow() {
+    const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+    const appIconPath = app.isPackaged
+      ? path.join(process.resourcesPath, 'app.asar.unpacked', 'apps', 'desktop', 'assets', iconFile)
+      : path.join(__dirname, 'assets', iconFile);
+    Menu.setApplicationMenu(null);
+    window = new BrowserWindow({
+      width: 1440, height: 900, minWidth: 1100, minHeight: 760,
+      title: '3SI', icon: appIconPath, backgroundColor: nativeTheme.shouldUseDarkColors ? '#151719' : '#f8f8f4', autoHideMenuBar: true,
+      webPreferences: {
+        session: appSession, preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true, nodeIntegration: false, sandbox: true,
+        devTools: !app.isPackaged,
+      },
+    });
+    window.setMenu(null);
+    if (app.isPackaged) {
+      window.webContents.on('before-input-event', (event, input) => {
+        const key = String(input.key || '').toLowerCase();
+        if (key === 'f12' || ((input.control || input.meta) && input.shift && (key === 'i' || key === 'j' || key === 'c'))) {
+          event.preventDefault();
+        }
+      });
+    }
+    window.on('close', (event) => {
+      if (closeApproved || window.webContents.isLoadingMainFrame() || window.webContents.isCrashed()) return;
+      event.preventDefault();
+      if (isClosing) return;
+      isClosing = true;
+      window.webContents.send('desktop:before-close');
+      closeTimer = setTimeout(() => {
+        closeTimer = null;
+        isClosing = false;
+        if (!window || window.isDestroyed()) return;
+        closeApproved = true;
+        window.close();
+      }, 15_000);
+      closeTimer.unref();
+    });
+    window.on('closed', () => { window = null; });
+    window.webContents.on('will-navigate', (event, url) => {
+      if (new URL(url).origin !== origin) event.preventDefault();
+    });
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.loadURL(`${origin}/3d`).catch((error) => dialog.showErrorBox('无法打开工作台', error.message));
+  }
+  createWindow();
+}
+
+app.setAppUserModelId('com.yian.threed');
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  sketchup.add(sketchUpTicket(process.argv));
+  app.on('second-instance', (_event, args) => {
+    sketchup.add(sketchUpTicket(args));
+    if (!window) return;
+    if (window.isMinimized()) window.restore();
+    window.focus();
+  });
+  app.whenReady().then(launch).catch((error) => {
+    dialog.showErrorBox('无法启动 3SI', error.message);
+    app.quit();
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => {
+    void dccBridge?.close();
+  void mobileCameraBridge?.stop();
+    backend?.close();
+  });
+}

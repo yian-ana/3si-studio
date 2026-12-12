@@ -1,0 +1,26 @@
+{
+  "name": "3si-studio",
+  "version": "0.5.8",
+  "description": "3SI Studio - Real-time 3D Viewport & AI Rendering Workbench for Interior and Architectural Designers",
+  "main": "apps/desktop/main.cjs",
+  "type": "commonjs",
+  "license": "MIT",
+  "author": "3SI Studio",
+  "homepage": "https://3sicloud.yiandesign.cc",
+  "scripts": {
+    "3d:install": "npm install --prefix three-app",
+    "3d:build": "npm run build --prefix three-app",
+    "desktop:dev": "npm run 3d:build && electron apps/desktop/main.cjs",
+    "desktop:build": "npm run 3d:build && electron-builder --config apps/desktop/electron-builder.yml --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "^4.3.0",
+    "@gltf-transform/extensions": "^4.3.0",
+    "@gltf-transform/functions": "^4.3.0",
+    "draco3dgltf": "^1.5.7"
+  },
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "26.18.0"
+  }
+}

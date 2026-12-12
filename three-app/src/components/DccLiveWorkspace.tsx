@@ -1,0 +1,482 @@
+import React, { useRef } from 'react';
+import { BookOpen, Brush, MapPin, Type, X } from 'lucide-react';
+import { formatCircledNumber } from '../lib/dccLiveImage';
+import type { DccLiveFrame, ViewportAnnotationMode, ViewportAnnotations } from '../types';
+
+export const DCC_KEEP_VIEWPORT_DIRECTIVE =
+  '严格保持原视口中的相机角度、透视关系、空间结构、硬装比例与家具位置不变，仅升级真实物理光影、材质质感与照片级写实氛围。';
+
+export interface VisibleLivePin {
+  id: string;
+  bindingId?: string;
+  number: number;
+  targetX: number;
+  targetY: number;
+  labelX: number;
+  labelY: number;
+  objectName?: string;
+  active?: boolean;
+  bound?: boolean;
+}
+
+interface DccLiveWorkspaceProps {
+  frame: DccLiveFrame;
+  isMaterialBindingMode: boolean;
+  materialPins: VisibleLivePin[];
+  annotationMode: ViewportAnnotationMode;
+  annotations: ViewportAnnotations;
+  annotationColor: string;
+  annotationSize: number;
+  annotationFontSize: number;
+  cameraChangedNotice?: boolean;
+  onImageClick: (event: React.MouseEvent<HTMLImageElement>) => void;
+  onMovePinLabel: (pinId: string, labelX: number, labelY: number) => void;
+  onMovePinTarget: (pinId: string, targetX: number, targetY: number) => void;
+  onSelectPin?: (bindingId: string) => void;
+  onClearLivePins?: () => void;
+  onDismissCameraNotice?: () => void;
+  onToggleBrush: () => void;
+  onToggleText: () => void;
+  onToggleMaterialBinding: () => void;
+  onOpenLibrary?: () => void;
+  onAnnotationsChange: React.Dispatch<React.SetStateAction<ViewportAnnotations>>;
+}
+
+export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
+  frame,
+  isMaterialBindingMode,
+  materialPins,
+  annotationMode,
+  annotations,
+  annotationColor,
+  annotationSize,
+  annotationFontSize,
+  cameraChangedNotice = false,
+  onImageClick,
+  onMovePinLabel,
+  onMovePinTarget,
+  onSelectPin,
+  onClearLivePins,
+  onDismissCameraNotice,
+  onToggleBrush,
+  onToggleText,
+  onToggleMaterialBinding,
+  onOpenLibrary,
+  onAnnotationsChange,
+}) => {
+  const providerLabel = frame.provider === '3ds-max' ? '3ds Max' : frame.provider === 'blender' ? 'Blender' : 'SketchUp';
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const activeStrokeIdRef = useRef<string | null>(null);
+  const activeTextDragRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const activePinDragRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const activePinTargetDragRef = useRef<{ id: string } | null>(null);
+
+  const normalizedStagePoint = (clientX: number, clientY: number) => {
+    const box = stageRef.current?.getBoundingClientRect();
+    if (!box || !box.width || !box.height) return null;
+    return {
+      x: Math.max(0, Math.min(1, (clientX - box.left) / box.width)),
+      y: Math.max(0, Math.min(1, (clientY - box.top) / box.height)),
+    };
+  };
+
+  const handleSvgPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (event.button !== 0) return;
+    const pt = normalizedStagePoint(event.clientX, event.clientY);
+    if (!pt) return;
+    if (annotationMode === 'brush') {
+      event.preventDefault();
+      const id = crypto.randomUUID();
+      activeStrokeIdRef.current = id;
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      onAnnotationsChange((prev) => ({
+        ...prev,
+        strokes: [...prev.strokes, { id, color: annotationColor, size: annotationSize, points: [pt] }],
+      }));
+    } else if (annotationMode === 'text') {
+      event.preventDefault();
+      const id = crypto.randomUUID();
+      onAnnotationsChange((prev) => ({
+        ...prev,
+        texts: [
+          ...prev.texts,
+          {
+            id,
+            text: '标注',
+            x: Math.min(0.86, Math.max(0.02, pt.x - 0.04)),
+            y: Math.max(0.03, pt.y - 0.09),
+            targetX: pt.x,
+            targetY: pt.y,
+            color: annotationColor || '#ef4444',
+            fontSize: annotationFontSize,
+          },
+        ],
+      }));
+    }
+  };
+
+  const handleSvgPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (annotationMode !== 'brush' || !activeStrokeIdRef.current) return;
+    const pt = normalizedStagePoint(event.clientX, event.clientY);
+    if (!pt) return;
+    const id = activeStrokeIdRef.current;
+    onAnnotationsChange((prev) => ({
+      ...prev,
+      strokes: prev.strokes.map((s) => (s.id === id ? { ...s, points: [...s.points, pt] } : s)),
+    }));
+  };
+
+  const handleSvgPointerUp = () => {
+    activeStrokeIdRef.current = null;
+  };
+
+  return (
+    <div
+      className="absolute inset-0 z-40 flex flex-col overflow-hidden"
+      style={{ background: 'var(--desktop-sidebar, #09090b)', color: 'var(--desktop-text, #fafafa)' }}
+    >
+      {/* Floating top-left toolbar matching 3D viewport */}
+      <div className="absolute left-3 top-3 z-30 flex items-center gap-1.5">
+        <div className="workbench-float flex items-center gap-1 rounded-md border px-1.5 py-1">
+          <button
+            type="button"
+            className={`viewport-button ${annotationMode === 'brush' ? 'viewport-button-active' : ''}`}
+            title="画笔标注"
+            aria-pressed={annotationMode === 'brush'}
+            onClick={onToggleBrush}
+          >
+            <Brush size={15} />
+          </button>
+          <button
+            type="button"
+            className={`viewport-button ${annotationMode === 'text' ? 'viewport-button-active' : ''}`}
+            title="文字标注（虚线引线标签）"
+            aria-pressed={annotationMode === 'text'}
+            onClick={onToggleText}
+          >
+            <Type size={15} />
+          </button>
+          <button
+            type="button"
+            className={`viewport-button ${isMaterialBindingMode ? 'viewport-button-active' : ''}`}
+            title={isMaterialBindingMode ? '退出编号材质定位' : '编号材质定位（点击画面打 ①②③ 编号）'}
+            aria-pressed={isMaterialBindingMode}
+            onClick={onToggleMaterialBinding}
+          >
+            <MapPin size={15} />
+          </button>
+          {onOpenLibrary && (
+            <>
+              <div className="mx-0.5 h-4 w-px bg-current opacity-15" />
+              <button
+                type="button"
+                className="viewport-button"
+                title="资源库"
+                aria-label="打开资源库"
+                onClick={onOpenLibrary}
+              >
+                <BookOpen size={15} />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Camera-changed gentle notice banner */}
+      {cameraChangedNotice && materialPins.length > 0 && (
+        <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 workbench-float rounded-md border px-3 py-1.5 text-[11px] shadow-lg">
+          <span>镜头已变动，编号点位可能偏移（可拖动红点微调）</span>
+          {onClearLivePins && (
+            <button
+              type="button"
+              className="secondary-button !h-6 !px-2 text-[11px]"
+              onClick={onClearLivePins}
+            >
+              清空编号
+            </button>
+          )}
+          {onDismissCameraNotice && (
+            <button
+              type="button"
+              className="viewport-button !h-6 !w-6"
+              title="忽略"
+              onClick={onDismissCameraNotice}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Full-height complete viewport image (object-contain) */}
+      <div ref={stageRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+        <img
+          ref={imgRef}
+          src={frame.image}
+          alt={`${providerLabel} 实时视口`}
+          draggable={false}
+          onClick={onImageClick}
+          className={`h-full w-full select-none object-contain ${isMaterialBindingMode ? 'cursor-crosshair' : ''}`}
+        />
+
+        {/* Brush, Text Leaders & Numbered Material Pin Leaders */}
+        <svg
+          className={`absolute inset-0 h-full w-full ${annotationMode === 'none' ? 'pointer-events-none' : 'z-20 cursor-crosshair'}`}
+          viewBox="0 0 1000 1000"
+          preserveAspectRatio="none"
+          onPointerDown={handleSvgPointerDown}
+          onPointerMove={handleSvgPointerMove}
+          onPointerUp={handleSvgPointerUp}
+          onPointerCancel={handleSvgPointerUp}
+        >
+          {annotations.strokes.map((stroke) => (
+            <polyline
+              key={stroke.id}
+              fill="none"
+              stroke={stroke.color}
+              strokeWidth={stroke.size}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+              points={stroke.points.map((p) => `${p.x * 1000},${p.y * 1000}`).join(' ')}
+            />
+          ))}
+          {annotations.texts.map((item) => {
+            if (typeof item.targetX !== 'number' || typeof item.targetY !== 'number') return null;
+            const sx = (item.x + 0.04) * 1000;
+            const sy = (item.y + 0.025) * 1000;
+            const tx = item.targetX * 1000;
+            const ty = item.targetY * 1000;
+            if (Math.hypot(tx - sx, ty - sy) < 30) return null;
+            const c1x = sx + (tx < sx ? -Math.min(60, Math.abs(tx - sx) * 0.4) : Math.min(60, Math.abs(tx - sx) * 0.4));
+            const c1y = sy;
+            const c2x = (sx + tx) / 2;
+            const c2y = ty;
+            const angle = Math.atan2(ty - c2y, tx - c2x);
+            const tri = 12;
+            const p1x = tx - tri * Math.cos(angle - Math.PI / 6);
+            const p1y = ty - tri * Math.sin(angle - Math.PI / 6);
+            const p2x = tx - tri * Math.cos(angle + Math.PI / 6);
+            const p2y = ty - tri * Math.sin(angle + Math.PI / 6);
+            const col = item.color || '#ef4444';
+            return (
+              <g key={`leader-${item.id}`}>
+                <path
+                  d={`M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={2}
+                  strokeDasharray="6 4"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <polygon points={`${tx},${ty} ${p1x},${p1y} ${p2x},${p2y}`} fill={col} />
+              </g>
+            );
+          })}
+          {materialPins.map((pin) => {
+            const sx = (pin.labelX + 0.022) * 1000;
+            const sy = (pin.labelY + 0.022) * 1000;
+            const tx = pin.targetX * 1000;
+            const ty = pin.targetY * 1000;
+            const c1x = sx + (tx < sx ? -Math.min(50, Math.abs(tx - sx) * 0.4) : Math.min(50, Math.abs(tx - sx) * 0.4));
+            const c1y = sy;
+            const c2x = (sx + tx) / 2;
+            const c2y = ty;
+            const angle = Math.atan2(ty - c2y, tx - c2x);
+            const tri = 12;
+            const p1x = tx - tri * Math.cos(angle - Math.PI / 6);
+            const p1y = ty - tri * Math.sin(angle - Math.PI / 6);
+            const p2x = tx - tri * Math.cos(angle + Math.PI / 6);
+            const p2y = ty - tri * Math.sin(angle + Math.PI / 6);
+            const col = pin.active ? '#dc2626' : '#ef4444';
+            return (
+              <g key={`pin-leader-${pin.id}`}>
+                <path
+                  d={`M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tx} ${ty}`}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={2.2}
+                  strokeDasharray="6 4"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <polygon points={`${tx},${ty} ${p1x},${p1y} ${p2x},${p2y}`} fill={col} />
+              </g>
+            );
+          })}
+        </svg>
+
+        {/* Draggable Arrowhead Target Handles (for fine-tuning pin aim) */}
+        {isMaterialBindingMode && materialPins.map((pin) => (
+          <button
+            key={`pin-target-${pin.id}`}
+            type="button"
+            title="拖动箭头尖端以微调指向位置"
+            className="absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-red-500/90 shadow transition hover:scale-125"
+            style={{
+              left: `${pin.targetX * 100}%`,
+              top: `${pin.targetY * 100}%`,
+              width: pin.active ? 14 : 11,
+              height: pin.active ? 14 : 11,
+              cursor: 'move',
+            }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              activePinTargetDragRef.current = { id: pin.id };
+            }}
+            onPointerMove={(e) => {
+              const drag = activePinTargetDragRef.current;
+              if (!drag || drag.id !== pin.id) return;
+              const pt = normalizedStagePoint(e.clientX, e.clientY);
+              if (!pt) return;
+              onMovePinTarget(pin.id, Math.max(0.01, Math.min(0.99, pt.x)), Math.max(0.01, Math.min(0.99, pt.y)));
+            }}
+            onPointerUp={() => { activePinTargetDragRef.current = null; }}
+            onPointerCancel={() => { activePinTargetDragRef.current = null; }}
+          />
+        ))}
+
+        {/* Numbered Material Pin Badges (① ② ③...) */}
+        {materialPins.map((pin) => (
+          <div
+            key={`pin-badge-${pin.id}`}
+            onClick={(e) => {
+              if (pin.bindingId && onSelectPin) {
+                e.stopPropagation();
+                onSelectPin(pin.bindingId);
+              }
+            }}
+            className={`absolute z-20 flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold text-white shadow-lg backdrop-blur-[2px] transition-transform ${pin.active ? 'scale-110 ring-2 ring-white/80' : ''}`}
+            style={{
+              left: `${pin.labelX * 100}%`,
+              top: `${pin.labelY * 100}%`,
+              backgroundColor: pin.active ? 'rgba(220, 38, 38, 0.9)' : 'rgba(239, 68, 68, 0.68)',
+              borderColor: pin.active ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.45)',
+              pointerEvents: isMaterialBindingMode || pin.bindingId ? 'auto' : 'none',
+              cursor: pin.bindingId ? 'pointer' : 'default',
+            }}
+          >
+            {isMaterialBindingMode && (
+              <button
+                type="button"
+                title="拖动编号位置（箭头保持指向原物体）"
+                className="grid h-4 w-4 cursor-move place-items-center rounded bg-white/15 text-[10px] hover:bg-white/25"
+                onPointerDown={(e) => {
+                  const pt = normalizedStagePoint(e.clientX, e.clientY);
+                  if (!pt) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  activePinDragRef.current = { id: pin.id, offsetX: pt.x - pin.labelX, offsetY: pt.y - pin.labelY };
+                }}
+                onPointerMove={(e) => {
+                  const drag = activePinDragRef.current;
+                  if (!drag || drag.id !== pin.id) return;
+                  const pt = normalizedStagePoint(e.clientX, e.clientY);
+                  if (!pt) return;
+                  onMovePinLabel(
+                    pin.id,
+                    Math.max(0.01, Math.min(0.94, pt.x - drag.offsetX)),
+                    Math.max(0.01, Math.min(0.94, pt.y - drag.offsetY)),
+                  );
+                }}
+                onPointerUp={() => { activePinDragRef.current = null; }}
+                onPointerCancel={() => { activePinDragRef.current = null; }}
+              >
+                +
+              </button>
+            )}
+            <span>{formatCircledNumber(pin.number)}</span>
+            {pin.objectName && <span className="max-w-[5.5em] truncate text-[10px] font-medium opacity-95">{pin.objectName}</span>}
+          </div>
+        ))}
+
+        {/* Native 3SI-styled Text Callout Pill Cards */}
+        {annotations.texts.map((item) => {
+          const col = item.color || '#ef4444';
+          const hasRemoteTarget = typeof item.targetX === 'number' && typeof item.targetY === 'number'
+            && Math.hypot((item.targetX - (item.x + 0.04)) * 1000, (item.targetY - (item.y + 0.025)) * 1000) >= 30;
+          return (
+            <div
+              key={item.id}
+              className="absolute z-20 flex flex-col items-center"
+              style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, pointerEvents: annotationMode === 'text' ? 'auto' : 'none' }}
+            >
+              <div
+                className="relative flex items-center gap-1 rounded-md border border-white/35 px-2.5 py-1 shadow-lg backdrop-blur-[2px]"
+                style={{ backgroundColor: `color-mix(in srgb, ${col} 68%, transparent)` }}
+              >
+                {annotationMode === 'text' && (
+                  <button
+                    type="button"
+                    title="拖动标签位置（虚线引线自动跟随）"
+                    className="grid h-4 w-4 shrink-0 cursor-move place-items-center rounded bg-white/15 text-[10px] text-white hover:bg-white/25"
+                    onPointerDown={(e) => {
+                      const pt = normalizedStagePoint(e.clientX, e.clientY);
+                      if (!pt) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                      activeTextDragRef.current = { id: item.id, offsetX: pt.x - item.x, offsetY: pt.y - item.y };
+                    }}
+                    onPointerMove={(e) => {
+                      const drag = activeTextDragRef.current;
+                      if (!drag || drag.id !== item.id) return;
+                      const pt = normalizedStagePoint(e.clientX, e.clientY);
+                      if (!pt) return;
+                      const nx = Math.max(0.01, Math.min(0.92, pt.x - drag.offsetX));
+                      const ny = Math.max(0.01, Math.min(0.92, pt.y - drag.offsetY));
+                      onAnnotationsChange((prev) => ({
+                        ...prev,
+                        texts: prev.texts.map((t) => (t.id === item.id ? { ...t, x: nx, y: ny } : t)),
+                      }));
+                    }}
+                    onPointerUp={() => { activeTextDragRef.current = null; }}
+                    onPointerCancel={() => { activeTextDragRef.current = null; }}
+                  >
+                    +
+                  </button>
+                )}
+                <textarea
+                  value={item.text}
+                  readOnly={annotationMode !== 'text'}
+                  rows={Math.max(1, item.text.split('\n').length)}
+                  onChange={(e) => onAnnotationsChange((prev) => ({
+                    ...prev,
+                    texts: prev.texts.map((t) => (t.id === item.id ? { ...t, text: e.target.value } : t)),
+                  }))}
+                  className="min-h-[1.3em] min-w-[4.5em] resize-none bg-transparent font-semibold leading-snug text-white outline-none"
+                  style={{ fontSize: item.fontSize, width: `${Math.max(5, Math.max(...item.text.split('\n').map(l => l.length)) + 2)}em` }}
+                />
+                {annotationMode === 'text' && (
+                  <button
+                    type="button"
+                    className="absolute -right-2 -top-2 grid h-4 w-4 place-items-center rounded-full bg-zinc-900/90 text-[10px] text-white shadow hover:bg-red-500"
+                    onClick={() => onAnnotationsChange((prev) => ({
+                      ...prev,
+                      texts: prev.texts.filter((t) => t.id !== item.id),
+                    }))}
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+              {!hasRemoteTarget && (
+                <div
+                  className="h-0 w-0"
+                  style={{
+                    borderLeft: '6px solid transparent',
+                    borderRight: '6px solid transparent',
+                    borderTop: `7px solid ${col}`,
+                  }}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,1111 @@
+const { createServer } = require('node:http');
+const { createReadStream } = require('node:fs');
+const { mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises');
+const { createHash, randomUUID } = require('node:crypto');
+const path = require('node:path');
+const { pipeline } = require('node:stream/promises');
+const { openProjectLibrary } = require('./project-library.cjs');
+const { agentCompletion } = require('./agent.cjs');
+const { importNativeSkp, validateModelEdges, cleanAbandonedImports } = require('./native-skp.cjs');
+const { generateCanvasImage, generateOpenAiImage, magiBaseUrl } = require('./image-services.cjs');
+const { getThreePromptUiCatalog } = require('./prompt-ui-catalog.cjs');
+const { ensureCanvasImageResolution } = require('../../server/canvas-image-generation.js');
+const { magiVideoRatios } = require('../../public/image-metadata.js');
+
+const contentTypes = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ttf': 'font/ttf', '.woff2': 'font/woff2',
+};
+const contentSecurity = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const canvasFiles = new Map([['', 'canvas.html'], ['styles.css', 'styles.css'], ['app.js', 'app.js'], ['image-metadata.js', 'image-metadata.js']]);
+const trialActions = new Set([
+  'POST /api/agent/chat', 'POST /api/sketchup/import-path', 'POST /api/sketchup/import', 'POST /api/3ds-max/import', 'POST /api/blender/import',
+  'POST /api/3d/style-reference-analysis', 'POST /api/3d/dcc/auto-annotate', 'POST /api/3d/canvas/images', 'POST /api/3d/canvas/videos/create',
+  'POST /api/3d/canvas/polish',
+]);
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+async function readBytes(req, maxBytes) {
+  if (Number(req.headers['content-length']) > maxBytes) {
+    throw httpError(413, '文件或请求资料超过大小限制。');
+  }
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxBytes) throw httpError(413, '文件或请求资料超过大小限制。');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+async function readJson(req, maxBytes = 96 * 1024 * 1024) {
+  const bytes = await readBytes(req, maxBytes);
+  try {
+    return JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw httpError(400, '无法读取请求内容。');
+  }
+}
+
+function json(res, value, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+function openLibrary(folder, getDefaultProjectParent) {
+  return { ...openProjectLibrary(folder, getDefaultProjectParent ?? (() => folder)), pending: new Map(), recent: new Map() };
+}
+
+function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, getService, resolveImageService = async () => null, fetchImpl = fetch, sketchup, maxInbox, blenderInbox, dccBridge, mobileCameraBridge, nativeWorker, runSketchUpPath, getCodex = () => null, getClaude = () => null, getCodeBuddy = () => null, getAntigravity = () => null, trial, commercialMode = false, requireLoginGate = false }) {
+  const library = openLibrary(folder, getDefaultProjectParent);
+  const engine = () => import('../../server/three-render.mjs');
+  const sketchUpImports = new Set();
+  let pathImportActive = false;
+  const shutdown = new AbortController();
+
+  async function saveSketchUpImport(db, user, ticket, initialWorkspace, signal, parent) {
+    const hash = createHash('sha256').update(ticket.bytes).digest('hex');
+    const previous = db.loadProject(user, ticket.projectId);
+    const modelChanged = !previous?.modelAssetId || previous.workspace?.sketchUpLink?.modelHash !== hash;
+    let modelBytes = ticket.bytes;
+    if (modelChanged) {
+      const { validateGlb, optimizeGlb } = await import('../../server/glb-optimizer.mjs');
+      await validateGlb(modelBytes);
+      if (modelBytes.length > 40 * 1024 * 1024) {
+        try {
+          const optimized = await optimizeGlb(modelBytes, { maxTextureSize: 2048 });
+          if (optimized && optimized.length > 20 && optimized.length < modelBytes.length) {
+            modelBytes = optimized;
+          }
+        } catch {
+          // Keep validated original bytes if optimization fails on an exotic GLB.
+        }
+      }
+    }
+    const workspace = { ...(previous?.workspace ?? initialWorkspace) };
+    const needsRebind = Boolean(modelChanged && workspace.materialBindings?.length);
+    if (modelChanged) workspace.materialBindings = [];
+    workspace.sketchUpLink = { modelHash: hash, syncedAt: new Date().toISOString(), ...(ticket.provider ? { provider: ticket.provider } : {}) };
+    const project = {
+      ...previous, id: ticket.projectId, kind: '3d', name: previous?.name ?? ticket.name,
+      updatedAt: workspace.sketchUpLink.syncedAt, workspace,
+    };
+    signal?.throwIfAborted();
+    if (modelChanged) db.saveProjectModel(user, project, modelBytes, parent);
+    else db.saveProject(user, project);
+    return { projectId: ticket.projectId, updated: Boolean(previous), needsRebind };
+  }
+
+  const skillsDir = path.join(folder, 'skills');
+  const workflowsDir = path.join(folder, 'workflows');
+  const libraryDir = path.join(folder, 'library');
+  const libraryFile = path.join(libraryDir, 'index.json');
+  const libraryFilesDir = path.join(libraryDir, 'files');
+  const legacyStudioDir = path.join(folder, '.3si-studio');
+  const legacySkillsFile = path.join(legacyStudioDir, 'skills.json');
+  const legacyLibraryFile = path.join(legacyStudioDir, 'library.json');
+  const legacyLibraryFilesDir = path.join(legacyStudioDir, 'library-files');
+
+  const BUILTIN_SKILLS = [
+    {
+      id: 'builtin-auto-annotate-live',
+      name: '实时画面自动标点',
+      description: '自动识别当前实时视口的主要硬装与软装，直接在画面上落好红色半透明编号点位，具体材质由设计师自行指定。',
+      category: '自动工作流',
+      kind: 'workflow',
+      tags: ['自动标点', '实时联动', '材质定位'],
+      builtin: true,
+      source: 'builtin',
+      instructions: '执行实时画面自动标点工作流：直接观察随消息附带的实时视口画面，识别其中 4~8 个最核心、最适合指定材质的硬装（墙面、地面、柜体、立面、铺装）与软装（沙发、地毯、窗帘、桌椅），无需查询本地资源库，直接调用 annotate_live_viewport 一次性落好所有编号点位（坐标瞄准各物体可见区域中心，硬装填 hard、软装填 soft，不要擅自填入 libraryItemId 或纯色，留给用户自己粘贴贴图或选色）。完成后用简洁清单告诉用户每个编号对应的物体。',
+    },
+  ];
+
+  async function readJsonFile(filePath, fallback) {
+    try {
+      const raw = await readFile(filePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  async function writeJsonFile(filePath, data) {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, JSON.stringify(data, null, 2), 'utf8');
+  }
+
+  function parseSkillMarkdown(raw, fileName) {
+    const text = String(raw || '').replace(/\r\n/g, '\n');
+    const baseName = fileName.replace(/\.md$/i, '');
+    let meta = {};
+    let body = text.trim();
+    const fm = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
+    if (fm) {
+      for (const line of fm[1].split('\n')) {
+        const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line.trim());
+        if (!kv) continue;
+        const key = kv[1].trim();
+        let val = kv[2].trim();
+        if (val.startsWith('[') && val.endsWith(']')) {
+          try { meta[key] = JSON.parse(val); continue; } catch {}
+          meta[key] = val.slice(1, -1).split(/[,，]/).map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+        } else {
+          meta[key] = val.replace(/^["']|["']$/g, '');
+        }
+      }
+      body = fm[2].trim();
+    }
+    const headingMatch = /^#\s+(.+)$/m.exec(body);
+    const name = String(meta.name || headingMatch?.[1] || baseName).trim().slice(0, 80);
+    const id = String(meta.id || `md-${baseName}`).trim().slice(0, 80);
+    const tags = Array.isArray(meta.tags)
+      ? meta.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 10)
+      : typeof meta.tags === 'string' && meta.tags ? meta.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean).slice(0, 10) : [];
+    return {
+      id,
+      fileName,
+      name,
+      description: String(meta.description || '').trim().slice(0, 400),
+      category: String(meta.category || '本地技能').trim().slice(0, 40) || '本地技能',
+      kind: ['prompt', 'workflow', 'local_bridge'].includes(meta.kind) ? meta.kind : 'prompt',
+      instructions: body.slice(0, 4000),
+      tags,
+      builtin: false,
+      source: meta.source === 'community' ? 'community' : 'local',
+    };
+  }
+
+  function formatSkillMarkdown(record) {
+    const safeTags = JSON.stringify(record.tags || []);
+    const escapeVal = (v) => String(v || '').replace(/\r?\n/g, ' ').trim();
+    return [
+      '---',
+      `id: ${escapeVal(record.id)}`,
+      `name: ${escapeVal(record.name)}`,
+      `description: ${escapeVal(record.description)}`,
+      `category: ${escapeVal(record.category)}`,
+      `kind: ${escapeVal(record.kind)}`,
+      `source: ${escapeVal(record.source || 'local')}`,
+      `tags: ${safeTags}`,
+      '---',
+      '',
+      record.instructions.trim(),
+      '',
+    ].join('\n');
+  }
+
+  function safeSkillFileName(name, id) {
+    const slug = String(name || '').trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 48).trim() || id;
+    const shortId = String(id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8);
+    return `${slug}-${shortId}.md`;
+  }
+
+  async function ensureStudioDirs() {
+    await Promise.all([
+      mkdir(skillsDir, { recursive: true }),
+      mkdir(workflowsDir, { recursive: true }),
+      mkdir(libraryFilesDir, { recursive: true }),
+    ]);
+  }
+
+  async function migrateLegacySkillsOnce() {
+    const legacy = await readJsonFile(legacySkillsFile, []);
+    if (!legacy.length) return;
+    await ensureStudioDirs();
+    const existingFiles = new Set((await readdir(skillsDir).catch(() => [])).filter(f => /\.md$/i.test(f)));
+    for (const item of legacy) {
+      if (!item?.name || !item?.instructions) continue;
+      const fileName = safeSkillFileName(item.name, item.id || randomUUID());
+      if (!existingFiles.has(fileName)) {
+        await writeFile(path.join(skillsDir, fileName), formatSkillMarkdown({
+          id: item.id || randomUUID(),
+          name: item.name,
+          description: item.description || '',
+          category: item.category || '本地技能',
+          kind: item.kind || 'prompt',
+          source: item.source || 'local',
+          tags: Array.isArray(item.tags) ? item.tags : [],
+          instructions: item.instructions,
+        }), 'utf8');
+      }
+    }
+    await unlink(legacySkillsFile).catch(() => {});
+  }
+
+  async function listLocalSkills() {
+    await ensureStudioDirs();
+    await migrateLegacySkillsOnce();
+    const entries = await readdir(skillsDir).catch(() => []);
+    const custom = [];
+    for (const fileName of entries.filter(f => /\.md$/i.test(f)).sort()) {
+      try {
+        const raw = await readFile(path.join(skillsDir, fileName), 'utf8');
+        const parsed = parseSkillMarkdown(raw, fileName);
+        if (parsed.instructions) custom.push(parsed);
+      } catch {}
+    }
+    return [...BUILTIN_SKILLS, ...custom];
+  }
+
+  async function saveLocalSkill(input) {
+    await ensureStudioDirs();
+    const name = String(input?.name || '').trim().slice(0, 80);
+    const instructions = String(input?.instructions || '').trim().slice(0, 4000);
+    if (!name || !instructions) throw httpError(400, '请填写技能名称和技能指令内容。');
+    const nowIso = new Date().toISOString();
+    const id = typeof input.id === 'string' && input.id.trim() && !input.id.startsWith('builtin-')
+      ? input.id.trim().slice(0, 80) : randomUUID();
+    const record = {
+      id,
+      name,
+      description: String(input?.description || '').trim().slice(0, 400),
+      category: String(input?.category || '本地技能').trim().slice(0, 40) || '本地技能',
+      kind: ['prompt', 'workflow', 'local_bridge'].includes(input?.kind) ? input.kind : 'prompt',
+      instructions,
+      tags: Array.isArray(input?.tags) ? input.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 10) : [],
+      builtin: false,
+      source: input?.source === 'community' ? 'community' : 'local',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    // Remove older file with same id if renamed
+    const existing = await listLocalSkills();
+    const prev = existing.find(s => !s.builtin && s.id === id);
+    const fileName = prev?.fileName || safeSkillFileName(name, id);
+    await writeFile(path.join(skillsDir, fileName), formatSkillMarkdown(record), 'utf8');
+    return { ...record, fileName };
+  }
+
+  async function deleteLocalSkill(id) {
+    if (String(id).startsWith('builtin-')) throw httpError(400, '内置技能不可删除。');
+    const existing = await listLocalSkills();
+    const target = existing.find(s => !s.builtin && s.id === id);
+    if (target?.fileName) {
+      await unlink(path.join(skillsDir, target.fileName)).catch(() => {});
+    }
+    return { ok: true };
+  }
+
+  const RESOURCE_CATEGORIES = new Set(['texture', 'furniture', 'style', 'environment', 'prompt_snippet']);
+
+  async function listLocalLibrary(category) {
+    await ensureStudioDirs();
+    let items = await readJsonFile(libraryFile, []);
+    if (!items.length) {
+      const legacy = await readJsonFile(legacyLibraryFile, []);
+      if (legacy.length) items = legacy;
+    }
+    const filtered = category && RESOURCE_CATEGORIES.has(category) ? items.filter(i => i.category === category) : items;
+    return filtered.map(({ fileName, ...rest }) => ({
+      ...rest,
+      ...(fileName ? { imageUrl: `/api/desktop/library/media/${fileName}` } : {}),
+    }));
+  }
+
+  async function saveLocalLibraryItem(input) {
+    const name = String(input?.name || '').trim().slice(0, 100);
+    if (!name) throw httpError(400, '请填写资源名称。');
+    const category = RESOURCE_CATEGORIES.has(input?.category) ? input.category : 'style';
+    const promptText = String(input?.promptText || '').trim().slice(0, 4000);
+    let fileName = '';
+    if (typeof input?.imageDataUrl === 'string' && input.imageDataUrl.trim()) {
+      const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(input.imageDataUrl.trim());
+      if (!match) throw httpError(400, '资源图片仅支持 PNG、JPG 或 WebP。');
+      const bytes = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+      if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw httpError(400, '资源图片超过 10 MB 限制。');
+      const ext = match[1].toLowerCase() === 'image/png' ? 'png' : match[1].toLowerCase() === 'image/webp' ? 'webp' : 'jpg';
+      await mkdir(libraryFilesDir, { recursive: true });
+      fileName = `${randomUUID()}.${ext}`;
+      await writeFile(path.join(libraryFilesDir, fileName), bytes);
+    }
+    if (!fileName && !promptText) throw httpError(400, '请上传一张参考图，或填写常用提示词内容。');
+    const items = await readJsonFile(libraryFile, []);
+    const record = {
+      id: randomUUID(),
+      category,
+      name,
+      tags: Array.isArray(input?.tags) ? input.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 10) : [],
+      ...(fileName ? { fileName } : {}),
+      ...(promptText ? { promptText } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    items.unshift(record);
+    await writeJsonFile(libraryFile, items);
+    const { fileName: fn, ...rest } = record;
+    return { ...rest, ...(fn ? { imageUrl: `/api/desktop/library/media/${fn}` } : {}) };
+  }
+
+  async function deleteLocalLibraryItem(id) {
+    const items = await readJsonFile(libraryFile, []);
+    const target = items.find(i => i.id === id);
+    const next = items.filter(i => i.id !== id);
+    await writeJsonFile(libraryFile, next);
+    if (target?.fileName) {
+      await unlink(path.join(libraryFilesDir, target.fileName)).catch(() => {});
+    }
+    return { ok: true };
+  }
+
+  async function serveFile(pathname, res) {
+    const canvasFile = pathname.startsWith('/desktop-canvas/') && canvasFiles.get(pathname.slice('/desktop-canvas/'.length));
+    const canvasFont = /^\/fonts\/BaiWuchangKeke-(Thin|Regular|Bold)\.ttf$/.test(pathname);
+    const root = canvasFile || canvasFont ? path.resolve(__dirname, '../../public') : staticDir;
+    const relative = canvasFile || (pathname === '/3d' || pathname === '/3d/' ? 'index.html'
+      : decodeURIComponent(pathname.replace(/^\/(?:3d\/)?/, '')));
+    const file = path.resolve(root, relative);
+    if (!file.startsWith(root + path.sep)) throw httpError(404, '资源不存在。');
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) throw httpError(404, '资源不存在。');
+    res.writeHead(200, {
+      'Content-Type': contentTypes[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': info.size,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': canvasFile === 'canvas.html'
+        ? contentSecurity.replace("frame-ancestors 'none'", "frame-ancestors 'self'").replace("object-src 'none'", "frame-src 'none'; object-src 'none'")
+        : contentSecurity.replace("object-src 'none'", "frame-src 'self'; object-src 'none'"),
+    });
+    await pipeline(createReadStream(file), res);
+  }
+
+  async function runAi(scoped, kind, payload, signal) {
+    const { db, user, pending, recent } = scoped;
+    if (!payload.projectId || db.loadProject(user, payload.projectId)?.kind !== '3d') {
+      throw httpError(404, '项目不存在。');
+    }
+    const key = /^[\w-]{36}$/.test(payload.requestId || '')
+      ? `${kind}:${payload.projectId}:${payload.requestId}` : null;
+    if (key && pending.has(key)) return pending.get(key);
+    const previous = key && recent.get(key);
+    if (previous && Date.now() < previous.until) return previous.result;
+    const call = (async () => {
+      if (kind === 'render') {
+        if (payload.serviceChoice?.serviceId === '3si-cloud') {
+          if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
+          const { projectId, ...request } = payload;
+          return trial.generate({ ...request, model: payload.serviceChoice.model }, signal);
+        }
+        await trial?.requireActive();
+      }
+      const canvas = kind === 'canvas';
+      if (canvas && !['generate', 'edit'].includes(payload.operation)) throw httpError(400, '画布操作无效。');
+      if (canvas && payload.serviceChoice?.serviceId === '3si-cloud') {
+        if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
+        const { projectId, ...request } = payload;
+        const result = await trial.canvasImage({ ...request, model: payload.serviceChoice.model }, signal);
+        let image = result.image;
+        if (payload.quality === '2K' && typeof image === 'string' && image.includes(',')) {
+          const base64 = image.slice(image.indexOf(',') + 1);
+          const resized = await ensureCanvasImageResolution(Buffer.from(base64, 'base64'), '2K');
+          if (resized.upscaled) image = `data:${resized.mimeType};base64,${resized.imageBytes.toString('base64')}`;
+        }
+        return { ...result, image };
+      }
+      const legacyGpt = kind === 'render' && (payload.renderProvider === 'gpt' || payload.model === 'gpt-image-2');
+      const selected = payload.serviceChoice && await resolveImageService(canvas ? payload.operation : kind, payload.serviceChoice);
+      const service = payload.serviceChoice || canvas ? selected : await getService(legacyGpt ? 'gpt' : kind);
+      if (!service?.apiKey) throw httpError(409, '请先在设置中配置对应的 AI 服务。');
+      const gpt = kind === 'render' && (selected ? ['gpt', 'openai'].includes(selected.protocol) : legacyGpt);
+      const render = await engine();
+      const upstreamFetch = (url, init) => fetchImpl(url, {
+        ...init, redirect: 'error', signal: AbortSignal.any([signal, init?.signal, AbortSignal.timeout(240_000)].filter(Boolean)),
+      });
+      try {
+        if (kind === 'analysis') {
+          return { analysis: await render.analyzeThreeStyleReferencePrompt(service, payload, upstreamFetch) };
+        }
+        const geminiModels = ['gemini-3-pro-image-preview', 'gemini-3.1-flash-image-preview', 'gemini-2.5-flash-image'];
+        const model = selected?.model ?? (gpt ? 'gpt-image-2' : payload.model ?? service.model);
+        if (!canvas && !selected && !gpt && !geminiModels.includes(model)) throw httpError(400, '不支持的 Gemini 图像模型。');
+        const requestedSize = String(payload.imageSize || payload.quality || '2K').toUpperCase();
+        const imageSize = model === 'gemini-2.5-flash-image' ? '1K'
+          : ['1K', '2K', '4K'].includes(requestedSize) ? requestedSize : '2K';
+        let image;
+        if (canvas) image = await generateCanvasImage(service, payload, upstreamFetch, signal);
+        else if (selected?.protocol === 'openai') {
+          image = await generateOpenAiImage(service, {
+            ...render.prepareThreeImageInputs(payload), aspectRatio: payload.aspectRatio, quality: imageSize,
+          }, upstreamFetch, signal);
+        } else if (selected?.protocol === 'google') {
+          image = await render.renderWithOfficialGoogle(service, { ...payload, imageSize }, upstreamFetch, signal);
+        } else if (gpt) image = await render.generateWithGpt({ ...service, model }, payload, upstreamFetch);
+        else image = await render.generateThreeImage(
+            { ...service, model, protocol: 'gemini-relay', allowConfiguredModels: Boolean(selected) },
+            { ...payload, model, imageSize }, upstreamFetch,
+        );
+        if (/^https?:\/\//i.test(image)) {
+          const { bytes, contentType } = await render.fetchProxyImage(image, (url, init) =>
+            fetchImpl(url, { ...init, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) }));
+          image = `data:${contentType};base64,${bytes.toString('base64')}`;
+        }
+        if (canvas) {
+          if (payload.quality === '2K') {
+            const base64 = image.slice(image.indexOf(',') + 1);
+            const resized = await ensureCanvasImageResolution(Buffer.from(base64, 'base64'), '2K');
+            if (resized.upscaled) image = `data:${resized.mimeType};base64,${resized.imageBytes.toString('base64')}`;
+          }
+          return { image, model, serviceId: service.id, serviceName: service.name };
+        }
+        return { image, model, renderProvider: gpt ? 'gpt' : 'gemini', imageSize: gpt ? undefined : imageSize,
+          ...(selected ? { serviceId: selected.id, serviceName: selected.name } : {}) };
+      } catch (error) {
+        if (error.status === 400) throw error;
+        const raw = String(error.message || 'AI 服务请求失败。');
+        const secret = service.apiKey.replace(/^Bearer\s+/i, '');
+        const message = raw.split(secret).join('••••').slice(0, 500);
+        throw httpError(502, message);
+      }
+    })();
+    if (key) pending.set(key, call);
+    try {
+      const result = await call;
+      if (key) {
+        recent.clear();
+        recent.set(key, { result, until: Date.now() + 300_000 });
+      }
+      return result;
+    } finally {
+      if (key) pending.delete(key);
+    }
+  }
+
+  async function runCanvasVideo(scoped, body, query) {
+    const { db, user } = scoped;
+    if (!body.projectId || db.loadProject(user, body.projectId)?.kind !== '3d') throw httpError(404, '项目不存在。');
+    if (body.serviceChoice?.serviceId === '3si-cloud') {
+      if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
+      if (!query) {
+        const { projectId, ...request } = body;
+        return trial.canvasVideoCreate({ ...request, model: body.serviceChoice.model });
+      }
+      const polled = await trial.canvasVideoQuery({ jobId: body.jobId });
+      if (polled.status === 'complete' && typeof polled.videoDataUrl === 'string' && polled.videoDataUrl.includes(',')) {
+        const base64 = polled.videoDataUrl.slice(polled.videoDataUrl.indexOf(',') + 1);
+        const bytes = Buffer.from(base64, 'base64');
+        const mime = polled.mimeType === 'video/webm' ? 'video/webm' : 'video/mp4';
+        const asset = db.saveAssetBytes(user, bytes, mime, body.projectId);
+        return { status: 'complete', videoUrl: `/api/project-assets/${asset.id}` };
+      }
+      if (polled.status === 'complete' && typeof polled.videoUrl === 'string' && /^https?:\/\//i.test(polled.videoUrl)) {
+        const media = await fetchImpl(polled.videoUrl, { redirect: 'follow', signal: AbortSignal.timeout(90_000) });
+        if (!media.ok || !media.body) throw httpError(502, '无法下载生成的视频文件。');
+        let mime = (media.headers.get('content-type') ?? 'video/mp4').split(';')[0].trim().toLowerCase();
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of media.body) {
+          size += chunk.length;
+          if (size > 80 * 1024 * 1024) throw httpError(502, '视频超过 80 MB 的下载限制。');
+          chunks.push(chunk);
+        }
+        const bytes = Buffer.concat(chunks, size);
+        if (mime === 'application/octet-stream' && bytes.subarray(4, 8).toString('ascii') === 'ftyp') mime = 'video/mp4';
+        if (!['video/mp4', 'video/webm'].includes(mime)) mime = 'video/mp4';
+        const asset = db.saveAssetBytes(user, bytes, mime, body.projectId);
+        return { status: 'complete', videoUrl: `/api/project-assets/${asset.id}` };
+      }
+      return polled;
+    }
+    const service = await resolveImageService('video', body.serviceChoice);
+    if (!service?.apiKey || !['video', 'seedance', 'magi'].includes(service.protocol)) {
+      throw httpError(409, '请在服务中选择可用的图生视频模型。');
+    }
+    const seedance = service.protocol === 'seedance';
+    const magi = service.protocol === 'magi';
+    const ark = seedance || magi;
+    const base = magi ? magiBaseUrl : service.baseUrl.replace(/\/+$/, '');
+    const ratios = magi ? magiVideoRatios : seedance ? ['auto', '16:9', '1:1', '9:16', '21:9'] : ['16:9', '1:1', '9:16'];
+    const validDuration = magi ? Number.isInteger(body.duration) && body.duration >= 4 && body.duration <= 30
+      : [5, 8, 10].includes(body.duration);
+    const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 240 && !/[\x00-\x1f]/.test(value);
+    const { referenceImage: reference, lastFrameImage } = body;
+    const isImage = value => typeof value === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
+    if (query ? !validId(body.jobId) : typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 12000
+      || !ratios.includes(body.aspectRatio) || !validDuration || !isImage(reference)
+      || (lastFrameImage != null && (!ark || !isImage(lastFrameImage)))) {
+      throw httpError(400, '图生视频的输入或任务编号无效。');
+    }
+    const endpoint = ark
+      ? '/contents/generations/tasks' + (query ? '/' + encodeURIComponent(body.jobId) : '')
+      : (query ? '/video/query?id=' + encodeURIComponent(body.jobId) : '/video/create');
+    const frame = (url, role) => ({ type: 'image_url', image_url: { url }, role });
+    const payload = ark ? {
+      model: service.model, content: [{ type: 'text', text: body.prompt }, frame(reference, 'first_frame'),
+        ...(lastFrameImage ? [frame(lastFrameImage, 'last_frame')] : [])],
+      duration: body.duration, generate_audio: false,
+      ...(magi ? { ratio: body.aspectRatio, resolution: '1080p' }
+        : { ratio: 'adaptive', resolution: '720p', output_format: 'mp4' }),
+    } : { model: service.model, prompt: body.prompt, aspect_ratio: body.aspectRatio, duration: body.duration, images: [reference] };
+    try {
+      const response = await fetchImpl(base + endpoint, {
+        method: query ? 'GET' : 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + service.apiKey },
+        ...(query ? {} : { body: JSON.stringify(payload) }),
+        signal: AbortSignal.timeout(60_000), redirect: 'error',
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || result.error || `视频接口 HTTP ${response.status}。`);
+      if (!query) {
+        if (!validId(result.id)) throw new Error('视频服务未返回任务编号。');
+        return { jobId: result.id, serviceName: service.name };
+      }
+      const status = String(result.status).toLowerCase();
+      if (['failed', 'error', 'canceled', 'cancelled', 'expired'].includes(status)) {
+        return { status: 'failed', error: String(result.error?.message || result.error || '视频服务报告任务失败。').split(service.apiKey).join('••••').slice(0, 300) };
+      }
+      const videoUrl = ark ? result.content?.video_url : result.video_url;
+      if (ark && ['queued', 'running'].includes(status)) return { status: 'running' };
+      if (!videoUrl) {
+        if (ark) throw new Error(`${service.name}未返回可用的视频或任务状态。`);
+        return { status: 'running' };
+      }
+      const target = new URL(videoUrl, base);
+      if (target.username || target.password || !['http:', 'https:'].includes(target.protocol)) throw new Error('服务返回了无效的视频地址。');
+      if (ark && target.protocol !== 'https:') throw new Error('视频下载地址须使用 HTTPS。');
+      if (target.origin !== new URL(base).origin) await (await engine()).assertPublicUrl(target.toString());
+      const media = await fetchImpl(target, { redirect: 'error', signal: AbortSignal.timeout(60_000) });
+      let mime = (media.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      const genericDownload = ark && mime === 'application/octet-stream';
+      if (!media.ok || !media.body || (!genericDownload && !['video/mp4', 'video/webm'].includes(mime))) {
+        throw new Error('视频服务没有返回可保存的 MP4 或 WebM 文件。');
+      }
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of media.body) {
+        size += chunk.length;
+        if (size > 80 * 1024 * 1024) throw new Error('视频超过 80 MB 的下载限制。');
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks, size);
+      if (genericDownload && bytes.subarray(4, 8).toString('ascii') === 'ftyp') mime = 'video/mp4';
+      if (!bytes.length || mime === 'application/octet-stream') throw new Error('视频服务未返回有效视频。');
+      const asset = db.saveAssetBytes(user, bytes, mime, body.projectId);
+      return { status: 'complete', videoUrl: `/api/project-assets/${asset.id}` };
+    } catch (error) {
+      throw httpError(502, String(error.message || '视频服务请求失败。').split(service.apiKey).join('••••').slice(0, 500));
+    }
+  }
+
+  async function handleApi(req, res, pathname, scoped) {
+    const { db, user } = scoped;
+    const route = `${req.method} ${pathname}`;
+    if (requireLoginGate && trial) {
+      await trial.requireActive();
+    }
+    switch (route) {
+      case 'POST /api/agent/transcribe': {
+        const body = await readJson(req, 14 * 1024 * 1024);
+        const audioDataUrl = typeof body?.audioDataUrl === 'string' ? body.audioDataUrl : '';
+        const match = /^data:(audio\/[a-z0-9.+-]+)(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(audioDataUrl.trim());
+        if (!match) throw httpError(400, '音频数据无效，请重新录音。');
+        const abort = new AbortController();
+        const onClose = () => { if (!res.writableEnded) abort.abort(); };
+        res.once('close', onClose);
+        try {
+          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(45_000)]);
+          if (trial) {
+            const st = await trial.status();
+            if (st?.license?.state === 'active') {
+              return json(res, await trial.transcribeAudio(audioDataUrl, signal));
+            }
+          }
+          const svc = (await getService('agent')) || (await resolveImageService('render'));
+          if (!svc?.apiKey || !svc?.baseUrl) {
+            throw httpError(409, '请先登录 3SI Cloud 账号，或在设置中配置 OpenAI 兼容密钥后再使用语音输入。');
+          }
+          const mime = match[1].toLowerCase();
+          const bytes = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+          if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw httpError(400, '录音文件超过 10 MB 限制。');
+          const ext = ({ 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a' })[mime] || 'webm';
+          const rawBase = String(svc.baseUrl).replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+          const v1Base = rawBase.endsWith('/v1') ? rawBase : `${rawBase}/v1`;
+          const form = new FormData();
+          form.append('file', new Blob([bytes], { type: mime }), `voice.${ext}`);
+          form.append('model', 'whisper-1');
+          form.append('language', 'zh');
+          const response = await fetchImpl(`${v1Base}/audio/transcriptions`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${svc.apiKey.replace(/^Bearer\s+/i, '')}` },
+            body: form,
+            signal,
+          });
+          const data = await response.json().catch(() => null);
+          if (!response.ok) throw httpError(502, data?.error?.message || data?.error || `语音识别失败（HTTP ${response.status}）`);
+          const text = typeof data?.text === 'string' ? data.text.trim() : '';
+          if (!text) throw httpError(422, '未识别到清晰语音，请靠近麦克风重试。');
+          return json(res, { text });
+        } finally {
+          res.off('close', onClose);
+        }
+      }
+      case 'POST /api/agent/chat': {
+        const body = await readJson(req, 10 * 1024 * 1024);
+        const libraryImport = body.projectId === null && body.attachments?.length === 1 && body.attachments[0]?.kind === 'sketchUp';
+        if (!libraryImport && (!body.projectId || db.loadProject(user, body.projectId)?.kind !== '3d')) {
+          throw httpError(404, '请先打开一个 3D 项目。');
+        }
+        const abort = new AbortController();
+        const onClose = () => { if (!res.writableEnded) abort.abort(); };
+        res.once('close', onClose);
+        try {
+          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(120000)]);
+          if (commercialMode && body.provider && body.provider !== 'cloud') {
+            throw httpError(403, '正式版仅支持 3SI 官方云端智能体。');
+          }
+          const provider = commercialMode ? 'cloud' : (body.provider ?? (getCodex() ? 'codex' : 'custom'));
+          if (provider === 'cloud') {
+            if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
+            return json(res, await trial.agentChat(body, signal));
+          }
+          if (provider === 'custom') return json(res, await agentCompletion(body, await getService('agent'), signal, fetchImpl));
+          const localAgents = { codex: getCodex, claude: getClaude, codebuddy: getCodeBuddy, antigravity: getAntigravity };
+          const names = { codex: 'Codex', claude: 'Claude Code', codebuddy: 'CodeBuddy Code', antigravity: 'Google Antigravity' };
+          if (!Object.hasOwn(localAgents, provider)) throw httpError(400, '未知的助手。');
+          const agent = localAgents[provider]();
+          if (!agent) throw httpError(409, `请先在 3SI Agent 中启用本机 ${names[provider]}。`);
+          const answer = await agent.completion(body, signal);
+          return json(res, answer);
+        } finally {
+          res.off('close', onClose);
+        }
+      }
+      case 'GET /api/auth/me':
+        return json(res, { authenticated: true, user });
+      case 'GET /api/projects':
+        return json(res, { projects: db.listProjects(user, '3d'), activeProjectId: db.getActiveProjectId(user, '3d') });
+      case 'POST /api/projects/active': {
+        const body = await readJson(req, 4096);
+        db.setActiveProjectId(user, '3d', body.projectId || null);
+        return json(res, { ok: true });
+      }
+      case 'POST /api/project-assets':
+        return json(res, db.saveAsset(user, await readJson(req)));
+      case 'POST /api/sketchup/import-path': {
+        if (!nativeWorker && (!runSketchUpPath || !getCodex())) throw httpError(409, '请先连接本机 Codex，再按路径导入 SKP。');
+        if (pathImportActive || sketchUpImports.size) throw httpError(409, '已有 SketchUp 导入任务正在处理。');
+        const { file, projectId, initialWorkspace, projectParentToken } = await readJson(req, 32000);
+        const parent = scoped.takeParent(projectParentToken);
+        if (projectId !== null && (!projectId || db.loadProject(user, projectId)?.kind !== '3d')) throw httpError(404, '项目不存在。');
+        if (pathImportActive || sketchUpImports.size) throw httpError(409, '已有 SketchUp 导入任务正在处理。');
+        const abort = new AbortController();
+        const onClose = () => { if (!res.writableEnded) abort.abort(); };
+        res.once('close', onClose);
+        if (res.destroyed) abort.abort();
+        pathImportActive = true;
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+        const send = (event) => { if (!res.destroyed) res.write(JSON.stringify(event) + '\n'); };
+        try {
+          if (nativeWorker) {
+            const result = await importNativeSkp({ worker: nativeWorker, db, user, file, initialWorkspace, parent,
+              progress: (stage) => send({ stage }), signal: AbortSignal.any([shutdown.signal, abort.signal]) });
+            send({ result: { ...result, usedExistingLocation: Boolean(parent && result.updated) } });
+            return;
+          }
+          const ticket = await runSketchUpPath(file, (stage) => send({ stage }), abort.signal);
+          abort.signal.throwIfAborted();
+          send({ stage: 'saving' });
+          const result = await saveSketchUpImport(db, user, ticket, initialWorkspace, abort.signal, parent);
+          send({ result: { ...result, usedExistingLocation: Boolean(parent && result.updated) } });
+        } catch (error) {
+          send({ error: error.code ? '无法读取 SketchUp 导入数据，请重试。' : error.message || 'SketchUp 导入失败。' });
+        } finally {
+          pathImportActive = false;
+          res.off('close', onClose);
+          if (!res.destroyed) res.end();
+        }
+        return;
+      }
+      case 'POST /api/sketchup/import':
+      case 'POST /api/3ds-max/import':
+      case 'POST /api/blender/import': {
+        const fromMax = pathname === '/api/3ds-max/import';
+        const fromBlender = pathname === '/api/blender/import';
+        const inbox = fromMax ? maxInbox : fromBlender ? blenderInbox : sketchup;
+        const label = fromMax ? '3ds Max' : fromBlender ? 'Blender' : 'SketchUp';
+        if (!inbox) throw httpError(404, `${label} 同步未启用。`);
+        const { id, initialWorkspace } = await readJson(req, 32000);
+        const key = `${label}:${id}`;
+        if (pathImportActive || sketchUpImports.has(key)) throw httpError(409, `${label} 同步正在处理。`);
+        sketchUpImports.add(key);
+        try {
+          const ticket = await inbox.read(id);
+          const result = await saveSketchUpImport(db, user, ticket, initialWorkspace);
+          await inbox.finish(id, true);
+          return json(res, result);
+        } finally {
+          sketchUpImports.delete(key);
+        }
+      }
+      case 'GET /api/dcc/status':
+        return json(res, dccBridge ? dccBridge.status() : { running: false, port: null, providers: [], latestFrameMeta: null });
+      case 'GET /api/dcc/viewport/latest': {
+        if (!dccBridge) return json(res, { frame: null });
+        return json(res, { frame: dccBridge.latestViewport() });
+      }
+      case 'POST /api/dcc/viewport/clear':
+        return json(res, dccBridge ? dccBridge.clearViewport() : { ok: true });
+      case 'POST /api/dcc/commands': {
+        if (!dccBridge) throw httpError(503, 'DCC 实时桥接服务未启动。');
+        const body = await readJson(req, 1024 * 1024);
+        const result = await dccBridge.enqueueCommand(body.provider, body.action, body.params, body.timeoutMs);
+        return json(res, result);
+      }
+      case 'POST /api/mobile-camera/start': {
+        if (!mobileCameraBridge) throw httpError(503, '手机虚拟摄像机服务未启用。');
+        return json(res, await mobileCameraBridge.start());
+      }
+      case 'POST /api/mobile-camera/stop': {
+        if (!mobileCameraBridge) return json(res, { running: false });
+        return json(res, await mobileCameraBridge.stop());
+      }
+      case 'GET /api/mobile-camera/poll': {
+        if (!mobileCameraBridge) return json(res, { running: false, connected: false, delta: { dx: 0, dy: 0, dz: 0, yaw: 0, pitch: 0, focalLength: null }, records: 0 });
+        return json(res, mobileCameraBridge.poll());
+      }
+      case 'POST /api/mobile-camera/preview': {
+        if (!mobileCameraBridge) return json(res, { ok: false });
+        const body = await readJson(req, 3 * 1024 * 1024);
+        if (typeof body.image === 'string') mobileCameraBridge.setPreviewDataUrl(body.image);
+        return json(res, { ok: true });
+      }
+      case 'GET /api/3d/prompt-presets':
+        return json(res, getThreePromptUiCatalog());
+      case 'POST /api/3d/prompt-preview': {
+        if (commercialMode) throw httpError(403, '正式版已启用云端提示词引擎，不支持导出底层出图请求。');
+        const body = await readJson(req, 1024 * 1024);
+        if (trial && body.serviceChoice?.serviceId === '3si-cloud') {
+          const { render } = await trial.status();
+          const service = render?.promptProtocol ? { protocol: render.promptProtocol } : undefined;
+          return json(res, (await engine()).previewThreePrompt(body, service));
+        }
+        const selected = body.serviceChoice && await resolveImageService('render', body.serviceChoice);
+        const unified = selected ? ['gpt', 'openai'].includes(selected.protocol) : body.renderProvider === 'gpt' || body.model === 'gpt-image-2';
+        return json(res, (await engine()).previewThreePrompt(body, unified ? undefined : { protocol: 'gemini-relay' }));
+      }
+      case 'POST /api/3d/models/optimize': {
+        const { optimizeGlb } = await import('../../server/glb-optimizer.mjs');
+        const input = await readBytes(req, 512 * 1024 * 1024);
+        const output = await optimizeGlb(input);
+        res.writeHead(200, {
+          'Content-Type': 'model/gltf-binary', 'X-Original-Size': input.length, 'X-Optimized-Size': output.length,
+        });
+        return res.end(output);
+      }
+      case 'POST /api/3d/dcc/auto-annotate': {
+        const body = await readJson(req, 24 * 1024 * 1024);
+        const agentSvc = await getService('agent');
+        const analysisSvc = await getService('analysis');
+        const service = agentSvc?.apiKey ? agentSvc : analysisSvc?.apiKey ? analysisSvc : null;
+        if (!service?.apiKey || !service?.baseUrl) {
+          throw httpError(409, '请先在「设置 → AI 服务」中配置对话/分析视觉 API（如 GPT-4o 或 Gemini）后再使用 AI 自动标点。');
+        }
+        const render = await engine();
+        const upstreamFetch = (url, init) => fetchImpl(url, {
+          ...init, redirect: 'error', signal: AbortSignal.any([init?.signal, AbortSignal.timeout(90_000)].filter(Boolean)),
+        });
+        const pins = await render.autoAnnotateLiveViewport(service, body, upstreamFetch);
+        return json(res, { pins });
+      }
+      case 'POST /api/3d/images/generations':
+      case 'POST /api/3d/style-reference-analysis':
+      case 'POST /api/3d/canvas/images': {
+        const kind = pathname.endsWith('/canvas/images') ? 'canvas' : pathname.endsWith('/generations') ? 'render' : 'analysis';
+        const abort = new AbortController();
+        const onClose = () => { if (!res.writableEnded) abort.abort(); };
+        res.once('close', onClose);
+        try { return json(res, await runAi(scoped, kind, await readJson(req, kind === 'canvas' ? 38_000_000 : undefined), abort.signal)); }
+        finally { res.off('close', onClose); }
+      }
+      case 'POST /api/3d/canvas/videos/create':
+      case 'POST /api/3d/canvas/videos/query': {
+        const query = pathname.endsWith('/query');
+        return json(res, await runCanvasVideo(scoped, await readJson(req, query ? 4096 : 64_000_000), query));
+      }
+      case 'POST /api/3d/motion-video/save': {
+        const body = await readJson(req, 48 * 1024 * 1024);
+        if (!body.projectId || db.loadProject(user, body.projectId)?.kind !== '3d') {
+          throw httpError(404, '请先打开一个本地 3D 项目再保存运镜视频。');
+        }
+        const match = typeof body.videoDataUrl === 'string'
+          ? /^data:(video\/(?:webm|mp4))(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(body.videoDataUrl)
+          : null;
+        if (!match) throw httpError(400, '运镜视频格式无效。');
+        const mimeType = match[1];
+        const bytes = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
+        if (!bytes.length || bytes.length > 44 * 1024 * 1024) {
+          throw httpError(413, '运镜视频体积超过 44 MB 限制。');
+        }
+        const asset = db.saveAssetBytes(user, bytes, mimeType, body.projectId);
+        return json(res, {
+          assetId: asset.id,
+          videoUrl: `/api/project-assets/${asset.id}`,
+          mimeType,
+          size: bytes.length,
+        }, 201);
+      }
+      case 'POST /api/3d/canvas/polish': {
+        const body = await readJson(req, 60_000);
+        if (!body.projectId || db.loadProject(user, body.projectId)?.kind !== '3d') throw httpError(404, '项目不存在。');
+        const prompt = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!prompt || prompt.length > 12000) throw httpError(400, '请输入有效的提示词。');
+        if (trial) {
+          const st = await trial.status();
+          const cloudAgentModel = st?.license?.state === 'active'
+            ? (st.models ?? []).find(m => Array.isArray(m.purposes) && m.purposes.includes('agent'))
+            : null;
+          if (cloudAgentModel) {
+            const reply = await trial.agentChat({
+              model: cloudAgentModel.id,
+              messages: [{
+                role: 'user',
+                content: '请润色以下图片或视频生成提示词，保留原意和关键约束，不要调用任何工具，直接输出润色后的纯文本提示词：\n\n' + prompt,
+              }],
+              context: {},
+            }, AbortSignal.timeout(90_000));
+            const output = typeof reply?.content === 'string' ? reply.content.trim() : '';
+            if (!output || output.length > 20000) throw httpError(502, '3SI Cloud 智能体未返回可用提示词。');
+            return json(res, { text: output });
+          }
+          if (commercialMode) {
+            throw httpError(409, '3SI Cloud 尚未上架可用的智能体模型，请联系管理员在后台勾选智能体模型后再使用润色功能。');
+          }
+        }
+        const service = await getService('agent');
+        if (!service?.apiKey) throw httpError(409, '请先在设置中配置自有密钥的文本模型。');
+        try {
+          const reply = await fetchImpl(service.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + service.apiKey },
+            body: JSON.stringify({ model: service.model, messages: [
+              { role: 'system', content: '润色图片或视频生成提示词，保留原意和关键约束，直接输出润色后的提示词。' },
+              { role: 'user', content: prompt },
+            ] }),
+          });
+          if (!reply.ok) throw httpError(502, `文本服务返回 HTTP ${reply.status}，请检查模型和 API Key。`);
+          const output = (await reply.json()).choices?.[0]?.message?.content;
+          if (typeof output !== 'string' || !output.trim() || output.length > 20000) throw httpError(502, '文本服务未返回可用提示词。');
+          return json(res, { text: output });
+        } catch (error) {
+          if (error.status) throw error;
+          throw httpError(502, '无法连接文本服务，请检查服务地址、模型和网络。');
+        }
+      }
+    }
+
+    if (pathname === '/api/desktop/skills' && req.method === 'GET') {
+      return json(res, { skills: await listLocalSkills() });
+    }
+    if (pathname === '/api/desktop/skills' && req.method === 'POST') {
+      return json(res, { skill: await saveLocalSkill(await readJson(req, 64 * 1024)) }, 201);
+    }
+    const skillDelMatch = pathname.match(/^\/api\/desktop\/skills\/([^/]+)$/);
+    if (skillDelMatch && req.method === 'DELETE') {
+      return json(res, await deleteLocalSkill(decodeURIComponent(skillDelMatch[1])));
+    }
+
+    if (pathname === '/api/desktop/workflows' && req.method === 'GET') {
+      await ensureStudioDirs();
+      const files = (await readdir(workflowsDir).catch(() => [])).filter(f => /\.json$/i.test(f)).sort();
+      const workflows = [];
+      for (const fileName of files) {
+        try {
+          const raw = await readFile(path.join(workflowsDir, fileName), 'utf8');
+          const parsed = JSON.parse(raw);
+          const nodeCount = Array.isArray(parsed?.nodes) ? parsed.nodes.length : Object.keys(parsed || {}).length;
+          workflows.push({ fileName, name: fileName.replace(/\.json$/i, ''), nodeCount, data: parsed });
+        } catch {}
+      }
+      return json(res, { workflows });
+    }
+    if (pathname === '/api/desktop/workflows' && req.method === 'POST') {
+      await ensureStudioDirs();
+      const body = await readJson(req, 5 * 1024 * 1024);
+      const rawName = String(body?.name || 'comfyui-workflow').trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 80) || 'comfyui-workflow';
+      const fileName = rawName.toLowerCase().endsWith('.json') ? rawName : `${rawName}.json`;
+      if (!body?.data || typeof body.data !== 'object') throw httpError(400, '工作流 JSON 内容无效。');
+      await writeFile(path.join(workflowsDir, fileName), JSON.stringify(body.data, null, 2), 'utf8');
+      return json(res, { fileName, name: fileName.replace(/\.json$/i, '') }, 201);
+    }
+    const wfDelMatch = pathname.match(/^\/api\/desktop\/workflows\/([^/]+)$/);
+    if (wfDelMatch && req.method === 'DELETE') {
+      const clean = path.basename(decodeURIComponent(wfDelMatch[1]));
+      if (/\.json$/i.test(clean)) await unlink(path.join(workflowsDir, clean)).catch(() => {});
+      return json(res, { ok: true });
+    }
+
+    if (pathname === '/api/desktop/library' && req.method === 'GET') {
+      const cat = new URL(req.url, 'http://127.0.0.1').searchParams.get('category') || undefined;
+      return json(res, { items: await listLocalLibrary(cat) });
+    }
+    if (pathname === '/api/desktop/library' && req.method === 'POST') {
+      return json(res, { item: await saveLocalLibraryItem(await readJson(req, 15 * 1024 * 1024)) }, 201);
+    }
+    const libMediaMatch = pathname.match(/^\/api\/desktop\/library\/media\/([a-z0-9-]+\.(?:png|jpg|webp))$/i);
+    if (libMediaMatch && req.method === 'GET') {
+      let file = path.join(libraryFilesDir, libMediaMatch[1]);
+      let info = await stat(file).catch(() => null);
+      if (!info?.isFile()) {
+        file = path.join(legacyLibraryFilesDir, libMediaMatch[1]);
+        info = await stat(file).catch(() => null);
+      }
+      if (!info?.isFile()) throw httpError(404, '资源图片不存在。');
+      const ext = path.extname(file).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      res.writeHead(200, { 'Content-Type': mime, 'Content-Length': info.size, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=3600' });
+      await pipeline(createReadStream(file), res);
+      return;
+    }
+    const libDelMatch = pathname.match(/^\/api\/desktop\/library\/([^/]+)$/);
+    if (libDelMatch && req.method === 'DELETE') {
+      return json(res, await deleteLocalLibraryItem(decodeURIComponent(libDelMatch[1])));
+    }
+
+    if (pathname === '/api/community/posts' && req.method === 'GET') {
+      if (!trial) return json(res, { posts: [], cloudConnected: false });
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const data = await trial.listCommunityPosts({
+        category: u.searchParams.get('category') || undefined,
+        q: u.searchParams.get('q') || undefined,
+      });
+      const posts = (Array.isArray(data.posts) ? data.posts : []).map(post => ({
+        ...post,
+        coverUrl: typeof post.coverUrl === 'string' && post.coverUrl.startsWith('/api/3si/community/media/')
+          ? post.coverUrl.replace('/api/3si/community/media/', '/api/community/media/')
+          : post.coverUrl,
+      }));
+      return json(res, { posts, cloudConnected: true });
+    }
+    if (pathname === '/api/community/posts' && req.method === 'POST') {
+      if (!trial) throw httpError(409, '当前为本地离线调试模式，暂未连接 3SI Cloud 公社。');
+      return json(res, await trial.submitCommunityPost(await readJson(req, 4 * 1024 * 1024)), 201);
+    }
+    const commUseMatch = pathname.match(/^\/api\/community\/posts\/([^/]+)\/use$/);
+    if (commUseMatch && req.method === 'POST') {
+      if (!trial) return json(res, { ok: true });
+      return json(res, await trial.useCommunityPost(decodeURIComponent(commUseMatch[1])));
+    }
+    const commMediaMatch = pathname.match(/^\/api\/community\/media\/([a-z0-9-]+\.(?:png|jpg|webp))$/i);
+    if (commMediaMatch && req.method === 'GET') {
+      if (!trial) throw httpError(404, '图片不存在。');
+      const upstream = await fetchImpl(`${trial.communityOrigin()}/api/3si/community/media/${commMediaMatch[1]}`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!upstream.ok) throw httpError(404, '图片不存在。');
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.writeHead(200, {
+        'Content-Type': upstream.headers.get('content-type') || 'image/jpeg',
+        'Content-Length': buf.length,
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(buf);
+    }
+
+    const project = pathname.match(/^\/api\/projects\/([^/]+)$/);
+    if (project) {
+      const id = decodeURIComponent(project[1]);
+      if (req.method === 'PUT') {
+        const { projectParentToken, ...data } = await readJson(req);
+        if (trial && !db.loadProject(user, id)) await trial.requireActive();
+        return json(res, db.saveProject(user, { ...data, id, kind: '3d' }, scoped.takeParent(projectParentToken)));
+      }
+      if (req.method === 'GET') {
+        const record = db.loadProject(user, id);
+        if (!record) throw httpError(404, '项目不存在。');
+        const link = record.workspace?.sketchUpLink;
+        if (link?.nativeAssetId && link.nativeAssetId === record.modelAssetId && link.hasModelEdges === undefined) {
+          const asset = db.loadAssetInfo(user, record.modelAssetId);
+          if (asset?.mime_type === 'model/gltf+json' &&
+              await validateModelEdges(path.dirname(asset.file_path)).catch(() => false)) {
+            link.hasModelEdges = true;
+          }
+        }
+        return json(res, record);
+      }
+      if (req.method === 'PATCH') return json(res, db.renameProject(user, id, (await readJson(req, 4096)).name));
+      if (req.method === 'DELETE') {
+        await db.deleteProject(user, id);
+        return json(res, { ok: true });
+      }
+    }
+    const bundle = pathname.match(/^\/api\/project-assets\/([\w-]+)\/(scene\.gltf|geometry-\d+\.bin|texture-\d+\.png|edges\.gltf|edges\.bin)$/);
+    if (bundle && req.method === 'GET') {
+      const item = db.loadAssetInfo(user, bundle[1]);
+      if (item?.mime_type !== 'model/gltf+json') throw httpError(404, '项目资源缺失。');
+      const file = path.join(path.dirname(item.file_path), bundle[2]);
+      const info = await stat(file).catch(() => null);
+      if (!info?.isFile()) throw httpError(404, '项目资源缺失。');
+      res.writeHead(200, { 'Content-Type': { '.gltf': 'model/gltf+json', '.png': 'image/png', '.bin': 'application/octet-stream' }[path.extname(file)],
+        'Content-Length': info.size, 'X-Content-Type-Options': 'nosniff' });
+      await pipeline(createReadStream(file), res);
+      return;
+    }
+    const asset = pathname.match(/^\/api\/project-assets\/([^/]+)$/);
+    if (asset && req.method === 'GET') {
+      const id = decodeURIComponent(asset[1]);
+      const info = db.loadAssetInfo(user, id);
+      if (info && ['video/mp4', 'video/webm'].includes(info.mime_type)) {
+        const videoStat = await stat(info.file_path).catch(() => null);
+        if (!videoStat?.isFile()) throw httpError(404, '项目资源缺失。');
+        const { size } = videoStat;
+        const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+        const start = range ? Number(range[1]) : 0;
+        const end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+        if (start > end || !Number.isSafeInteger(start)) {
+          res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+          return res.end();
+        }
+        res.writeHead(range ? 206 : 200, { 'Content-Type': info.mime_type, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes',
+          ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) });
+        await pipeline(createReadStream(info.file_path, { start, end }), res);
+        return;
+      }
+      const item = db.loadAsset(user, id);
+      if (!item) throw httpError(404, '项目资源缺失。');
+      res.writeHead(200, { 'Content-Type': item.mimeType, 'X-Content-Type-Options': 'nosniff' });
+      return res.end(item.buffer);
+    }
+    throw httpError(404, '请求的功能不存在。');
+  }
+
+  const server = createServer(async (req, res) => {
+    if (req.headers['x-3si-desktop'] !== token || req.headers.host !== `127.0.0.1:${server.address().port}`) {
+      return json(res, { error: '此服务供 3D 桌面应用使用。' }, 403);
+    }
+    try {
+      const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+      if (pathname.startsWith('/api/')) {
+        await handleApi(req, res, pathname, library);
+      } else if (req.method === 'GET') await serveFile(pathname, res);
+      else throw httpError(405, '请求方式无效。');
+    } catch (error) {
+      if (!res.headersSent && !res.destroyed) json(res, { error: error.message || '操作失败。' }, error.status || error.statusCode || 500);
+    }
+  });
+
+  return {
+    async start() {
+      if (nativeWorker) await cleanAbandonedImports(library.db);
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      return `http://127.0.0.1:${server.address().port}`;
+    },
+    rememberProjectParent: dir => library.rememberParent(dir),
+    openProjectFile: file => library.addProject(file),
+    projectFolder: id => library.projectFolder(id),
+    close() {
+      shutdown.abort();
+      server.close();
+      server.closeAllConnections();
+      library.db.close();
+    },
+  };
+}
+
+module.exports = { desktopBackend };

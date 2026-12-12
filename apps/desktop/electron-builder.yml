@@ -1,0 +1,57 @@
+appId: com.yian.threed
+productName: 3SI
+executableName: 3SI
+artifactName: 3SI-Setup-x64.${ext}
+asar: true
+asarUnpack:
+  - apps/desktop/assets/**
+extraMetadata:
+  version: 0.5.8
+  main: apps/desktop/main.cjs
+  description: 3SI Studio
+directories:
+  output: outputs/desktop
+files:
+  - package.json
+  - apps/desktop/assets/*
+  - apps/desktop/*.cjs
+  - three-app/dist/**
+  - public/canvas.html
+  - public/styles.css
+  - public/app.js
+  - public/image-metadata.js
+  - server/project-store.js
+  - server/glb-optimizer.mjs
+  - server/canvas-image-generation.js
+  - server/three-prompt-config.mjs
+  - server/three-render.mjs
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+win:
+  icon: apps/desktop/assets/icon.ico
+  signExecutable: false
+  target:
+    - target: nsis
+      arch: x64
+nsis:
+  installerIcon: apps/desktop/assets/icon.ico
+  uninstallerIcon: apps/desktop/assets/icon.ico
+  include: apps/desktop/native-installer.nsh
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 3SI
+  deleteAppDataOnUninstall: false
+extraResources:
+  - from: plugins
+    to: plugins
+publish:
+  provider: generic
+  url: https://3sicloud.yiandesign.cc/updates

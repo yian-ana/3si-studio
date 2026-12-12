@@ -1,0 +1,900 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle, ArrowUpRight, AtSign, Bot, Check, ChevronDown, ChevronRight, Cpu, FileText, Image,
+  Loader2, MapPin, Mic, Paperclip, PencilLine, Send, Settings, Sparkles, Square, Upload, X,
+} from 'lucide-react';
+import type { AgentAttachment, AgentEntry, AgentProvider, DesktopSkill } from '../types';
+import type { CloudModelSummary } from './TrialAccount';
+import { collectSketchUpPath, type PendingSketchUpPart, type parseSketchUpPath } from '../lib/sketchupPath';
+
+type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
+type Message = { role: 'user' | 'assistant' | 'tool'; content: string; tool_calls?: ToolCall[]; tool_call_id?: string };
+export interface AgentContext {
+  context: Record<string, unknown>;
+  images: Record<string, string>;
+}
+interface Props {
+  projectId: string | null;
+  commercialMode?: boolean;
+  provider: AgentProvider;
+  available: Record<AgentProvider, boolean>;
+  cloudAgentModels?: CloudModelSummary[];
+  cloudAgentModel?: string;
+  onCloudAgentModelChange?(modelId: string): void;
+  activeModelLabel?: string;
+  skills?: DesktopSkill[];
+  activeSkillId?: string | null;
+  onActiveSkillChange?(skillId: string | null): void;
+  acceptsImages?: boolean;
+  onProviderChange(provider: AgentProvider): void;
+  entries: AgentEntry[];
+  canvasSelection?: string;
+  append(entry: AgentEntry): void;
+  setBusy(busy: boolean): void;
+  context(includeImages: boolean): Promise<AgentContext>;
+  execute(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+  importAttachments(attachments: AgentAttachment[], signal: AbortSignal): Promise<{ projectId?: string; content: string }>;
+  importSketchUpPath(file: string, name: string, signal: AbortSignal, status: (text: string) => void): Promise<{ projectId: string; content: string }>;
+  onSettings(): void;
+  onClose(): void;
+  canViewResult(taskId: string): boolean;
+  onViewResult(taskId: string): void;
+  canViewCanvasResult(nodeId: string): boolean;
+  onViewCanvasResult(nodeId: string): void;
+  canOpenProject(projectId: string): boolean;
+  onOpenProject(projectId: string): void;
+}
+
+const PROVIDER_LIST: ReadonlyArray<{ id: AgentProvider; label: string; short: string }> = [
+  { id: 'cloud', label: '3SI Cloud 智能体', short: '3SI Cloud' },
+  { id: 'codex', label: 'Codex', short: 'Codex' },
+  { id: 'claude', label: 'Claude Code', short: 'Claude Code' },
+  { id: 'codebuddy', label: '腾讯 CodeBuddy Code', short: 'CodeBuddy' },
+  { id: 'antigravity', label: 'Google Antigravity', short: 'Antigravity' },
+  { id: 'custom', label: '自有密钥', short: '自有密钥' },
+];
+
+const actions = {
+  read_project: { label: '读取项目', action: 'read' },
+  set_prompt: { label: '更新提示词', action: 'prompt' },
+  render_image: { label: '生成效果图', action: 'render' },
+  generate_canvas_image: { label: '画布生图', action: 'canvas' },
+  edit_canvas_image: { label: '画布改图', action: 'canvas' },
+  search_library: { label: '查询资源库', action: 'read' },
+  annotate_live_viewport: { label: '自动标注材质点位', action: 'annotate' },
+} as const;
+
+const actionIcons = { read: FileText, prompt: PencilLine, render: Image, canvas: Image, import: Paperclip, annotate: MapPin, error: AlertCircle, stopped: Square };
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('无法读取录音数据。'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+// 浏览器录出的 WebM 不带时长信息，部分语音识别服务（Whisper 兼容接口）会因此报错；
+// 统一转成 16kHz 单声道 16 位 WAV 再上传。转换失败时退回原始录音。
+async function recordingToWav(blob: Blob): Promise<Blob> {
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx || typeof OfflineAudioContext === 'undefined') return blob;
+  const context = new AudioCtx();
+  let decoded: AudioBuffer;
+  try {
+    decoded = await context.decodeAudioData(await blob.arrayBuffer());
+  } finally {
+    void context.close();
+  }
+  const sampleRate = 16000;
+  const frames = Math.max(1, Math.ceil(decoded.duration * sampleRate));
+  const offline = new OfflineAudioContext(1, frames, sampleRate);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const text = (offset: number, value: string) => { for (let i = 0; i < value.length; i += 1) view.setUint8(offset + i, value.charCodeAt(i)); };
+  text(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  text(8, 'WAVE');
+  text(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  text(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i += 1) {
+    const value = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, value < 0 ? value * 0x8000 : value * 0x7fff, true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+export function AgentPanel(props: Props) {
+  const configured = props.available[props.provider];
+  const canAgentImport = configured && props.provider !== 'custom' && props.provider !== 'cloud';
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+
+  const controller = useRef<AbortController | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const switcherRef = useRef<HTMLDivElement>(null);
+  const pathPart = useRef<PendingSketchUpPart | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const current = useRef(props);
+  current.current = props;
+
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'nearest' }); }, [props.entries, status]);
+  useEffect(() => () => {
+    controller.current?.abort();
+    recorderRef.current?.stop();
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+  useEffect(() => {
+    if (!switcherOpen) { setModelMenuOpen(false); return; }
+    const onDown = (event: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(event.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [switcherOpen]);
+
+  const visibleProviders = props.commercialMode
+    ? PROVIDER_LIST.filter((item) => item.id === 'cloud')
+    : PROVIDER_LIST;
+  const activeProviderMeta = visibleProviders.find((item) => item.id === props.provider) ?? visibleProviders[0];
+  const activeCloudModel = props.cloudAgentModels?.find((m) => m.id === props.cloudAgentModel) ?? props.cloudAgentModels?.[0];
+  const activeSkill = props.skills?.find((s) => s.id === props.activeSkillId) ?? null;
+  const currentModelDisplay = props.provider === 'cloud'
+    ? (activeCloudModel?.name || '未上架云端模型')
+    : (props.activeModelLabel || '默认模型');
+
+  const isWorkflowSkill = (skill: DesktopSkill) => skill.kind === 'workflow' || skill.category === '自动工作流';
+  const filteredSkills = (props.skills ?? [])
+    .filter((skill) => {
+      if (mentionQuery === null) return false;
+      const q = mentionQuery.trim().toLowerCase();
+      if (!q) return true;
+      return skill.name.toLowerCase().includes(q)
+        || skill.tags.some((t) => t.toLowerCase().includes(q));
+    })
+    .sort((a, b) => Number(isWorkflowSkill(b)) - Number(isWorkflowSkill(a)));
+
+  function handleInputChange(value: string) {
+    setInput(value);
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(value);
+    if (match) {
+      setMentionQuery(match[1]);
+      setMentionIndex(0);
+    } else {
+      setMentionQuery(null);
+    }
+  }
+
+  function applyMentionSkill(skill: DesktopSkill) {
+    props.onActiveSkillChange?.(skill.id);
+    setInput((prev) => prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart());
+    setMentionQuery(null);
+    inputRef.current?.focus();
+  }
+
+  async function importSkpDirect(file: File) {
+    if (controller.current) return;
+    const filePath = window.threesiDesktop?.skpFilePath?.(file);
+    if (!filePath) {
+      setAttachmentError('无法获取该 SKP 的本机路径，请点击回形针选择或直接粘贴路径。');
+      return;
+    }
+    const abort = new AbortController();
+    controller.current = abort;
+    setBusy(true);
+    props.setBusy(true);
+    setAttachmentError('');
+    props.append({ role: 'user', content: `导入 SKP 模型：${file.name}` });
+    try {
+      setStatus(`正在本机导入 ${file.name}…`);
+      const result = await current.current.importSketchUpPath(filePath, file.name, abort.signal, setStatus);
+      current.current.append({ role: 'action', action: 'import', ...result });
+    } catch (failure) {
+      const stopped = abort.signal.aborted;
+      const message = stopped
+        ? '已取消 SKP 导入。'
+        : failure instanceof Error ? failure.message : 'SKP 导入失败，请重试。';
+      current.current.append({ role: 'action', content: message, action: stopped ? 'stopped' : 'error' });
+    } finally {
+      controller.current = null;
+      setBusy(false);
+      current.current.setBusy(false);
+      setStatus('');
+    }
+  }
+
+  async function importAttachmentsDirect(items: AgentAttachment[]) {
+    if (controller.current || !items.length) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    setBusy(true);
+    props.setBusy(true);
+    setAttachmentError('');
+    props.append({ role: 'user', content: `导入文件：${items.map((item) => item.file.name).join('、')}` });
+    try {
+      setStatus('正在本机导入文件…');
+      const result = await current.current.importAttachments(items, abort.signal);
+      current.current.append({ role: 'action', action: 'import', ...result });
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : '文件导入失败，请重试。';
+      current.current.append({ role: 'action', content: message, action: 'error' });
+    } finally {
+      controller.current = null;
+      setBusy(false);
+      current.current.setBusy(false);
+      setStatus('');
+    }
+  }
+
+  function attach(files: FileList) {
+    if (controller.current) return;
+    const list = Array.from(files);
+    const skpFile = list.find((f) => /\.skp$/i.test(f.name));
+    if (skpFile) {
+      void importSkpDirect(skpFile);
+      return;
+    }
+    if (!props.projectId) {
+      setAttachmentError('在项目库首页可直接拖入或选择 .skp 文件一键导入；GLB 模型和风格参考图请先打开一个项目再拖入。');
+      return;
+    }
+    const next = [...attachments];
+    const directItems: AgentAttachment[] = [];
+    const errors: string[] = [];
+    for (const file of list) {
+      const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase();
+      const kind = extension === 'glb' ? 'model' : ['png', 'jpg', 'jpeg', 'webp'].includes(extension ?? '') ? 'styleReference' : null;
+      if (!kind) {
+        errors.push(extension === 'max' ? '请先在 3ds Max 导出带贴图的 GLB，再拖入。'
+          : `无法导入 ${file.name}。请选择 SKP、GLB、PNG、JPG 或 WebP。`);
+      } else if (!file.size) {
+        errors.push(`${file.name} 是空文件，请重新选择。`);
+      } else if (!canAgentImport) {
+        if (directItems.some((item) => item.kind === kind)) {
+          errors.push(`一次可导入${kind === 'model' ? '一个模型' : '一张风格参考图'}。`);
+        } else {
+          directItems.push({ id: crypto.randomUUID(), kind, file });
+        }
+      } else if (next.some((item) => item.kind === kind)) {
+        errors.push(`一次可添加${kind === 'model' ? '一个模型' : '一张风格参考图'}，请先移除现有附件。`);
+      } else {
+        next.push({ id: crypto.randomUUID(), kind, file });
+      }
+    }
+    if (directItems.length) {
+      if (errors.length) setAttachmentError(errors.join(' '));
+      void importAttachmentsDirect(directItems);
+      return;
+    }
+    setAttachments(next);
+    setAttachmentError(errors.join(' '));
+    if (next.length > attachments.length) inputRef.current?.focus();
+  }
+
+  async function toggleVoice() {
+    if (busy || transcribing) return;
+    if (recording) {
+      recorderRef.current?.stop();
+      return;
+    }
+    setAttachmentError('');
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setAttachmentError('当前环境不支持麦克风录音。');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) chunksRef.current.push(event.data);
+      };
+      recorder.onstop = async () => {
+        setRecording(false);
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        recorderRef.current = null;
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        chunksRef.current = [];
+        if (blob.size < 256) return;
+        setTranscribing(true);
+        try {
+          const upload = await recordingToWav(blob).catch(() => blob);
+          const audioDataUrl = await blobToDataUrl(upload);
+          const response = await fetch('/api/agent/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audioDataUrl }),
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(data.error || '语音识别失败，请重试。');
+          const recognized = typeof data.text === 'string' ? data.text.trim() : '';
+          if (recognized) {
+            setInput((prev) => (prev.trim() ? `${prev.trim()} ${recognized}` : recognized));
+            inputRef.current?.focus();
+          }
+        } catch (err) {
+          setAttachmentError(err instanceof Error ? err.message : '语音识别失败，请重试。');
+        } finally {
+          setTranscribing(false);
+        }
+      };
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setAttachmentError('无法访问麦克风，请检查系统麦克风权限或插入录音设备。');
+    }
+  }
+
+  async function submit() {
+    const text = input.trim();
+    if (!text || controller.current) return;
+    setMentionQuery(null);
+    let local: ReturnType<typeof parseSketchUpPath>;
+    try {
+      if (pathPart.current && text === '取消') {
+        pathPart.current = null; setInput(''); setAttachmentError(''); return;
+      }
+      const parsed = collectSketchUpPath(text, pathPart.current);
+      if (parsed.pending) {
+        pathPart.current = parsed.pending;
+        setInput('');
+        setAttachmentError('');
+        props.append({ role: 'assistant', content: parsed.prompt + ' 发送「取消」可结束本次导入。' });
+        return;
+      }
+      local = parsed.model ?? null;
+    } catch (error) {
+      setAttachmentError(error instanceof Error ? error.message : '无法识别 SKP 文件路径。');
+      return;
+    }
+    if (local && !canAgentImport) {
+      const abort = new AbortController();
+      controller.current = abort;
+      setBusy(true);
+      props.setBusy(true);
+      setInput('');
+      setAttachmentError('');
+      props.append({ role: 'user', content: local.message });
+      try {
+        setStatus(`正在本机导入 ${local.name}…`);
+        const result = await current.current.importSketchUpPath(local.path, local.name, abort.signal, setStatus);
+        current.current.append({ role: 'action', action: 'import', ...result });
+      } catch (failure) {
+        const message = failure instanceof Error ? failure.message : 'SKP 导入失败。';
+        current.current.append({ role: 'action', content: message, action: 'error' });
+      } finally {
+        controller.current = null;
+        setBusy(false);
+        current.current.setBusy(false);
+        setStatus('');
+      }
+      return;
+    }
+    if (!local && !props.projectId) { setAttachmentError('可直接拖入 .skp 文件一键导入；渲染操作请在打开项目后使用。'); return; }
+    if (!configured) { props.onSettings(); return; }
+    if ((attachments.length || local) && !canAgentImport) { setAttachmentError('请选择已启用的本机智能体，或直接拖入文件即可本机导入。'); return; }
+    if (local && attachments.length) { setAttachmentError('按路径导入 SKP 时，请先移除对话附件。'); return; }
+    pathPart.current = null;
+    const fileId = local ? crypto.randomUUID() : null;
+    const messageText = local?.message ?? text;
+    const abort = new AbortController();
+    controller.current = abort;
+    setBusy(true);
+    props.setBusy(true);
+    setInput('');
+    setAttachmentError('');
+    props.append({ role: 'user', content: activeSkill ? `@${activeSkill.name} ${messageText}` : messageText });
+    let renderAttempted = false;
+    try {
+      setStatus(local ? `准备导入 ${local.name}…` : attachments.length ? '准备附件信息…' : '读取视口和参考图…');
+      const context = local ? { context: {}, images: {} } : await current.current.context(!attachments.length && current.current.acceptsImages !== false);
+      const metadata = local ? [{ id: fileId, kind: 'sketchUp', name: local.name }]
+        : attachments.map(({ id, kind, file }) => ({ id, kind, name: file.name }));
+      const messages: Message[] = [
+        ...(local ? [] : props.entries.filter((entry) => entry.role !== 'action').slice(-12).map((entry) => ({
+          role: entry.role as 'user' | 'assistant', content: entry.content,
+        }))), { role: 'user', content: messageText },
+      ];
+      for (let step = 0; step < 6; step++) {
+        abort.signal.throwIfAborted();
+        setStatus('正在思考…');
+        const response = await fetch('/api/agent/chat', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
+          body: JSON.stringify({
+            projectId: props.projectId,
+            provider: props.provider,
+            ...(props.provider === 'cloud' && activeCloudModel ? { model: activeCloudModel.id } : {}),
+            ...(activeSkill ? { skillPrompt: activeSkill.instructions } : {}),
+            ...context,
+            messages,
+            attachments: metadata,
+          }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || '智能体请求失败。');
+        const message = data as Message;
+        abort.signal.throwIfAborted();
+        if (local && message.tool_calls?.length) {
+          const [call] = message.tool_calls;
+          const { attachmentIds } = JSON.parse(call.function.arguments);
+          if (message.tool_calls.length !== 1 || call.function.name !== 'import_attachments'
+            || !Array.isArray(attachmentIds) || attachmentIds.length !== 1 || attachmentIds[0] !== fileId) {
+            throw new Error('智能体只能导入本条消息指定的 SKP。');
+          }
+          const result = await current.current.importSketchUpPath(local.path, local.name, abort.signal, setStatus);
+          current.current.append({ role: 'action', action: 'import', ...result });
+          return;
+        }
+        if (attachments.length && message.tool_calls?.length) {
+          const [call] = message.tool_calls;
+          if (message.tool_calls.length !== 1 || call.function.name !== 'import_attachments') throw new Error('本轮只支持导入附件。');
+          const { attachmentIds } = JSON.parse(call.function.arguments);
+          if (!Array.isArray(attachmentIds) || !attachmentIds.length || new Set(attachmentIds).size !== attachmentIds.length
+            || attachmentIds.some((id) => !attachments.some((item) => item.id === id))) throw new Error('智能体只能导入本条消息中的附件。');
+          setStatus('正在本地导入附件…');
+          const selected = attachments.filter((item) => attachmentIds.includes(item.id));
+          const result = await current.current.importAttachments(selected, abort.signal);
+          setAttachments((items) => items.filter((item) => !attachmentIds.includes(item.id)));
+          current.current.append({ role: 'action', action: 'import', ...result });
+          return;
+        }
+        messages.push(message);
+        if (message.content) current.current.append({ role: 'assistant', content: message.content });
+        if (!message.tool_calls?.length) return;
+        for (const call of message.tool_calls) {
+          abort.signal.throwIfAborted();
+          const name = call.function.name;
+          if (!Object.prototype.hasOwnProperty.call(actions, name)) throw new Error('智能体请求了暂不支持的操作。');
+          const { label, action } = actions[name as keyof typeof actions];
+          if (action === 'render' || action === 'canvas') {
+            if (renderAttempted) throw new Error('本轮已尝试生成一次，请查看结果或错误后再发送下一条要求。');
+            renderAttempted = true;
+          }
+          setStatus(label + '…');
+          const result = await current.current.execute(name, JSON.parse(call.function.arguments), abort.signal);
+          const renderResult = result as { taskId?: string; canvasNodeId?: string };
+          current.current.append({ role: 'action', content: label + '完成', action,
+            taskId: renderResult.taskId, canvasNodeId: renderResult.canvasNodeId });
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+        }
+      }
+      throw new Error('本轮操作已达到上限，已完成的修改已保留。可以继续发送下一步要求。');
+    } catch (failure) {
+      const stopped = abort.signal.aborted && (!attachments.length || failure instanceof DOMException && failure.name === 'AbortError');
+      const message = stopped
+        ? '已停止后续操作。已经完成的修改和生成结果已保留。'
+        : failure instanceof Error ? failure.message : '智能体操作失败，请重试。';
+      current.current.append({ role: 'action', content: message, action: stopped ? 'stopped' : 'error' });
+      if (!abort.signal.aborted || attachments.length || local) setInput(text);
+    } finally {
+      controller.current = null;
+      setBusy(false);
+      current.current.setBusy(false);
+      setStatus('');
+    }
+  }
+
+  return (
+    <aside
+      aria-label="3SI Agent"
+      className={`desktop-interface desktop-agent-panel absolute bottom-0 right-0 top-12 z-50 flex w-[410px] max-w-[85vw] flex-col shadow-2xl ${dragOver ? 'ring-2 ring-[var(--desktop-focus)]' : ''}`}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
+          if (!dragOver) setDragOver(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragOver(false);
+      }}
+      onDrop={(event) => {
+        setDragOver(false);
+        if (event.dataTransfer.files.length) {
+          event.preventDefault();
+          attach(event.dataTransfer.files);
+        }
+      }}
+    >
+      <header className="desktop-agent-header flex h-14 shrink-0 items-center gap-2.5 px-4">
+        <Bot size={18} className="shrink-0" />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold">3SI Agent</h2>
+          <p className="truncate text-xs desktop-settings-muted">
+            {activeProviderMeta.label} · {currentModelDisplay}
+          </p>
+        </div>
+        <button type="button" aria-label="智能体设置" className="icon-button-small" disabled={busy} onClick={props.onSettings}><Settings size={16} /></button>
+        <button type="button" aria-label="收起智能体" className="icon-button-small" disabled={busy} onClick={props.onClose}><X size={16} /></button>
+      </header>
+
+      <div className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4" role="log" aria-label="助手对话">
+        {dragOver && (
+          <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--desktop-focus)] bg-black/75 text-center text-sm text-white backdrop-blur-sm">
+            <Upload size={24} />
+            <span>松手即可导入 SKP / GLB / 参考图</span>
+          </div>
+        )}
+
+        {!configured && <button type="button" onClick={props.onSettings} className="primary-button mt-4">配置助手</button>}
+        {props.entries.map((entry, index) => {
+          if (entry.role !== 'action') return <div key={index} className={`desktop-agent-message desktop-agent-${entry.role} text-sm`}>{entry.content}</div>;
+          const Icon = entry.action ? actionIcons[entry.action] : FileText;
+          const taskId = entry.taskId;
+          const projectId = entry.projectId;
+          return (
+            <div key={index} className={`desktop-agent-action text-sm ${entry.action === 'error' ? 'desktop-status-error' : ''}`}>
+              <Icon size={15} className="shrink-0" />
+              <span className="min-w-0 break-words">{entry.content}</span>
+              {taskId && props.canViewResult(taskId) && (
+                <button type="button" className="secondary-button ml-auto shrink-0" disabled={busy} onClick={() => props.onViewResult(taskId)}>
+                  查看结果 <ArrowUpRight size={13} />
+                </button>
+              )}
+              {entry.canvasNodeId && props.canViewCanvasResult(entry.canvasNodeId) && (
+                <button type="button" className="secondary-button ml-auto shrink-0" disabled={busy} onClick={() => props.onViewCanvasResult(entry.canvasNodeId!)}>
+                  查看结果 <ArrowUpRight size={13} />
+                </button>
+              )}
+              {projectId && props.canOpenProject(projectId) && (
+                <button type="button" className="secondary-button ml-auto shrink-0" disabled={busy} onClick={() => props.onOpenProject(projectId)}>
+                  打开项目 <ArrowUpRight size={13} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+        {busy && <p className="desktop-status-good flex items-center gap-2 text-xs"><Loader2 size={14} className="animate-spin" />{status}</p>}
+        <div ref={endRef} />
+      </div>
+
+      <form className="desktop-agent-composer relative shrink-0 p-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          accept=".skp,.glb,.png,.jpg,.jpeg,.webp"
+          className="hidden"
+          onChange={(event) => {
+            if (event.target.files) attach(event.target.files);
+            event.target.value = '';
+          }}
+        />
+
+        {/* @ Skill Mention Autocomplete Popup (Grouped: 自动工作流 + 技能) */}
+        {mentionQuery !== null && filteredSkills.length > 0 && (() => {
+          const isWorkflow = (s: DesktopSkill) => s.kind === 'workflow' || s.category === '自动工作流';
+          const workflowItems = filteredSkills.filter(isWorkflow);
+          const skillItems = filteredSkills.filter((s) => !isWorkflow(s));
+          const ordered = [...workflowItems, ...skillItems];
+          const renderRow = (skill: DesktopSkill) => {
+            const idx = ordered.indexOf(skill);
+            const active = idx === mentionIndex;
+            const wf = isWorkflow(skill);
+            return (
+              <button
+                key={skill.id}
+                type="button"
+                onClick={() => applyMentionSkill(skill)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition"
+                style={{
+                  background: active ? 'var(--desktop-control, rgba(255, 255, 255, 0.1))' : 'transparent',
+                }}
+              >
+                {wf
+                  ? <MapPin size={13} className="shrink-0 text-red-500" />
+                  : <Sparkles size={13} className="shrink-0" style={{ color: 'var(--desktop-muted, #a1a1aa)' }} />}
+                <span className="shrink-0 font-medium" style={{ color: 'var(--desktop-text, #fafafa)' }}>{skill.name}</span>
+                {skill.description && (
+                  <span className="min-w-0 flex-1 truncate text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
+                    {skill.description}
+                  </span>
+                )}
+              </button>
+            );
+          };
+          return (
+            <div className="absolute bottom-[calc(100%-8px)] left-4 right-4 z-50 max-h-64 overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--desktop-border)] bg-[var(--desktop-surface)] p-1.5 shadow-2xl">
+              {workflowItems.length > 0 && (
+                <div>
+                  <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: 'var(--desktop-muted, #8e9099)' }}>自动工作流</div>
+                  {workflowItems.map(renderRow)}
+                </div>
+              )}
+              {skillItems.length > 0 && (
+                <div className={workflowItems.length > 0 ? 'mt-1 border-t border-[var(--desktop-border)] pt-1' : ''}>
+                  <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: 'var(--desktop-muted, #8e9099)' }}>技能</div>
+                  {skillItems.map(renderRow)}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Active @Skill chip above textarea */}
+        {activeSkill && (
+          <div
+            className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
+            style={{
+              borderColor: 'var(--desktop-border, rgba(255, 255, 255, 0.14))',
+              background: 'var(--desktop-control, rgba(255, 255, 255, 0.06))',
+              color: 'var(--desktop-text, #fafafa)',
+            }}
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              {activeSkill.kind === 'workflow' || activeSkill.category === '自动工作流'
+                ? <MapPin size={13} className="shrink-0 text-red-500" />
+                : <Sparkles size={13} className="shrink-0" style={{ color: 'var(--desktop-muted, #a1a1aa)' }} />}
+              <span className="truncate font-medium">@{activeSkill.name}</span>
+            </span>
+            {props.onActiveSkillChange && (
+              <button type="button" aria-label="取消使用技能" onClick={() => props.onActiveSkillChange?.(null)} className="shrink-0 opacity-75 hover:opacity-100">
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {attachments.length > 0 && (
+          <ul aria-label="待发送的附件" className="mb-2 flex flex-wrap gap-2">
+            {attachments.map(({ id, file, kind }) => (
+              <li key={id} className="desktop-agent-input flex min-w-0 max-w-full items-center gap-2 rounded-lg px-2.5 py-1 text-xs">
+                {kind === 'model' ? <FileText size={14} className="shrink-0" /> : <Image size={14} className="shrink-0" />}
+                <span className="truncate" title={file.name}>{file.name}</span>
+                <button
+                  type="button"
+                  aria-label={`移除 ${file.name}`}
+                  className="icon-button-small shrink-0"
+                  disabled={busy}
+                  onClick={() => { setAttachments((items) => items.filter((item) => item.id !== id)); setAttachmentError(''); }}
+                >
+                  <X size={13} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {attachmentError && <p role="alert" className="desktop-status-error mb-2 text-xs">{attachmentError}</p>}
+        {props.canvasSelection && (
+          <p className="mb-2 truncate text-xs desktop-settings-muted" title={props.canvasSelection}>
+            画布已选中 · {props.canvasSelection}
+          </p>
+        )}
+        <textarea
+          ref={inputRef}
+          aria-label="给智能体的要求"
+          maxLength={4000}
+          rows={3}
+          value={input}
+          disabled={busy}
+          onChange={(event) => handleInputChange(event.target.value)}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (mentionQuery !== null && filteredSkills.length > 0) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setMentionIndex((i) => (i + 1) % filteredSkills.length);
+                return;
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setMentionIndex((i) => (i - 1 + filteredSkills.length) % filteredSkills.length);
+                return;
+              }
+              if (event.key === 'Enter' || event.key === 'Tab') {
+                event.preventDefault();
+                applyMentionSkill(filteredSkills[mentionIndex] ?? filteredSkills[0]);
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setMentionQuery(null);
+                return;
+              }
+            }
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+          placeholder={
+            recording ? '正在录音，点击红色停止按钮自动转文字…'
+              : transcribing ? '正在识别语音…'
+                : attachments.length ? '例如：把这些文件导进来'
+                  : props.canvasSelection ? '例如：把选中的画布图改成暖色调'
+                    : '输入 @ 调用技能，拖入 SKP / 参考图，或语音输入要求'
+          }
+          className="desktop-agent-input w-full resize-none rounded-lg p-3 text-sm leading-6"
+        />
+
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="添加文件（SKP / GLB / 参考图）"
+              title="选择 SKP、GLB 或参考图"
+              className="icon-button-small shrink-0"
+              disabled={busy}
+              onClick={() => fileInput.current?.click()}
+            >
+              <Paperclip size={16} />
+            </button>
+            <button
+              type="button"
+              aria-label="使用 @ 调用技能"
+              title="调用技能（也可以直接输入 @）"
+              className="icon-button-small shrink-0"
+              disabled={busy}
+              onClick={() => {
+                setMentionQuery(mentionQuery === null ? '' : null);
+                setMentionIndex(0);
+                inputRef.current?.focus();
+              }}
+            >
+              <AtSign size={16} />
+            </button>
+            <button
+              type="button"
+              aria-label={recording ? '停止录音并转文字' : '语音输入'}
+              title={recording ? '点击结束录音并转成文字' : '语音输入（中文语音转文字）'}
+              className={`icon-button-small shrink-0 ${recording ? '!text-red-400 animate-pulse' : ''}`}
+              disabled={busy || transcribing}
+              onClick={() => void toggleVoice()}
+            >
+              {transcribing ? <Loader2 size={15} className="animate-spin" /> : recording ? <Square size={14} /> : <Mic size={16} />}
+            </button>
+
+            {/* OpenFilm-style compact Agent & Model switcher popover */}
+            <div ref={switcherRef} className="relative">
+              <button
+                type="button"
+                aria-label="切换智能体与模型"
+                disabled={busy}
+                onClick={() => setSwitcherOpen((open) => !open)}
+                className="desktop-agent-input flex max-w-[175px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs hover:opacity-90"
+              >
+                <span className="truncate">
+                  {props.provider === 'cloud' && activeCloudModel ? activeCloudModel.name : activeProviderMeta.short}
+                </span>
+                <ChevronDown size={13} className="shrink-0 opacity-70" />
+              </button>
+
+              {switcherOpen && (
+                <div className="absolute bottom-10 left-0 z-50 w-64 rounded-xl border border-[var(--desktop-border)] bg-[var(--desktop-surface)] p-2 text-sm shadow-2xl">
+                  <div className="mb-1 flex items-center justify-between px-2.5 py-1 text-xs desktop-settings-muted">
+                    <span>智能体</span>
+                    <button
+                      type="button"
+                      aria-label="打开智能体设置"
+                      onClick={() => { setSwitcherOpen(false); props.onSettings(); }}
+                      className="hover:text-[var(--desktop-text)]"
+                    >
+                      <Settings size={14} />
+                    </button>
+                  </div>
+                  <div className="grid gap-0.5">
+                    {visibleProviders.map((item) => {
+                      const isAvailable = props.available[item.id];
+                      const isSelected = props.provider === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            props.onProviderChange(item.id);
+                            if (item.id !== 'cloud') setModelMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition ${isSelected ? 'bg-white/10 font-medium text-white' : 'text-zinc-200 hover:bg-white/5'} ${!isAvailable ? 'opacity-50' : ''}`}
+                        >
+                          <span className="truncate">{item.label}</span>
+                          {isSelected ? (
+                            <Check size={15} className="shrink-0 text-emerald-400" />
+                          ) : (
+                            <span className="shrink-0 text-xs desktop-settings-muted">{isAvailable ? '可用' : '未连接'}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="my-2 border-t border-[var(--desktop-border)]" />
+
+                  {/* Model row (OpenFilm-style) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (props.provider === 'cloud' && props.cloudAgentModels && props.cloudAgentModels.length > 0) {
+                        setModelMenuOpen((open) => !open);
+                      } else {
+                        setSwitcherOpen(false);
+                        props.onSettings();
+                      }
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition hover:bg-white/5"
+                  >
+                    <span className="flex items-center gap-1.5 shrink-0 text-zinc-400">
+                      <Cpu size={14} /> 模型
+                    </span>
+                    <span className="flex min-w-0 items-center gap-1 text-xs text-zinc-100">
+                      <span className="truncate">{currentModelDisplay}</span>
+                      <ChevronRight size={14} className="shrink-0 opacity-60" />
+                    </span>
+                  </button>
+
+                  {modelMenuOpen && props.provider === 'cloud' && props.cloudAgentModels && props.cloudAgentModels.length > 0 && (
+                    <div className="mt-1 grid max-h-44 gap-0.5 overflow-y-auto overflow-x-hidden rounded-lg border border-white/10 bg-black/30 p-1">
+                      {props.cloudAgentModels.map((model) => {
+                        const selected = model.id === activeCloudModel?.id;
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            onClick={() => {
+                              props.onCloudAgentModelChange?.(model.id);
+                              setModelMenuOpen(false);
+                              setSwitcherOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[13px] ${selected ? 'bg-white/10 font-medium text-white' : 'text-zinc-300 hover:bg-white/5'}`}
+                          >
+                            <span className="truncate">{model.name}</span>
+                            {selected && <Check size={14} className="shrink-0 text-emerald-400" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {busy ? (
+            <button type="button" className="secondary-button shrink-0" onClick={() => { controller.current?.abort(); setStatus('等待当前操作结束…'); }}>
+              <Square size={13} />停止
+            </button>
+          ) : (
+            <button type="submit" className="primary-button shrink-0" disabled={!input.trim()}>
+              <Send size={14} />发送
+            </button>
+          )}
+        </div>
+      </form>
+    </aside>
+  );
+}
