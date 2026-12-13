@@ -66,9 +66,9 @@ function ProfileForm({ profile, purpose, busy, onSave, onClose, onOpenApiKeys }:
         return available.length ? available : [...supportedPurposes[value]];
       });
     }}>
-      <option value="gemini">Gemini 内容生成</option>
-      <option value="gpt">GPT 兼容图像接口（改图需支持参考图）</option>
-      <option value="video">网页画布兼容视频接口</option>
+      <option value="gemini">Gemini 兼容接口（/v1beta/models）</option>
+      <option value="gpt">OpenAI 兼容生图接口（/images/generations）</option>
+      <option value="video">OpenAI 兼容视频接口（/videos）</option>
     </select></label>
     <label className="field-label mt-2">模型 ID<textarea className="field-control min-h-16" placeholder="每行一个模型 ID" value={models}
       onChange={e => setModels(e.target.value)} required /></label>
@@ -154,6 +154,12 @@ function DefaultModelPicker({ profiles, choice, purpose, busy, open, commercialM
     trigger.current?.focus();
   };
 
+  const fallbackLabel = !choice
+    ? '选择默认模型'
+    : (choice.serviceId === '3si-cloud' || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(choice.model))
+      ? (profiles.some(p => p.id === '3si-cloud') ? '原云端模型已下架（请重选）' : '请登录 3SI 或选择本地模型')
+      : `${choice.model}（不可用）`;
+
   return <div className="desktop-default-picker" ref={root} onBlur={event => {
     if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) onOpen(false);
   }} onKeyDown={event => {
@@ -174,9 +180,9 @@ function DefaultModelPicker({ profiles, choice, purpose, busy, open, commercialM
     }
   }}>
     <button type="button" ref={trigger} className="desktop-default-trigger" disabled={busy} aria-expanded={open}
-      aria-controls={open ? menuId : undefined} aria-label={`${purposeLabels[purpose]}，${chosen?.label ?? (choice ? '原模型不可用' : '选择默认模型')}`}
-      title={chosen?.label ?? choice?.model} onClick={() => onOpen(!open)}>
-      <span className="truncate">{chosen?.label ?? (choice ? `${choice.model}（不可用）` : '选择默认模型')}</span>
+      aria-controls={open ? menuId : undefined} aria-label={`${purposeLabels[purpose]}，${chosen?.label ?? fallbackLabel}`}
+      title={chosen?.label ?? fallbackLabel} onClick={() => onOpen(!open)}>
+      <span className="truncate">{chosen?.label ?? fallbackLabel}</span>
       <ChevronDown size={15} className="shrink-0 desktop-settings-muted" />
     </button>
     {open && <div id={menuId} ref={menu} className="desktop-default-menu" role="group" aria-label={`${purposeLabels[purpose]}模型`}>
