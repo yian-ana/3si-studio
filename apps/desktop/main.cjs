@@ -1,7 +1,9 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell } = require('electron');
+const { spawn } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
-const { mkdirSync } = require('node:fs');
+const { createWriteStream, mkdirSync } = require('node:fs');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { desktopBackend } = require('./backend.cjs');
 const { createTrialClient } = require('./trial-client.cjs');
@@ -669,6 +671,136 @@ function registerSettings() {
       downloadUrl: String(data?.downloadUrl || `${cloudOrigin()}/`),
       checkedAt: Date.now(),
     };
+  });
+  let updateDownloading = false;
+  allowRenderer('desktop:download-and-install-update', async (targetUrl) => {
+    if (updateDownloading) throw new Error('正在下载更新，请稍候。');
+    const parsed = new URL(String(targetUrl || ''));
+    const allowedHosts = new Set(['dl.yiandesign.cc', '3sicloud.yiandesign.cc', 'github.com', 'objects.githubusercontent.com']);
+    if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname.toLowerCase()) || !parsed.pathname.toLowerCase().endsWith('.exe')) {
+      throw new Error('该更新链接不支持应用内直下，请使用手动下载。');
+    }
+    const sendProgress = (payload) => {
+      try {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send('desktop:update-progress', payload);
+        }
+      } catch {}
+    };
+
+    updateDownloading = true;
+    const updateDir = path.join(os.tmpdir(), '3SI-Update');
+    const partPath = path.join(updateDir, '3SI-Setup-x64.exe.part');
+    const installerPath = path.join(updateDir, '3SI-Setup-x64.exe');
+    try {
+      await fs.mkdir(updateDir, { recursive: true });
+      await fs.rm(partPath, { force: true }).catch(() => {});
+      sendProgress({ stage: 'downloading', percent: 0, receivedBytes: 0, totalBytes: 0, message: '正在连接更新服务器…' });
+
+      const res = await fetch(parsed.toString(), {
+        headers: { 'User-Agent': `3SI-Desktop/${app.getVersion()}` },
+        redirect: 'follow',
+      });
+      if (!res.ok || !res.body) throw new Error(`下载更新失败（HTTP ${res.status}）。`);
+
+      const totalBytes = Number(res.headers.get('content-length') || 0);
+      const out = createWriteStream(partPath);
+      const reader = res.body.getReader();
+      let receivedBytes = 0;
+      let lastEmit = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            receivedBytes += value.byteLength;
+            if (!out.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength))) {
+              await new Promise((resolve) => out.once('drain', resolve));
+            }
+            const now = Date.now();
+            if (now - lastEmit >= 200) {
+              lastEmit = now;
+              const percent = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 0;
+              sendProgress({ stage: 'downloading', percent, receivedBytes, totalBytes, message: `正在下载更新…` });
+            }
+          }
+        }
+      } finally {
+        await new Promise((resolve, reject) => {
+          out.on('error', reject);
+          out.end(resolve);
+        });
+      }
+
+      sendProgress({ stage: 'verifying', percent: 100, receivedBytes, totalBytes: totalBytes || receivedBytes, message: '正在校验安装包…' });
+      const stat = await fs.stat(partPath);
+      if (stat.size < 10 * 1024 * 1024) {
+        throw new Error('下载的安装包体积异常，请改用浏览器手动下载。');
+      }
+      const fh = await fs.open(partPath, 'r');
+      const header = Buffer.alloc(2);
+      try {
+        await fh.read(header, 0, 2, 0);
+      } finally {
+        await fh.close();
+      }
+      if (header[0] !== 0x4d || header[1] !== 0x5a) {
+        throw new Error('下载的文件不是有效的 Windows 安装包，请重试。');
+      }
+      await fs.rm(installerPath, { force: true }).catch(() => {});
+      await fs.rename(partPath, installerPath);
+
+      const isThreeSiExe = app.isPackaged && path.basename(process.execPath).toLowerCase() === '3si.exe';
+      if (!isThreeSiExe) {
+        sendProgress({ stage: 'done', percent: 100, receivedBytes, totalBytes: totalBytes || receivedBytes, message: '开发模式：安装包已下载至临时目录。' });
+        return { ok: true, devMode: true, installerPath };
+      }
+
+      const installDir = path.dirname(process.execPath);
+      const scriptPath = path.join(updateDir, 'apply-update.ps1');
+      const psEscape = (value) => String(value).replace(/'/g, "''");
+      const psScript = [
+        `$targetPid = ${process.pid}`,
+        `$installDir = '${psEscape(installDir)}'`,
+        `$installer = '${psEscape(installerPath)}'`,
+        `$exePath = Join-Path $installDir '3SI.exe'`,
+        `$deadline = (Get-Date).AddSeconds(25)`,
+        `while ((Get-Date) -lt $deadline) {`,
+        `  $alive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue`,
+        `  $others = Get-Process -Name '3SI' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath }`,
+        `  if (-not $alive -and -not $others) { break }`,
+        `  Start-Sleep -Milliseconds 300`,
+        `}`,
+        `Start-Sleep -Milliseconds 400`,
+        `$proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $installDir) -PassThru -Wait`,
+        `if ($proc.ExitCode -eq 0 -and (Test-Path $exePath)) {`,
+        `  Start-Sleep -Milliseconds 600`,
+        `  Start-Process -FilePath $exePath -WorkingDirectory $installDir`,
+        `}`,
+        `Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue`,
+        `Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue`,
+      ].join('\r\n');
+      await fs.writeFile(scriptPath, `\uFEFF${psScript}`, 'utf8');
+
+      sendProgress({ stage: 'installing', percent: 100, receivedBytes, totalBytes: totalBytes || receivedBytes, message: '下载完成，正在静默更新并重启…' });
+      const child = spawn(
+        path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        { detached: true, stdio: 'ignore', windowsHide: true, cwd: updateDir },
+      );
+      child.unref();
+
+      setTimeout(() => {
+        app.quit();
+      }, 350);
+      return { ok: true, installing: true };
+    } catch (error) {
+      await fs.rm(partPath, { force: true }).catch(() => {});
+      sendProgress({ stage: 'error', percent: 0, receivedBytes: 0, totalBytes: 0, message: error?.message || '更新失败' });
+      throw error;
+    } finally {
+      updateDownloading = false;
+    }
   });
   allowRenderer('desktop:open-external', async (targetUrl) => {
     const parsed = new URL(String(targetUrl || ''));

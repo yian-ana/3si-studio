@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, ExternalLink, FolderOpen, Keyboard, Loader2, Monitor, Moon, Plug, RefreshCw, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
+import { Bot, Download, ExternalLink, FolderOpen, Keyboard, Loader2, Monitor, Moon, Plug, RefreshCw, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
 import type { AgentProvider, ImageServiceProfile, ServiceModelChoice, ServicePurpose, SketchUpImport } from '../types';
 import { ImageServiceSettings, type ImageServiceInput } from './ImageServiceSettings';
 import { purposeLabels } from '../lib/imageServices';
@@ -124,6 +124,8 @@ interface DesktopBridge {
   installDccPlugins?(): Promise<{ installed: string[]; notFound: string[]; pluginsDir: string }>;
   uninstallDccPlugins?(): Promise<{ removed: string[] }>;
   checkForUpdates?(): Promise<{ currentVersion: string; latestVersion: string; hasUpdate: boolean; notes: string; downloadUrl: string; checkedAt: number }>;
+  downloadAndInstallUpdate?(url: string): Promise<{ ok: boolean; installing?: boolean; devMode?: boolean; installerPath?: string }>;
+  onUpdateProgress?(callback: (payload: { stage: string; percent: number; receivedBytes: number; totalBytes: number; message?: string }) => void): () => void;
   openExternalUrl?(url: string): Promise<void>;
   submitFeedback?(payload: { authorLabel?: string; category: string; content: string; contact?: string }): Promise<{ ok: boolean }>;
   chooseFolder(): Promise<boolean>;
@@ -216,6 +218,7 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
   const [failed, setFailed] = useState(false);
   const [search, setSearch] = useState('');
   const [updateInfo, setUpdateInfo] = useState<{ currentVersion: string; latestVersion: string; hasUpdate: boolean; notes: string; downloadUrl: string; checkedAt: number } | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<{ stage: string; percent: number; receivedBytes: number; totalBytes: number; message?: string } | null>(null);
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
   const [pluginInstallResult, setPluginInstallResult] = useState<string>('');
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -246,6 +249,12 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
       dialog?.close();
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
     };
+  }, []);
+
+  useEffect(() => {
+    const desktop = window.threesiDesktop;
+    if (!desktop?.onUpdateProgress) return;
+    return desktop.onUpdateProgress((payload) => setUpdateProgress(payload));
   }, []);
 
   useEffect(() => {
@@ -499,6 +508,21 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                         : `已是最新版本。上次检查：${new Date(updateInfo.checkedAt).toLocaleTimeString()}`)
                       : '点击右侧按钮检查 3SI 最新版本。'}
                   </div>
+                  {updateProgress && updateProgress.stage !== 'error' && (
+                    <div className="mt-2 max-w-xs">
+                      <div className="desktop-settings-muted flex items-center justify-between text-xs">
+                        <span>{updateProgress.message || '正在下载更新…'}</span>
+                        <span>
+                          {updateProgress.totalBytes > 0
+                            ? `${updateProgress.percent}% (${(updateProgress.receivedBytes / 1048576).toFixed(1)}/${(updateProgress.totalBytes / 1048576).toFixed(1)} MB)`
+                            : `${updateProgress.percent}%`}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div className="h-full rounded-full bg-current transition-all duration-200" style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent))}%` }} />
+                      </div>
+                    </div>
+                  )}
                   {updateInfo?.notes && (
                     <button type="button" className="mt-1.5 text-xs underline opacity-80 hover:opacity-100"
                       onClick={() => setShowReleaseNotes(v => !v)}>
@@ -510,10 +534,21 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                   )}
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2">
+                  {updateInfo?.hasUpdate && desktop?.downloadAndInstallUpdate && (
+                    <button type="button" className="primary-button" disabled={busy || updateProgress?.stage === 'downloading' || updateProgress?.stage === 'verifying' || updateProgress?.stage === 'installing'}
+                      onClick={() => void run(async () => {
+                        setUpdateProgress({ stage: 'downloading', percent: 0, receivedBytes: 0, totalBytes: 0, message: '正在连接更新服务器…' });
+                        await desktop.downloadAndInstallUpdate!(updateInfo.downloadUrl);
+                      })}>
+                      {updateProgress?.stage === 'downloading' || updateProgress?.stage === 'verifying' || updateProgress?.stage === 'installing'
+                        ? <><Loader2 size={13} className="animate-spin" /> 更新中…</>
+                        : <><Download size={13} /> 一键更新</>}
+                    </button>
+                  )}
                   {updateInfo?.hasUpdate && desktop?.openExternalUrl && (
-                    <button type="button" className="primary-button" disabled={busy}
+                    <button type="button" className="secondary-button" disabled={busy}
                       onClick={() => void run(() => desktop.openExternalUrl!(updateInfo.downloadUrl))}>
-                      前往更新 <ExternalLink size={13} />
+                      手动下载 <ExternalLink size={13} />
                     </button>
                   )}
                   {desktop?.checkForUpdates && <button type="button" className="secondary-button" disabled={busy}

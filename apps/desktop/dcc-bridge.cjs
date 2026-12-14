@@ -253,7 +253,7 @@ function createDccBridge({
       return sendJson(res, { ok: true, seq, updatedAt });
     }
 
-    if (req.method === 'GET' && pathname === '/v1/dcc/commands/next') {
+    if (req.method === 'GET' && (pathname === '/v1/dcc/commands/next' || pathname === '/v1/dcc/commands/poll')) {
       const provider = normalizeProvider(parsed.searchParams.get('provider'));
       touchProvider(provider);
       const queue = commandQueues.get(provider);
@@ -262,18 +262,18 @@ function createDccBridge({
     }
 
     const resultMatch = pathname.match(/^\/v1\/dcc\/commands\/([a-f0-9-]{36})\/result$/);
-    if (req.method === 'POST' && resultMatch) {
-      const id = resultMatch[1];
-      const pending = pendingCommands.get(id);
-      if (!pending) return sendJson(res, { ok: false, error: '指令不存在或已超时。' }, 404);
+    if (req.method === 'POST' && (resultMatch || pathname === '/v1/dcc/commands/result')) {
       const body = await readJsonBody(req, 8 * 1024 * 1024);
+      const id = resultMatch ? resultMatch[1] : String(body.id || '').trim();
+      const pending = id ? pendingCommands.get(id) : null;
+      if (!pending) return sendJson(res, { ok: false, error: '指令不存在或已超时。' }, 404);
       clearTimeout(pending.timer);
       pendingCommands.delete(id);
       touchProvider(pending.provider);
       if (body.ok === false) {
         pending.reject(httpError(500, String(body.error || '建模软件执行指令失败。')));
       } else {
-        pending.resolve({ ok: true, data: body.data ?? null });
+        pending.resolve({ ok: true, data: body.data ?? body.result ?? null });
       }
       return sendJson(res, { ok: true });
     }
@@ -283,17 +283,32 @@ function createDccBridge({
 
   async function writeDiscovery() {
     await fs.mkdir(folder, { recursive: true });
+    const isThreeSiExe = path.basename(process.execPath || '').toLowerCase() === '3si.exe';
+    const updatedAt = new Date().toISOString();
     const payload = JSON.stringify({
       version: 1,
       host: '127.0.0.1',
       port,
       token,
       pid: process.pid,
-      updatedAt: new Date().toISOString(),
+      ...(isThreeSiExe ? { executable: process.execPath } : {}),
+      updatedAt,
     }, null, 2);
     const pending = `${discoveryFile}.pending`;
     await fs.writeFile(pending, payload, 'utf8');
     await fs.rename(pending, discoveryFile);
+
+    if (isThreeSiExe) {
+      const appPathFile = path.join(folder, 'app-path.json');
+      const appPathPending = `${appPathFile}.pending`;
+      const appPayload = JSON.stringify({
+        version: 1,
+        executable: process.execPath,
+        updatedAt,
+      }, null, 2);
+      await fs.writeFile(appPathPending, appPayload, 'utf8');
+      await fs.rename(appPathPending, appPathFile);
+    }
   }
 
   async function removeDiscovery() {

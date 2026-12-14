@@ -18,7 +18,24 @@ module ThreeSI
       File.file?(file) && EXECUTABLE_NAMES.any? { |name| File.basename(file).casecmp?(name) }
     end
 
+    def discovered_executable
+      bridge_dir = File.join(ENV.fetch('LOCALAPPDATA'), '3SI-Bridge')
+      %w[dcc-bridge.json app-path.json].each do |name|
+        file = File.join(bridge_dir, name)
+        next unless File.file?(file)
+        data = JSON.parse(File.read(file, encoding: 'UTF-8')) rescue nil
+        exe = data.is_a?(Hash) ? data['executable'].to_s.strip : ''
+        return exe if desktop_executable?(exe)
+      end
+      nil
+    rescue StandardError
+      nil
+    end
+
     def desktop_executable
+      discovered = discovered_executable
+      return discovered if discovered
+
       saved = Sketchup.read_default('ThreeSIConnector', 'executable', '')
       return saved if desktop_executable?(saved)
 
@@ -200,10 +217,60 @@ module ThreeSI
       [{ width: view.vpwidth.to_i, height: view.vpheight.to_i }, '']
     end
 
-    def sync_live_viewport(silent: false)
+    def bridge_http_async(method, path, payload = nil, &callback)
+      info = bridge_info
+      unless info
+        callback.call(false, '未检测到运行中的 3SI 桌面端，请先打开 3SI Studio。', nil) if callback
+        return false
+      end
+
+      if defined?(Sketchup::Http::Request)
+        url = "http://127.0.0.1:#{info[:port]}#{path}"
+        http_method = method == :post ? Sketchup::Http::POST : Sketchup::Http::GET
+        req = Sketchup::Http::Request.new(url, http_method)
+        headers = { 'X-3SI-Bridge-Token' => info[:token] }
+        if payload
+          headers['Content-Type'] = 'application/json; charset=utf-8'
+          req.body = JSON.generate(payload)
+        end
+        req.headers = headers
+        @inflight_requests ||= {}
+        req_key = req.object_id
+        @inflight_requests[req_key] = req
+        req.start do |_request, response|
+          @inflight_requests.delete(req_key) if @inflight_requests
+          code = response.status_code.to_i
+          if code.between?(200, 299)
+            body = response.body.to_s.strip
+            parsed = body.empty? ? {} : (JSON.parse(body) rescue {})
+            callback.call(true, nil, parsed) if callback
+          else
+            callback.call(false, "3SI 桥接返回状态 #{code}", nil) if callback
+          end
+        end
+        true
+      else
+        begin
+          parsed = bridge_http(method, path, payload, 4.0)
+          callback.call(true, nil, parsed) if callback
+          true
+        rescue StandardError => error
+          callback.call(false, error.message, nil) if callback
+          false
+        end
+      end
+    end
+
+    def sync_live_viewport(silent: false, preview: false, async: false)
+      now_mono = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      if @live_syncing && @live_sync_started_at && (now_mono - @live_sync_started_at) > 10.0
+        @live_syncing = false
+      end
       return false if @live_syncing
       @live_syncing = true
+      @live_sync_started_at = now_mono
       tmp_jpg = nil
+      async_dispatched = false
       begin
         model = Sketchup.active_model
         view = model&.active_view
@@ -211,9 +278,10 @@ module ThreeSI
 
         w = [view.vpwidth.to_i, 320].max
         h = [view.vpheight.to_i, 240].max
+        max_edge = preview ? 1280 : 1920
         long_edge = [w, h].max
-        if long_edge > 1920
-          scale = 1920.0 / long_edge.to_f
+        if long_edge > max_edge
+          scale = max_edge.to_f / long_edge.to_f
           w = [(w * scale).round, 320].max
           h = [(h * scale).round, 240].max
         end
@@ -223,12 +291,15 @@ module ThreeSI
           filename: tmp_jpg,
           width: w,
           height: h,
-          antialias: true,
-          compression: 0.92
+          antialias: !preview,
+          compression: preview ? 0.85 : 0.92
         )
         raise 'SketchUp 视口抓图失败。' unless ok && File.file?(tmp_jpg) && File.size(tmp_jpg) > 64
 
         b64 = Base64.strict_encode64(File.binread(tmp_jpg))
+        FileUtils.rm_f(tmp_jpg)
+        tmp_jpg = nil
+
         camera_hash, sig = live_camera_info(view)
         camera_hash[:width] = w
         camera_hash[:height] = h
@@ -243,6 +314,21 @@ module ThreeSI
           camera: camera_hash,
           image: "data:image/jpeg;base64,#{b64}"
         }
+
+        if async && defined?(Sketchup::Http::Request)
+          async_dispatched = bridge_http_async(:post, '/v1/dcc/viewport', payload) do |ok_req, err_msg, _res|
+            @live_syncing = false
+            if ok_req
+              @last_live_sig = sig
+              @last_live_push = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+              Sketchup.set_status_text("3SI 实时视口已同步 (#{Time.now.strftime('%H:%M:%S')})")
+            else
+              Sketchup.set_status_text("3SI 实时同步失败：#{err_msg}")
+            end
+          end
+          return async_dispatched
+        end
+
         bridge_http(:post, '/v1/dcc/viewport', payload, 6.0)
         @last_live_sig = sig
         @last_live_push = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -254,7 +340,7 @@ module ThreeSI
         false
       ensure
         FileUtils.rm_f(tmp_jpg) if tmp_jpg
-        @live_syncing = false
+        @live_syncing = false unless async_dispatched
       end
     end
 
@@ -269,11 +355,11 @@ module ThreeSI
         return
       end
 
-      return unless sync_live_viewport(silent: false)
+      return unless sync_live_viewport(silent: false, preview: false, async: false)
       @live_follow = true
       @pending_live_sig = nil
       @live_sig_changed_at = nil
-      @live_follow_timer = UI.start_timer(0.35, true) do
+      @live_follow_timer = UI.start_timer(0.5, true) do
         next unless @live_follow && !@live_syncing
         view = Sketchup.active_model&.active_view
         next unless view
@@ -283,17 +369,17 @@ module ThreeSI
           if sig != @pending_live_sig
             @pending_live_sig = sig
             @live_sig_changed_at = now
-          elsif @live_sig_changed_at && (now - @live_sig_changed_at) >= 0.35 && (now - (@last_live_push || 0.0)) >= 0.45
+          elsif @live_sig_changed_at && (now - @live_sig_changed_at) >= 5.0 && (now - (@last_live_push || 0.0)) >= 1.0
             @pending_live_sig = nil
             @live_sig_changed_at = nil
-            sync_live_viewport(silent: true)
+            sync_live_viewport(silent: true, preview: true, async: true)
           end
         else
           @pending_live_sig = nil
           @live_sig_changed_at = nil
         end
       end
-      Sketchup.set_status_text('已开启 3SI 实时跟随（镜头移动自动同步）。')
+      Sketchup.set_status_text('已开启 3SI 实时跟随（停手 5 秒后自动同步）。')
     end
 
     def live_follow_active?
@@ -305,36 +391,34 @@ module ThreeSI
       @poll_fail_count = 0
       @poll_next_at = 0.0
       @remote_poll_timer = UI.start_timer(1.2, true) do
-        next if @live_syncing || @polling_cmd
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        if @polling_cmd && @poll_started_at && (now - @poll_started_at) > 10.0
+          @polling_cmd = false
+        end
+        next if @live_syncing || @polling_cmd
         next if now < (@poll_next_at || 0.0)
         info = bridge_info
         next unless info
         @polling_cmd = true
+        @poll_started_at = now
 
-        url = "http://127.0.0.1:#{info[:port]}/v1/dcc/commands/poll?provider=sketchup"
         if defined?(Sketchup::Http::Request)
-          req = Sketchup::Http::Request.new(url, Sketchup::Http::GET)
-          req.headers = { 'X-3SI-Bridge-Token' => info[:token] }
-          req.start do |_request, response|
+          dispatched = bridge_http_async(:get, '/v1/dcc/commands/next?provider=sketchup', nil) do |ok_req, _err_msg, res|
             @polling_cmd = false
-            if response.status_code.to_i.between?(200, 299)
+            if ok_req
               @poll_fail_count = 0
-              body = response.body.to_s.strip
-              res = body.empty? ? {} : (JSON.parse(body) rescue {})
               cmd = res.is_a?(Hash) ? res['command'] : nil
-              if cmd.is_a?(Hash) && cmd['id']
-                handle_remote_command(cmd)
-              end
+              handle_remote_command(cmd) if cmd.is_a?(Hash) && cmd['id']
             else
               @poll_fail_count = (@poll_fail_count || 0) + 1
               backoff = [@poll_fail_count * 2.0, 10.0].min
               @poll_next_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + backoff
             end
           end
+          @polling_cmd = false unless dispatched
         else
           begin
-            res = bridge_http(:get, '/v1/dcc/commands/poll?provider=sketchup', nil, 0.5)
+            res = bridge_http(:get, '/v1/dcc/commands/next?provider=sketchup', nil, 0.5)
             @poll_fail_count = 0
             cmd = res.is_a?(Hash) ? res['command'] : nil
             handle_remote_command(cmd) if cmd.is_a?(Hash) && cmd['id']
@@ -350,15 +434,16 @@ module ThreeSI
     end
 
     def handle_remote_command(cmd)
+      result_path = "/v1/dcc/commands/#{cmd['id']}/result"
       if cmd['action'] == 'capture_viewport'
-        ok = sync_live_viewport(silent: true)
-        bridge_http(:post, '/v1/dcc/commands/result', {
+        ok = sync_live_viewport(silent: true, preview: false, async: false)
+        bridge_http(:post, result_path, {
           id: cmd['id'],
           ok: ok,
           error: ok ? nil : 'SketchUp 视口抓图失败'
         }, 2.0)
       else
-        bridge_http(:post, '/v1/dcc/commands/result', {
+        bridge_http(:post, result_path, {
           id: cmd['id'],
           ok: false,
           error: "暂不支持的指令：#{cmd['action']}"

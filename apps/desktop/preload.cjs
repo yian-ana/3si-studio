@@ -49,6 +49,12 @@ contextBridge.exposeInMainWorld('threesiDesktop', {
   installDccPlugins: () => invoke('desktop:install-dcc-plugins'),
   uninstallDccPlugins: () => invoke('desktop:uninstall-dcc-plugins'),
   checkForUpdates: () => invoke('desktop:check-updates'),
+  downloadAndInstallUpdate: (url) => invoke('desktop:download-and-install-update', url),
+  onUpdateProgress: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('desktop:update-progress', listener);
+    return () => ipcRenderer.removeListener('desktop:update-progress', listener);
+  },
   openExternalUrl: (url) => invoke('desktop:open-external', url),
   submitFeedback: (payload) => invoke('desktop:submit-feedback', payload),
   chooseFolder: () => invoke('desktop:choose-folder'),
