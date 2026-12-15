@@ -302,6 +302,7 @@ export async function bakeMaterialPinsOnLiveImage(
 export async function bakeAnnotationsOnLiveImage(
   dataUrl: string,
   annotations: ViewportAnnotations,
+  crop: NormalizedCropRect = { x: 0, y: 0, w: 1, h: 1 },
 ): Promise<string> {
   if (!annotations.strokes.length && !annotations.texts.length) return dataUrl;
   const img = await loadHtmlImage(dataUrl);
@@ -314,6 +315,9 @@ export async function bakeAnnotationsOnLiveImage(
   if (!ctx) return dataUrl;
   ctx.drawImage(img, 0, 0, w, h);
 
+  const mapX = (nx: number) => ((nx - crop.x) / Math.max(1e-4, crop.w)) * w;
+  const mapY = (ny: number) => ((ny - crop.y) / Math.max(1e-4, crop.h)) * h;
+
   const scale = Math.max(w, h) / 1000;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -322,9 +326,9 @@ export async function bakeAnnotationsOnLiveImage(
     ctx.strokeStyle = stroke.color;
     ctx.lineWidth = Math.max(2, stroke.size * scale);
     ctx.beginPath();
-    ctx.moveTo(stroke.points[0].x * w, stroke.points[0].y * h);
+    ctx.moveTo(mapX(stroke.points[0].x), mapY(stroke.points[0].y));
     for (let i = 1; i < stroke.points.length; i += 1) {
-      ctx.lineTo(stroke.points[i].x * w, stroke.points[i].y * h);
+      ctx.lineTo(mapX(stroke.points[i].x), mapY(stroke.points[i].y));
     }
     ctx.stroke();
   }
@@ -340,14 +344,14 @@ export async function bakeAnnotationsOnLiveImage(
     const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), fontSize * 2);
     const boxW = Math.round(maxLineW + padX * 2);
     const boxH = Math.round(lines.length * lineH + padY * 2);
-    const bx = Math.round(item.x * w);
-    const by = Math.round(item.y * h);
+    const bx = Math.round(mapX(item.x));
+    const by = Math.round(mapY(item.y));
     const radius = Math.round(fontSize * 0.32);
 
     // Draw dashed curved leader line + small triangle arrowhead if target anchor differs
     const hasTarget = typeof item.targetX === 'number' && typeof item.targetY === 'number';
-    const tx = hasTarget ? Math.round((item.targetX as number) * w) : bx + Math.round(boxW / 2);
-    const ty = hasTarget ? Math.round((item.targetY as number) * h) : by + boxH + Math.round(fontSize * 0.45);
+    const tx = hasTarget ? Math.round(mapX(item.targetX as number)) : bx + Math.round(boxW / 2);
+    const ty = hasTarget ? Math.round(mapY(item.targetY as number)) : by + boxH + Math.round(fontSize * 0.45);
     const dist = Math.hypot(tx - (bx + boxW / 2), ty - (by + boxH / 2));
 
     if (hasTarget && dist > boxH * 0.85) {

@@ -2698,7 +2698,7 @@ export default function App() {
           const referenceWithPins = livePinsToBake.length > 0
             ? await bakeMaterialPinsOnLiveImage(processed.image, livePinsToBake, processed.crop)
             : processed.image;
-          const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, viewportAnnotations);
+          const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, viewportAnnotations, processed.crop);
           inputs = {
             referenceImage: referenceWithAnnotations,
             ...(lineartImage ? { lineartImage } : {}),
@@ -3412,7 +3412,7 @@ export default function App() {
       const referenceWithPins = pinsToBake.length > 0
         ? await bakeMaterialPinsOnLiveImage(processed.image, pinsToBake, processed.crop)
         : processed.image;
-      const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, viewportAnnotations);
+      const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, viewportAnnotations, processed.crop);
       setGuidePreview({
         referenceImage: referenceWithAnnotations,
         ...(lineartImage ? { lineartImage } : {}),

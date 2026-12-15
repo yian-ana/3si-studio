@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Brush, MapPin, Type, X } from 'lucide-react';
 import { formatCircledNumber } from '../lib/dccLiveImage';
 import type { DccLiveFrame, ViewportAnnotationMode, ViewportAnnotations } from '../types';
@@ -65,8 +65,33 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
   onAnnotationsChange,
 }) => {
   const providerLabel = frame.provider === '3ds-max' ? '3ds Max' : frame.provider === 'blender' ? 'Blender' : 'SketchUp';
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const [imgNatural, setImgNatural] = useState<{ w: number; h: number }>(() => ({
+    w: frame.camera?.width && frame.camera.width > 0 ? frame.camera.width : 16,
+    h: frame.camera?.height && frame.camera.height > 0 ? frame.camera.height : 9,
+  }));
+  const [stageBox, setStageBox] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const update = () => {
+      const cw = el.clientWidth;
+      const ch = el.clientHeight;
+      if (cw <= 0 || ch <= 0 || imgNatural.w <= 0 || imgNatural.h <= 0) return;
+      const scale = Math.min(cw / imgNatural.w, ch / imgNatural.h);
+      setStageBox({
+        w: Math.max(1, Math.round(imgNatural.w * scale)),
+        h: Math.max(1, Math.round(imgNatural.h * scale)),
+      });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [imgNatural.w, imgNatural.h]);
   const activeStrokeIdRef = useRef<string | null>(null);
   const activeTextDragRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
   const activePinDragRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
@@ -209,15 +234,28 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Full-height complete viewport image (object-contain) */}
-      <div ref={stageRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+      {/* Full-height complete viewport image; stageRef strictly hugs the rendered image bounds so 0..1 coordinates match exact image pixels */}
+      <div ref={viewportRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+        <div
+          ref={stageRef}
+          className="relative shrink-0 overflow-hidden"
+          style={stageBox ? { width: stageBox.w, height: stageBox.h } : { width: '100%', height: '100%' }}
+        >
         <img
           ref={imgRef}
           src={frame.image}
           alt={`${providerLabel} 实时视口`}
           draggable={false}
+          onLoad={(event) => {
+            const img = event.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setImgNatural((prev) => (prev.w === img.naturalWidth && prev.h === img.naturalHeight
+                ? prev
+                : { w: img.naturalWidth, h: img.naturalHeight }));
+            }
+          }}
           onClick={onImageClick}
-          className={`h-full w-full select-none object-contain ${isMaterialBindingMode ? 'cursor-crosshair' : ''}`}
+          className={`block h-full w-full select-none object-fill ${isMaterialBindingMode ? 'cursor-crosshair' : ''}`}
         />
 
         {/* Brush, Text Leaders & Numbered Material Pin Leaders */}
@@ -476,6 +514,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
             </div>
           );
         })}
+        </div>
       </div>
     </div>
   );
