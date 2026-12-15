@@ -189,7 +189,7 @@ function createDccBridge({
         reject(httpError(504, `等待 ${provider} 响应指令超时，请确认建模软件内的 3SI 桥接已开启。`));
       }, Math.max(1000, Math.min(60_000, Number(timeoutMs) || 15_000)));
       timer.unref?.();
-      pendingCommands.set(id, { resolve, reject, timer, provider });
+      pendingCommands.set(id, { resolve, reject, timer, provider, action: command.action });
     });
   }
 
@@ -250,6 +250,19 @@ function createDccBridge({
         version: body.version,
         capabilities: body.capabilities,
       });
+      // A fresh viewport frame directly satisfies any pending capture_viewport command for this provider.
+      for (const [cmdId, pending] of pendingCommands.entries()) {
+        if (pending.provider === provider && pending.action === 'capture_viewport') {
+          clearTimeout(pending.timer);
+          pendingCommands.delete(cmdId);
+          const q = commandQueues.get(provider);
+          if (q) {
+            const idx = q.findIndex((item) => item.id === cmdId);
+            if (idx >= 0) q.splice(idx, 1);
+          }
+          pending.resolve({ ok: true, data: { seq, updatedAt } });
+        }
+      }
       return sendJson(res, { ok: true, seq, updatedAt });
     }
 
@@ -266,7 +279,7 @@ function createDccBridge({
       const body = await readJsonBody(req, 8 * 1024 * 1024);
       const id = resultMatch ? resultMatch[1] : String(body.id || '').trim();
       const pending = id ? pendingCommands.get(id) : null;
-      if (!pending) return sendJson(res, { ok: false, error: '指令不存在或已超时。' }, 404);
+      if (!pending) return sendJson(res, { ok: true, alreadyCompleted: true });
       clearTimeout(pending.timer);
       pendingCommands.delete(id);
       touchProvider(pending.provider);

@@ -97,7 +97,7 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
     <div
       className="workbench-float absolute right-3 top-3 z-50 w-80 overflow-hidden rounded-xl border shadow-2xl"
       style={{
-        background: 'var(--desktop-panel, #131316)',
+        background: 'var(--desktop-card, #131316)',
         borderColor: 'var(--desktop-border, rgba(255, 255, 255, 0.14))',
         color: 'var(--desktop-text, #fafafa)',
       }}
@@ -140,9 +140,9 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                   onClick={() => handleSelectPreset(item.id)}
                   className="rounded-lg border px-2 py-2 text-center transition"
                   style={active ? {
-                    background: 'var(--desktop-accent, #fafafa)',
-                    borderColor: 'var(--desktop-accent, #fafafa)',
-                    color: 'var(--desktop-accent-text, #09090b)',
+                    background: 'var(--desktop-text, #fafafa)',
+                    borderColor: 'var(--desktop-text, #fafafa)',
+                    color: 'var(--desktop-surface, #09090b)',
                   } : {
                     background: 'var(--desktop-control, rgba(255,255,255,0.04))',
                     borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))',
@@ -209,8 +209,8 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                     onClick={() => handleSelectOrbitAngle(deg)}
                     className="rounded-md py-1 text-[11px] font-medium transition"
                     style={orbitAngle === deg ? {
-                      background: 'var(--desktop-accent, #fafafa)',
-                      color: 'var(--desktop-accent-text, #09090b)',
+                      background: 'var(--desktop-text, #fafafa)',
+                      color: 'var(--desktop-surface, #09090b)',
                     } : { color: 'var(--desktop-muted, #8e9099)' }}
                   >
                     {deg}°
@@ -232,8 +232,8 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                       onClick={() => setDirection(val)}
                       className="rounded-md py-1 text-[11px] font-medium transition"
                       style={direction === val ? {
-                        background: 'var(--desktop-accent, #fafafa)',
-                        color: 'var(--desktop-accent-text, #09090b)',
+                        background: 'var(--desktop-text, #fafafa)',
+                        color: 'var(--desktop-surface, #09090b)',
                       } : { color: 'var(--desktop-muted, #8e9099)' }}
                     >
                       {lbl}
@@ -252,8 +252,8 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                       onClick={() => setOrbitElevation(val)}
                       className="rounded-md py-1 text-[10px] font-medium transition"
                       style={orbitElevation === val ? {
-                        background: 'var(--desktop-accent, #fafafa)',
-                        color: 'var(--desktop-accent-text, #09090b)',
+                        background: 'var(--desktop-text, #fafafa)',
+                        color: 'var(--desktop-surface, #09090b)',
                       } : { color: 'var(--desktop-muted, #8e9099)' }}
                     >
                       {lbl}
@@ -275,8 +275,8 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                     onClick={() => setKeyframeCount(cnt)}
                     className="rounded-md py-1 text-[11px] font-medium transition"
                     style={keyframeCount === cnt ? {
-                      background: 'var(--desktop-accent, #fafafa)',
-                      color: 'var(--desktop-accent-text, #09090b)',
+                      background: 'var(--desktop-text, #fafafa)',
+                      color: 'var(--desktop-surface, #09090b)',
                     } : { color: 'var(--desktop-muted, #8e9099)' }}
                   >
                     {cnt} 帧
@@ -300,8 +300,8 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                       onClick={() => setIntensity(val)}
                       className="rounded-md py-1 text-[11px] font-medium transition"
                       style={intensity === val ? {
-                        background: 'var(--desktop-accent, #fafafa)',
-                        color: 'var(--desktop-accent-text, #09090b)',
+                        background: 'var(--desktop-text, #fafafa)',
+                        color: 'var(--desktop-surface, #09090b)',
                       } : { color: 'var(--desktop-muted, #8e9099)' }}
                     >
                       {lbl}
@@ -366,8 +366,8 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                       onClick={() => setKeyframeCount(cnt)}
                       className="rounded-md py-1 text-[11px] font-medium transition"
                       style={keyframeCount === cnt ? {
-                        background: 'var(--desktop-accent, #fafafa)',
-                        color: 'var(--desktop-accent-text, #09090b)',
+                        background: 'var(--desktop-text, #fafafa)',
+                        color: 'var(--desktop-surface, #09090b)',
                       } : { color: 'var(--desktop-muted, #8e9099)' }}
                     >
                       {cnt === 2 ? '首尾 2 帧（5s 一段）' : '三段 3 帧（连续两段）'}
@@ -386,7 +386,7 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
               <span>{isRecording ? '正在本地录制 3D 运镜视频…' : '正在实时预览运镜…'}</span>
               <span>{Math.round(previewProgress * 100)}%</span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+            <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
               <div
                 className="h-full rounded-full bg-red-500 transition-[width] duration-75"
                 style={{ width: `${Math.round(previewProgress * 100)}%` }}

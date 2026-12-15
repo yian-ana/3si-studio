@@ -3365,7 +3365,7 @@ export default function App() {
       const response = await fetch('/api/dcc/commands', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: dccLiveFrame.provider, action: 'capture_viewport', timeoutMs: 8000 }),
+        body: JSON.stringify({ provider: dccLiveFrame.provider, action: 'capture_viewport', timeoutMs: 18000 }),
       });
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
@@ -5622,7 +5622,7 @@ export default function App() {
           <div role="dialog" aria-modal="true" aria-label="查看出图请求"
             onKeyDown={(event) => { if (event.key === 'Escape') setIsPromptDialogOpen(false); }}
             className="flex max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden workbench-float rounded-lg border shadow-2xl">
-            <div className="flex items-start justify-between border-b border-white/10 px-5 py-4">
+            <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-5 py-4">
               <div>
                 <h2 className="text-sm font-semibold">查看出图请求</h2>
                 <p className="mt-1 text-xs leading-relaxed workbench-muted">
@@ -5667,7 +5667,7 @@ export default function App() {
       {isHistoryDialogOpen && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/65 p-6 backdrop-blur-sm">
           <div className="flex max-h-[84vh] w-full max-w-5xl flex-col overflow-hidden workbench-float rounded-lg border shadow-2xl">
-            <div className="flex items-start justify-between border-b border-white/10 px-5 py-4">
+            <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-5 py-4">
               <div>
                 <h2 className="text-sm font-semibold">生成历史记录</h2>
                 <p className="mt-1 text-xs leading-relaxed workbench-muted">
@@ -5814,7 +5814,7 @@ export default function App() {
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/65 p-6 backdrop-blur-sm">
           <div role="dialog" aria-modal="true" aria-label="编辑材质绑定" onKeyDown={(event) => { if (event.key === 'Escape') setRegionDialogBindingId(null); }}
             className="flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden workbench-float rounded-lg border shadow-2xl">
-            <div className="flex items-start justify-between border-b border-white/10 px-5 py-4">
+            <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-5 py-4">
               <div>
                 <h2 className="text-sm font-semibold">绑定区域</h2>
                 <p className="mt-1 text-xs leading-relaxed workbench-muted">
@@ -6016,11 +6016,11 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 px-5 py-4">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 px-5 py-3.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  className="secondary-button text-red-300"
+                  className="secondary-button shrink-0 text-red-300"
                   onClick={() => deleteMaterialBinding(regionDialogBinding.id)}
                 >
                   删除整组材质
@@ -6035,13 +6035,14 @@ export default function App() {
                     <SelectControl
                       value=""
                       onChange={(targetId) => { if (targetId) mergeMaterialBindingInto(regionDialogBinding.id, targetId); }}
-                      className="h-8 min-w-36 px-2.5 text-xs"
+                      className="h-8 w-44 max-w-[180px] px-2.5 text-xs"
                       options={[
                         { value: '', label: '融合标号到…' },
                         ...mergeTargets.map((target, i) => {
                           const tPin = pinNumberByBindingId.get(target.id);
                           const tPrefix = tPin ? formatCircledNumber(tPin) : `M${i + 1}`;
-                          const tName = target.objectName?.trim() || target.regions[0]?.label || '未命名';
+                          const rawName = target.objectName?.trim() || target.regions[0]?.label || '未命名';
+                          const tName = rawName.length > 12 ? `${rawName.slice(0, 12)}…` : rawName;
                           return { value: target.id, label: `合并到 ${tPrefix} ${tName}` };
                         }),
                       ]}
@@ -6049,7 +6050,7 @@ export default function App() {
                   );
                 })()}
               </div>
-              <button type="button" onClick={() => setRegionDialogBindingId(null)} className="secondary-button">关闭</button>
+              <button type="button" onClick={() => setRegionDialogBindingId(null)} className="secondary-button shrink-0">关闭</button>
             </div>
           </div>
         </div>

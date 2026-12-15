@@ -104,16 +104,23 @@ function cleanTool(call, attachments = []) {
     }
     args = clean;
   } else if (name === 'annotate_live_viewport') {
-    if (!Array.isArray(args.pins) || !args.pins.length || args.pins.length > 10) {
-      throw invalid('智能体返回的标注点位数量无效（需为 1~10 个）。');
+    let rawPins = args.pins ?? args.points ?? args.items;
+    if (typeof rawPins === 'string') {
+      try { rawPins = JSON.parse(rawPins); } catch { rawPins = null; }
+    }
+    if (!Array.isArray(rawPins) || !rawPins.length) {
+      throw invalid('智能体未识别到可标注的点位，请确认当前已同步实时视口画面后重试。');
     }
     const cleanedPins = [];
-    for (const pin of args.pins) {
-      if (!pin || typeof pin !== 'object' || Array.isArray(pin)) throw invalid('标注点位格式无效。');
-      const objectName = typeof pin.objectName === 'string' ? pin.objectName.trim().slice(0, 20) : '';
+    for (const pin of rawPins) {
+      if (cleanedPins.length >= 10) break;
+      if (!pin || typeof pin !== 'object' || Array.isArray(pin)) continue;
+      const objectName = typeof pin.objectName === 'string'
+        ? pin.objectName.trim().slice(0, 20)
+        : (typeof pin.name === 'string' ? pin.name.trim().slice(0, 20) : '');
       const x = Number(pin.x);
       const y = Number(pin.y);
-      if (!objectName || !Number.isFinite(x) || !Number.isFinite(y)) throw invalid('标注点位缺少名称或坐标。');
+      if (!objectName || !Number.isFinite(x) || !Number.isFinite(y)) continue;
       const nx = Math.min(0.96, Math.max(0.04, x > 1 ? x / 1000 : x));
       const ny = Math.min(0.96, Math.max(0.04, y > 1 ? y / 1000 : y));
       const category = pin.category === 'soft' ? 'soft' : 'hard';
@@ -128,6 +135,9 @@ function cleanTool(call, attachments = []) {
         item.libraryItemId = pin.libraryItemId.trim();
       }
       cleanedPins.push(item);
+    }
+    if (!cleanedPins.length) {
+      throw invalid('智能体返回的标注点位缺少名称或坐标，请重试。');
     }
     args = { pins: cleanedPins };
   } else if (keys.length) throw invalid('智能体返回了无效参数。');

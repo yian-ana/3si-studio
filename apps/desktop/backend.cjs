@@ -121,7 +121,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       tags: ['自动标点', '实时联动', '材质定位'],
       builtin: true,
       source: 'builtin',
-      instructions: '执行实时画面自动标点工作流：直接观察随消息附带的实时视口画面，识别其中 4~8 个最核心、最适合指定材质的硬装（墙面、地面、柜体、立面、铺装）与软装（沙发、地毯、窗帘、桌椅），无需查询本地资源库，直接调用 annotate_live_viewport 一次性落好所有编号点位（坐标瞄准各物体可见区域中心，硬装填 hard、软装填 soft，不要擅自填入 libraryItemId 或纯色，留给用户自己粘贴贴图或选色）。完成后用简洁清单告诉用户每个编号对应的物体。',
+      instructions: '执行实时画面自动标点工作流：直接观察随消息附带的实时视口画面，识别其中最多 10 个（建议 4~8 个）最核心的硬装（墙面、地面、柜体、立面）与软装（沙发、地毯、窗帘、桌椅），不要查询本地资源库，也不要绑定任何材质图（libraryItemId）或纯色（solidColor），仅调用 annotate_live_viewport 一次性落好纯编号点位（坐标瞄准各物体可见区域中心，硬装填 hard、软装填 soft），在底部生成最多 10 个待配材质卡片留给用户自行决定。完成后用简洁清单列出每个编号对应的物体。',
     },
   ];
 

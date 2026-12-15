@@ -5,8 +5,8 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const ticketPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const sketchUpCacheLimitMiB = 300;
-const maxCacheLimitMiB = 512;
+const sketchUpCacheLimitMiB = 1024;
+const maxCacheLimitMiB = 1024;
 // Native SU 2025 GLB export can exhaust memory well before writing the output file.
 const maxPathSourceSize = 500 * 1024 * 1024;
 
@@ -43,7 +43,7 @@ async function modelTicket(manifest, model, provider = 'sketchup') {
   const limitMiB = isExternalDcc ? maxCacheLimitMiB : sketchUpCacheLimitMiB;
   const [manifestStat, modelStat] = await Promise.all([fs.lstat(manifest), fs.lstat(model)]);
   if (!manifestStat.isFile() || manifestStat.size > 16000 || !modelStat.isFile() || modelStat.size < 20 || modelStat.size > limitMiB * 1024 * 1024) {
-    throw new Error(`${label} 场景缓存无效或超过 ${limitMiB} MiB。`);
+    throw new Error(`${label} 场景缓存无效或超过 ${limitMiB} MiB（超大场景建议改用「同步当前视口」免导出实时联动）。`);
   }
   const item = JSON.parse(await fs.readFile(manifest, 'utf8'));
   if (item.version !== 1 || typeof item.source !== 'string' || !path.win32.isAbsolute(item.source)

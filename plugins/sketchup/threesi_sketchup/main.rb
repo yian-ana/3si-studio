@@ -372,7 +372,7 @@ module ThreeSI
           elsif @live_sig_changed_at && (now - @live_sig_changed_at) >= 5.0 && (now - (@last_live_push || 0.0)) >= 1.0
             @pending_live_sig = nil
             @live_sig_changed_at = nil
-            sync_live_viewport(silent: true, preview: true, async: true)
+            sync_live_viewport(silent: true, preview: true, async: false)
           end
         else
           @pending_live_sig = nil
