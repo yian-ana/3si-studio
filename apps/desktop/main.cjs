@@ -757,42 +757,23 @@ function registerSettings() {
       }
 
       const installDir = path.dirname(process.execPath);
-      const scriptPath = path.join(updateDir, 'apply-update.ps1');
-      const psEscape = (value) => String(value).replace(/'/g, "''");
-      const psScript = [
-        `$targetPid = ${process.pid}`,
-        `$installDir = '${psEscape(installDir)}'`,
-        `$installer = '${psEscape(installerPath)}'`,
-        `$exePath = Join-Path $installDir '3SI.exe'`,
-        `$deadline = (Get-Date).AddSeconds(25)`,
-        `while ((Get-Date) -lt $deadline) {`,
-        `  $alive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue`,
-        `  $others = Get-Process -Name '3SI' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath }`,
-        `  if (-not $alive -and -not $others) { break }`,
-        `  Start-Sleep -Milliseconds 300`,
-        `}`,
-        `Start-Sleep -Milliseconds 400`,
-        `$proc = Start-Process -FilePath $installer -ArgumentList ("/S /D=" + $installDir) -PassThru -Wait`,
-        `if ($proc.ExitCode -eq 0 -and (Test-Path $exePath)) {`,
-        `  Start-Sleep -Milliseconds 600`,
-        `  Start-Process -FilePath $exePath -WorkingDirectory $installDir`,
-        `}`,
-        `Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue`,
-        `Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue`,
-      ].join('\r\n');
-      await fs.writeFile(scriptPath, `\uFEFF${psScript}`, 'utf8');
-
       sendProgress({ stage: 'installing', percent: 100, receivedBytes, totalBytes: totalBytes || receivedBytes, message: '下载完成，正在静默更新并重启…' });
       const child = spawn(
-        path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-        { detached: true, stdio: 'ignore', windowsHide: true, cwd: updateDir },
+        installerPath,
+        ['--updated', '/S', '--force-run', `/D=${installDir}`],
+        {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+          cwd: updateDir,
+        },
       );
       child.unref();
 
       setTimeout(() => {
         app.quit();
-      }, 350);
+      }, 150);
       return { ok: true, installing: true };
     } catch (error) {
       await fs.rm(partPath, { force: true }).catch(() => {});
