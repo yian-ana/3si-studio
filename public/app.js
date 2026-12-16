@@ -3193,7 +3193,7 @@ async function generateImage(configId) {
   if (!guardPaidAction("image_generation")) return;
   const config = getNode(configId);
   if (!config) return;
-  const prompt = getNodePrompt(configId) || "楂樿川閲?AI 生成图片";
+  const prompt = getNodePrompt(configId) || (window.__3siCanvasI18n?.getLocale?.() === "en" ? "High-quality photorealistic AI image" : "高质量 AI 生成图片");
   const refImageNodes = incomingNodes(configId, ["image"]);
   const existing = findOutputImageNode(configId);
 
@@ -3506,7 +3506,9 @@ function createAutoWorkflow(content, center) {
 }
 
 function polishText(text) {
-  return `${text}，高质量细节，清晰主体，统一风格，适合 AI 图像/视频生成。`;
+  return window.__3siCanvasI18n?.getLocale?.() === "en"
+    ? `${text}, high-resolution detail, clear focal subject, coherent lighting and style.`
+    : `${text}，高质量细节，清晰主体，统一风格，适合 AI 图像/视频生成。`;
 }
 
 function getViewportCenter() {
@@ -5619,8 +5621,11 @@ if (desktopCanvas) {
   document.querySelector('button[data-action="theme"]')?.setAttribute("hidden", "");
   window.threesiWebCanvas = {
     sync(context, workflow, focusId) {
-      const modelsChanged = context.models !== desktopContext?.models || context.defaults !== desktopContext?.defaults || context.textModel !== desktopContext?.textModel;
+      const modelsChanged = context.models !== desktopContext?.models || context.defaults !== desktopContext?.defaults || context.textModel !== desktopContext?.textModel || context.locale !== desktopContext?.locale;
       desktopContext = context;
+      if (context.locale && window.__3siCanvasI18n) {
+        window.__3siCanvasI18n.setLocale(context.locale, { silentParent: true });
+      }
       applyGlobalTheme(context.theme);
       projectNameLabel.textContent = context.name;
       if (window.__desktopCenterTitle) {
@@ -5674,12 +5679,26 @@ if (desktopCanvas) {
     headerCenter.append(centerTitle);
     window.__desktopCenterTitle = centerTitle;
   }
+  const langToggle = document.createElement("button");
+  langToggle.type = "button";
+  langToggle.id = "canvasLangToggle";
+  langToggle.className = "ghost-button";
+  langToggle.style.cssText = "display:inline-flex;align-items:center;gap:5px;padding:6px 10px;font-size:12px;";
+  langToggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px;stroke:currentColor;stroke-width:1.8;fill:none;"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span data-lang-label>EN</span>';
+  if (window.__3siCanvasI18n) window.__3siCanvasI18n.updateButton(langToggle);
+  langToggle.addEventListener("click", () => {
+    if (!window.__3siCanvasI18n) return;
+    const next = window.__3siCanvasI18n.toggleLocale();
+    if (desktopContext && typeof desktopContext.setLocale === "function") {
+      desktopContext.setLocale(next);
+    }
+  });
   const aiInput = document.createElement("button");
   aiInput.type = "button";
   aiInput.className = "ghost-button";
   aiInput.dataset.action = "toggle-ai-input";
   aiInput.textContent = "Ask 3SI";
-  desktopSettings.before(savePill, aiInput);
+  desktopSettings.before(savePill, langToggle, aiInput);
   desktopSettings.textContent = "服务设置";
   desktopSettings.dataset.action = "settings";
   const backBtn = document.querySelector('[data-action="home"].icon-button');

@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('threesiDesktop', {
   dismissSketchUp: (id, provider) => invoke('desktop:dismiss-sketchup', id, provider),
   chooseSketchUp: () => invoke('desktop:choose-sketchup'),
   setTheme: (theme) => invoke('desktop:set-theme', theme),
+  setLocale: (locale) => invoke('desktop:set-locale', locale),
   saveService: (kind, input) => invoke('desktop:save-service', kind, input),
   saveImageService: (id, input) => invoke('desktop:save-image-service', id, input),
   setServiceAssignment: (purpose, choice) => invoke('desktop:set-service-assignment', purpose, choice),

@@ -6,6 +6,7 @@ import {
 import type { AgentAttachment, AgentEntry, AgentProvider, DesktopSkill } from '../types';
 import type { CloudModelSummary } from './TrialAccount';
 import { collectSketchUpPath, type PendingSketchUpPart, type parseSketchUpPath } from '../lib/sketchupPath';
+import { tGlobal, useI18n } from '../lib/i18n';
 
 type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
 type Message = { role: 'user' | 'assistant' | 'tool'; content: string; tool_calls?: ToolCall[]; tool_call_id?: string };
@@ -45,23 +46,23 @@ interface Props {
   onOpenProject(projectId: string): void;
 }
 
-const PROVIDER_LIST: ReadonlyArray<{ id: AgentProvider; label: string; short: string }> = [
-  { id: 'cloud', label: '3SI Cloud 智能体', short: '3SI Cloud' },
-  { id: 'codex', label: 'Codex', short: 'Codex' },
-  { id: 'claude', label: 'Claude Code', short: 'Claude Code' },
-  { id: 'codebuddy', label: '腾讯 CodeBuddy Code', short: 'CodeBuddy' },
-  { id: 'antigravity', label: 'Google Antigravity', short: 'Antigravity' },
-  { id: 'custom', label: '自有密钥', short: '自有密钥' },
+const PROVIDER_LIST: ReadonlyArray<{ id: AgentProvider; label: string; labelEn: string; short: string; shortEn: string }> = [
+  { id: 'cloud', label: '3SI Cloud 智能体', labelEn: '3SI Cloud Agent', short: '3SI Cloud', shortEn: '3SI Cloud' },
+  { id: 'codex', label: 'Codex', labelEn: 'Codex', short: 'Codex', shortEn: 'Codex' },
+  { id: 'claude', label: 'Claude Code', labelEn: 'Claude Code', short: 'Claude Code', shortEn: 'Claude Code' },
+  { id: 'codebuddy', label: '腾讯 CodeBuddy Code', labelEn: 'Tencent CodeBuddy Code', short: 'CodeBuddy', shortEn: 'CodeBuddy' },
+  { id: 'antigravity', label: 'Google Antigravity', labelEn: 'Google Antigravity', short: 'Antigravity', shortEn: 'Antigravity' },
+  { id: 'custom', label: '自有密钥', labelEn: 'Custom API Key', short: '自有密钥', shortEn: 'Custom Key' },
 ];
 
 const actions = {
-  read_project: { label: '读取项目', action: 'read' },
-  set_prompt: { label: '更新提示词', action: 'prompt' },
-  render_image: { label: '生成效果图', action: 'render' },
-  generate_canvas_image: { label: '画布生图', action: 'canvas' },
-  edit_canvas_image: { label: '画布改图', action: 'canvas' },
-  search_library: { label: '查询资源库', action: 'read' },
-  annotate_live_viewport: { label: '自动标注材质点位', action: 'annotate' },
+  read_project: { label: '读取项目', labelEn: 'Reading project', doneEn: 'Project read', action: 'read' },
+  set_prompt: { label: '更新提示词', labelEn: 'Updating prompt', doneEn: 'Prompt updated', action: 'prompt' },
+  render_image: { label: '生成效果图', labelEn: 'Generating render', doneEn: 'Render generated', action: 'render' },
+  generate_canvas_image: { label: '画布生图', labelEn: 'Generating canvas image', doneEn: 'Canvas image generated', action: 'canvas' },
+  edit_canvas_image: { label: '画布改图', labelEn: 'Editing canvas image', doneEn: 'Canvas image edited', action: 'canvas' },
+  search_library: { label: '查询资源库', labelEn: 'Searching library', doneEn: 'Library searched', action: 'read' },
+  annotate_live_viewport: { label: '自动标注材质点位', labelEn: 'Auto-pinning surfaces', doneEn: 'Material pins placed', action: 'annotate' },
 } as const;
 
 const actionIcons = { read: FileText, prompt: PencilLine, render: Image, canvas: Image, import: Paperclip, annotate: MapPin, error: AlertCircle, stopped: Square };
@@ -70,7 +71,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('无法读取录音数据。'));
+    reader.onerror = () => reject(new Error(tGlobal('无法读取录音数据。', 'Failed to read audio recording.')));
     reader.readAsDataURL(blob);
   });
 }
@@ -119,6 +120,7 @@ async function recordingToWav(blob: Blob): Promise<Blob> {
 }
 
 export function AgentPanel(props: Props) {
+  const { locale, isEn, t, tr } = useI18n();
   const configured = props.available[props.provider];
   const canAgentImport = configured && props.provider !== 'custom' && props.provider !== 'cloud';
   const [input, setInput] = useState('');
@@ -170,8 +172,8 @@ export function AgentPanel(props: Props) {
   const activeCloudModel = props.cloudAgentModels?.find((m) => m.id === props.cloudAgentModel) ?? props.cloudAgentModels?.[0];
   const activeSkill = props.skills?.find((s) => s.id === props.activeSkillId) ?? null;
   const currentModelDisplay = props.provider === 'cloud'
-    ? (activeCloudModel?.name || '未上架云端模型')
-    : (props.activeModelLabel || '默认模型');
+    ? (activeCloudModel?.name ? tr(activeCloudModel.name) : t('未上架云端模型', 'No cloud model available'))
+    : (props.activeModelLabel ? tr(props.activeModelLabel) : t('默认模型', 'Default Model'));
 
   const isWorkflowSkill = (skill: DesktopSkill) => skill.kind === 'workflow' || skill.category === '自动工作流';
   const filteredSkills = (props.skills ?? [])
@@ -180,7 +182,8 @@ export function AgentPanel(props: Props) {
       const q = mentionQuery.trim().toLowerCase();
       if (!q) return true;
       return skill.name.toLowerCase().includes(q)
-        || skill.tags.some((t) => t.toLowerCase().includes(q));
+        || tr(skill.name).toLowerCase().includes(q)
+        || skill.tags.some((tag) => tag.toLowerCase().includes(q) || tr(tag).toLowerCase().includes(q));
     })
     .sort((a, b) => Number(isWorkflowSkill(b)) - Number(isWorkflowSkill(a)));
 
@@ -206,7 +209,7 @@ export function AgentPanel(props: Props) {
     if (controller.current) return;
     const filePath = window.threesiDesktop?.skpFilePath?.(file);
     if (!filePath) {
-      setAttachmentError('无法获取该 SKP 的本机路径，请点击回形针选择或直接粘贴路径。');
+      setAttachmentError(t('无法获取该 SKP 的本机路径，请点击回形针选择或直接粘贴路径。', 'Cannot resolve local file path for this SKP. Please select via the paperclip button or paste the path directly.'));
       return;
     }
     const abort = new AbortController();
@@ -214,16 +217,16 @@ export function AgentPanel(props: Props) {
     setBusy(true);
     props.setBusy(true);
     setAttachmentError('');
-    props.append({ role: 'user', content: `导入 SKP 模型：${file.name}` });
+    props.append({ role: 'user', content: t(`导入 SKP 模型：${file.name}`, `Import SKP model: ${file.name}`) });
     try {
-      setStatus(`正在本机导入 ${file.name}…`);
+      setStatus(t(`正在本机导入 ${file.name}…`, `Importing ${file.name} locally…`));
       const result = await current.current.importSketchUpPath(filePath, file.name, abort.signal, setStatus);
       current.current.append({ role: 'action', action: 'import', ...result });
     } catch (failure) {
       const stopped = abort.signal.aborted;
       const message = stopped
-        ? '已取消 SKP 导入。'
-        : failure instanceof Error ? failure.message : 'SKP 导入失败，请重试。';
+        ? t('已取消 SKP 导入。', 'SKP import cancelled.')
+        : failure instanceof Error ? tr(failure.message) : t('SKP 导入失败，请重试。', 'SKP import failed. Please try again.');
       current.current.append({ role: 'action', content: message, action: stopped ? 'stopped' : 'error' });
     } finally {
       controller.current = null;
@@ -240,13 +243,19 @@ export function AgentPanel(props: Props) {
     setBusy(true);
     props.setBusy(true);
     setAttachmentError('');
-    props.append({ role: 'user', content: `导入文件：${items.map((item) => item.file.name).join('、')}` });
+    props.append({
+      role: 'user',
+      content: t(
+        `导入文件：${items.map((item) => item.file.name).join('、')}`,
+        `Import files: ${items.map((item) => item.file.name).join(', ')}`,
+      ),
+    });
     try {
-      setStatus('正在本机导入文件…');
+      setStatus(t('正在本机导入文件…', 'Importing files locally…'));
       const result = await current.current.importAttachments(items, abort.signal);
       current.current.append({ role: 'action', action: 'import', ...result });
     } catch (failure) {
-      const message = failure instanceof Error ? failure.message : '文件导入失败，请重试。';
+      const message = failure instanceof Error ? tr(failure.message) : t('文件导入失败，请重试。', 'File import failed. Please try again.');
       current.current.append({ role: 'action', content: message, action: 'error' });
     } finally {
       controller.current = null;
@@ -265,7 +274,10 @@ export function AgentPanel(props: Props) {
       return;
     }
     if (!props.projectId) {
-      setAttachmentError('在项目库首页可直接拖入或选择 .skp 文件一键导入；GLB 模型和风格参考图请先打开一个项目再拖入。');
+      setAttachmentError(t(
+        '在项目库首页可直接拖入或选择 .skp 文件一键导入；GLB 模型和风格参考图请先打开一个项目再拖入。',
+        'On Project Home you can drop a .skp file to import directly; for GLB models or style reference images, open a project first.',
+      ));
       return;
     }
     const next = [...attachments];
@@ -275,18 +287,25 @@ export function AgentPanel(props: Props) {
       const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase();
       const kind = extension === 'glb' ? 'model' : ['png', 'jpg', 'jpeg', 'webp'].includes(extension ?? '') ? 'styleReference' : null;
       if (!kind) {
-        errors.push(extension === 'max' ? '请先在 3ds Max 导出带贴图的 GLB，再拖入。'
-          : `无法导入 ${file.name}。请选择 SKP、GLB、PNG、JPG 或 WebP。`);
+        errors.push(extension === 'max'
+          ? t('请先在 3ds Max 导出带贴图的 GLB，再拖入。', 'Please export a textured GLB from 3ds Max first, then drop it here.')
+          : t(`无法导入 ${file.name}。请选择 SKP、GLB、PNG、JPG 或 WebP。`, `Cannot import ${file.name}. Please choose SKP, GLB, PNG, JPG, or WebP.`));
       } else if (!file.size) {
-        errors.push(`${file.name} 是空文件，请重新选择。`);
+        errors.push(t(`${file.name} 是空文件，请重新选择。`, `${file.name} is empty. Please choose another file.`));
       } else if (!canAgentImport) {
         if (directItems.some((item) => item.kind === kind)) {
-          errors.push(`一次可导入${kind === 'model' ? '一个模型' : '一张风格参考图'}。`);
+          errors.push(t(
+            `一次可导入${kind === 'model' ? '一个模型' : '一张风格参考图'}。`,
+            `You can import one ${kind === 'model' ? '3D model' : 'style reference image'} at a time.`,
+          ));
         } else {
           directItems.push({ id: crypto.randomUUID(), kind, file });
         }
       } else if (next.some((item) => item.kind === kind)) {
-        errors.push(`一次可添加${kind === 'model' ? '一个模型' : '一张风格参考图'}，请先移除现有附件。`);
+        errors.push(t(
+          `一次可添加${kind === 'model' ? '一个模型' : '一张风格参考图'}，请先移除现有附件。`,
+          `Only one ${kind === 'model' ? '3D model' : 'style reference'} can be attached at once. Remove the existing attachment first.`,
+        ));
       } else {
         next.push({ id: crypto.randomUUID(), kind, file });
       }
@@ -309,7 +328,7 @@ export function AgentPanel(props: Props) {
     }
     setAttachmentError('');
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setAttachmentError('当前环境不支持麦克风录音。');
+      setAttachmentError(t('当前环境不支持麦克风录音。', 'Microphone recording is not supported in this environment.'));
       return;
     }
     try {
@@ -342,14 +361,14 @@ export function AgentPanel(props: Props) {
             body: JSON.stringify({ audioDataUrl }),
           });
           const data = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(data.error || '语音识别失败，请重试。');
+          if (!response.ok) throw new Error(data.error || t('语音识别失败，请重试。', 'Speech transcription failed. Please try again.'));
           const recognized = typeof data.text === 'string' ? data.text.trim() : '';
           if (recognized) {
             setInput((prev) => (prev.trim() ? `${prev.trim()} ${recognized}` : recognized));
             inputRef.current?.focus();
           }
         } catch (err) {
-          setAttachmentError(err instanceof Error ? err.message : '语音识别失败，请重试。');
+          setAttachmentError(err instanceof Error ? tr(err.message) : t('语音识别失败，请重试。', 'Speech transcription failed. Please try again.'));
         } finally {
           setTranscribing(false);
         }
@@ -357,7 +376,7 @@ export function AgentPanel(props: Props) {
       recorder.start();
       setRecording(true);
     } catch {
-      setAttachmentError('无法访问麦克风，请检查系统麦克风权限或插入录音设备。');
+      setAttachmentError(t('无法访问麦克风，请检查系统麦克风权限或插入录音设备。', 'Unable to access microphone. Please check OS microphone permissions or connect an audio input device.'));
     }
   }
 
@@ -367,7 +386,7 @@ export function AgentPanel(props: Props) {
     setMentionQuery(null);
     let local: ReturnType<typeof parseSketchUpPath>;
     try {
-      if (pathPart.current && text === '取消') {
+      if (pathPart.current && (text === '取消' || text.toLowerCase() === 'cancel')) {
         pathPart.current = null; setInput(''); setAttachmentError(''); return;
       }
       const parsed = collectSketchUpPath(text, pathPart.current);
@@ -375,12 +394,12 @@ export function AgentPanel(props: Props) {
         pathPart.current = parsed.pending;
         setInput('');
         setAttachmentError('');
-        props.append({ role: 'assistant', content: parsed.prompt + ' 发送「取消」可结束本次导入。' });
+        props.append({ role: 'assistant', content: parsed.prompt + t(' 发送「取消」可结束本次导入。', ' Send "cancel" to abort.') });
         return;
       }
       local = parsed.model ?? null;
     } catch (error) {
-      setAttachmentError(error instanceof Error ? error.message : '无法识别 SKP 文件路径。');
+      setAttachmentError(error instanceof Error ? tr(error.message) : t('无法识别 SKP 文件路径。', 'Unable to parse SKP file path.'));
       return;
     }
     if (local && !canAgentImport) {
@@ -392,11 +411,11 @@ export function AgentPanel(props: Props) {
       setAttachmentError('');
       props.append({ role: 'user', content: local.message });
       try {
-        setStatus(`正在本机导入 ${local.name}…`);
+        setStatus(t(`正在本机导入 ${local.name}…`, `Importing ${local.name} locally…`));
         const result = await current.current.importSketchUpPath(local.path, local.name, abort.signal, setStatus);
         current.current.append({ role: 'action', action: 'import', ...result });
       } catch (failure) {
-        const message = failure instanceof Error ? failure.message : 'SKP 导入失败。';
+        const message = failure instanceof Error ? tr(failure.message) : t('SKP 导入失败。', 'SKP import failed.');
         current.current.append({ role: 'action', content: message, action: 'error' });
       } finally {
         controller.current = null;
@@ -406,10 +425,19 @@ export function AgentPanel(props: Props) {
       }
       return;
     }
-    if (!local && !props.projectId) { setAttachmentError('可直接拖入 .skp 文件一键导入；渲染操作请在打开项目后使用。'); return; }
+    if (!local && !props.projectId) {
+      setAttachmentError(t('可直接拖入 .skp 文件一键导入；渲染操作请在打开项目后使用。', 'Drop a .skp file to import directly; open a project first to run renders.'));
+      return;
+    }
     if (!configured) { props.onSettings(); return; }
-    if ((attachments.length || local) && !canAgentImport) { setAttachmentError('请选择已启用的本机智能体，或直接拖入文件即可本机导入。'); return; }
-    if (local && attachments.length) { setAttachmentError('按路径导入 SKP 时，请先移除对话附件。'); return; }
+    if ((attachments.length || local) && !canAgentImport) {
+      setAttachmentError(t('请选择已启用的本机智能体，或直接拖入文件即可本机导入。', 'Select an active local agent, or drag and drop the file directly to import locally.'));
+      return;
+    }
+    if (local && attachments.length) {
+      setAttachmentError(t('按路径导入 SKP 时，请先移除对话附件。', 'Please remove attached files before importing an SKP by path.'));
+      return;
+    }
     pathPart.current = null;
     const fileId = local ? crypto.randomUUID() : null;
     const messageText = local?.message ?? text;
@@ -419,10 +447,14 @@ export function AgentPanel(props: Props) {
     props.setBusy(true);
     setInput('');
     setAttachmentError('');
-    props.append({ role: 'user', content: activeSkill ? `@${activeSkill.name} ${messageText}` : messageText });
+    props.append({ role: 'user', content: activeSkill ? `@${tr(activeSkill.name)} ${messageText}` : messageText });
     let renderAttempted = false;
     try {
-      setStatus(local ? `准备导入 ${local.name}…` : attachments.length ? '准备附件信息…' : '读取视口和参考图…');
+      setStatus(local
+        ? t(`准备导入 ${local.name}…`, `Preparing to import ${local.name}…`)
+        : attachments.length
+          ? t('准备附件信息…', 'Preparing attachments…')
+          : t('读取视口和参考图…', 'Reading viewport & references…'));
       const context = local ? { context: {}, images: {} } : await current.current.context(!attachments.length && current.current.acceptsImages !== false);
       const metadata = local ? [{ id: fileId, kind: 'sketchUp', name: local.name }]
         : attachments.map(({ id, kind, file }) => ({ id, kind, name: file.name }));
@@ -431,23 +463,30 @@ export function AgentPanel(props: Props) {
           role: entry.role as 'user' | 'assistant', content: entry.content,
         }))), { role: 'user', content: messageText },
       ];
+      const englishReplyDirective = isEn
+        ? '\n\nIMPORTANT: The user interface is set to English. Reply concisely in English, and write annotate_live_viewport objectName labels in concise English unless the user explicitly writes in Chinese.'
+        : '';
+      const combinedSkillPrompt = activeSkill
+        ? `${activeSkill.instructions}${englishReplyDirective}`
+        : (englishReplyDirective ? englishReplyDirective.trim() : '');
       for (let step = 0; step < 6; step++) {
         abort.signal.throwIfAborted();
-        setStatus('正在思考…');
+        setStatus(t('正在思考…', 'Thinking…'));
         const response = await fetch('/api/agent/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
           body: JSON.stringify({
             projectId: props.projectId,
             provider: props.provider,
+            locale,
             ...(props.provider === 'cloud' && activeCloudModel ? { model: activeCloudModel.id } : {}),
-            ...(activeSkill ? { skillPrompt: activeSkill.instructions } : {}),
+            ...(combinedSkillPrompt ? { skillPrompt: combinedSkillPrompt } : {}),
             ...context,
             messages,
             attachments: metadata,
           }),
         });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || '智能体请求失败。');
+        if (!response.ok) throw new Error(data.error ? tr(data.error) : t('智能体请求失败。', 'Agent request failed.'));
         const message = data as Message;
         abort.signal.throwIfAborted();
         if (local && message.tool_calls?.length) {
@@ -455,7 +494,7 @@ export function AgentPanel(props: Props) {
           const { attachmentIds } = JSON.parse(call.function.arguments);
           if (message.tool_calls.length !== 1 || call.function.name !== 'import_attachments'
             || !Array.isArray(attachmentIds) || attachmentIds.length !== 1 || attachmentIds[0] !== fileId) {
-            throw new Error('智能体只能导入本条消息指定的 SKP。');
+            throw new Error(t('智能体只能导入本条消息指定的 SKP。', 'Agent can only import the SKP specified in this message.'));
           }
           const result = await current.current.importSketchUpPath(local.path, local.name, abort.signal, setStatus);
           current.current.append({ role: 'action', action: 'import', ...result });
@@ -463,11 +502,11 @@ export function AgentPanel(props: Props) {
         }
         if (attachments.length && message.tool_calls?.length) {
           const [call] = message.tool_calls;
-          if (message.tool_calls.length !== 1 || call.function.name !== 'import_attachments') throw new Error('本轮只支持导入附件。');
+          if (message.tool_calls.length !== 1 || call.function.name !== 'import_attachments') throw new Error(t('本轮只支持导入附件。', 'Only attachment import is allowed in this turn.'));
           const { attachmentIds } = JSON.parse(call.function.arguments);
           if (!Array.isArray(attachmentIds) || !attachmentIds.length || new Set(attachmentIds).size !== attachmentIds.length
-            || attachmentIds.some((id) => !attachments.some((item) => item.id === id))) throw new Error('智能体只能导入本条消息中的附件。');
-          setStatus('正在本地导入附件…');
+            || attachmentIds.some((id) => !attachments.some((item) => item.id === id))) throw new Error(t('智能体只能导入本条消息中的附件。', 'Agent can only import attachments from this message.'));
+          setStatus(t('正在本地导入附件…', 'Importing attachments locally…'));
           const selected = attachments.filter((item) => attachmentIds.includes(item.id));
           const result = await current.current.importAttachments(selected, abort.signal);
           setAttachments((items) => items.filter((item) => !attachmentIds.includes(item.id)));
@@ -480,26 +519,31 @@ export function AgentPanel(props: Props) {
         for (const call of message.tool_calls) {
           abort.signal.throwIfAborted();
           const name = call.function.name;
-          if (!Object.prototype.hasOwnProperty.call(actions, name)) throw new Error('智能体请求了暂不支持的操作。');
-          const { label, action } = actions[name as keyof typeof actions];
+          if (!Object.prototype.hasOwnProperty.call(actions, name)) throw new Error(t('智能体请求了暂不支持的操作。', 'Agent requested an unsupported tool action.'));
+          const { label, labelEn, doneEn, action } = actions[name as keyof typeof actions];
           if (action === 'render' || action === 'canvas') {
-            if (renderAttempted) throw new Error('本轮已尝试生成一次，请查看结果或错误后再发送下一条要求。');
+            if (renderAttempted) throw new Error(t('本轮已尝试生成一次，请查看结果或错误后再发送下一条要求。', 'One generation was already run in this turn. Review the result before requesting another.'));
             renderAttempted = true;
           }
-          setStatus(label + '…');
+          setStatus(isEn ? `${labelEn}…` : `${label}…`);
           const result = await current.current.execute(name, JSON.parse(call.function.arguments), abort.signal);
           const renderResult = result as { taskId?: string; canvasNodeId?: string };
-          current.current.append({ role: 'action', content: label + '完成', action,
-            taskId: renderResult.taskId, canvasNodeId: renderResult.canvasNodeId });
+          current.current.append({
+            role: 'action',
+            content: isEn ? doneEn : `${label}完成`,
+            action,
+            taskId: renderResult.taskId,
+            canvasNodeId: renderResult.canvasNodeId,
+          });
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
         }
       }
-      throw new Error('本轮操作已达到上限，已完成的修改已保留。可以继续发送下一步要求。');
+      throw new Error(t('本轮操作已达到上限，已完成的修改已保留。可以继续发送下一步要求。', 'Maximum tool steps reached for this turn. Completed edits were kept — send another message to continue.'));
     } catch (failure) {
       const stopped = abort.signal.aborted && (!attachments.length || failure instanceof DOMException && failure.name === 'AbortError');
       const message = stopped
-        ? '已停止后续操作。已经完成的修改和生成结果已保留。'
-        : failure instanceof Error ? failure.message : '智能体操作失败，请重试。';
+        ? t('已停止后续操作。已经完成的修改和生成结果已保留。', 'Stopped. Completed changes and outputs have been preserved.')
+        : failure instanceof Error ? tr(failure.message) : t('智能体操作失败，请重试。', 'Agent operation failed. Please try again.');
       current.current.append({ role: 'action', content: message, action: stopped ? 'stopped' : 'error' });
       if (!abort.signal.aborted || attachments.length || local) setInput(text);
     } finally {
@@ -537,22 +581,22 @@ export function AgentPanel(props: Props) {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">3SI Agent</h2>
           <p className="truncate text-xs desktop-settings-muted">
-            {activeProviderMeta.label} · {currentModelDisplay}
+            {isEn ? activeProviderMeta.labelEn : activeProviderMeta.label} · {currentModelDisplay}
           </p>
         </div>
-        <button type="button" aria-label="智能体设置" className="icon-button-small" disabled={busy} onClick={props.onSettings}><Settings size={16} /></button>
-        <button type="button" aria-label="收起智能体" className="icon-button-small" disabled={busy} onClick={props.onClose}><X size={16} /></button>
+        <button type="button" aria-label={t('智能体设置', 'Agent Settings')} className="icon-button-small" disabled={busy} onClick={props.onSettings}><Settings size={16} /></button>
+        <button type="button" aria-label={t('收起智能体', 'Close Agent')} className="icon-button-small" disabled={busy} onClick={props.onClose}><X size={16} /></button>
       </header>
 
-      <div className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4" role="log" aria-label="助手对话">
+      <div className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4" role="log" aria-label={t('助手对话', 'Agent Conversation')}>
         {dragOver && (
           <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--desktop-focus)] bg-black/75 text-center text-sm text-white backdrop-blur-sm">
             <Upload size={24} />
-            <span>松手即可导入 SKP / GLB / 参考图</span>
+            <span>{t('松手即可导入 SKP / GLB / 参考图', 'Drop to import SKP / GLB / Reference Image')}</span>
           </div>
         )}
 
-        {!configured && <button type="button" onClick={props.onSettings} className="primary-button mt-4">配置助手</button>}
+        {!configured && <button type="button" onClick={props.onSettings} className="primary-button mt-4">{t('配置助手', 'Configure Agent')}</button>}
         {props.entries.map((entry, index) => {
           if (entry.role !== 'action') return <div key={index} className={`desktop-agent-message desktop-agent-${entry.role} text-sm`}>{entry.content}</div>;
           const Icon = entry.action ? actionIcons[entry.action] : FileText;
@@ -561,20 +605,20 @@ export function AgentPanel(props: Props) {
           return (
             <div key={index} className={`desktop-agent-action text-sm ${entry.action === 'error' ? 'desktop-status-error' : ''}`}>
               <Icon size={15} className="shrink-0" />
-              <span className="min-w-0 break-words">{entry.content}</span>
+              <span className="min-w-0 break-words">{tr(entry.content)}</span>
               {taskId && props.canViewResult(taskId) && (
                 <button type="button" className="secondary-button ml-auto shrink-0" disabled={busy} onClick={() => props.onViewResult(taskId)}>
-                  查看结果 <ArrowUpRight size={13} />
+                  {t('查看结果', 'View Result')} <ArrowUpRight size={13} />
                 </button>
               )}
               {entry.canvasNodeId && props.canViewCanvasResult(entry.canvasNodeId) && (
                 <button type="button" className="secondary-button ml-auto shrink-0" disabled={busy} onClick={() => props.onViewCanvasResult(entry.canvasNodeId!)}>
-                  查看结果 <ArrowUpRight size={13} />
+                  {t('查看结果', 'View Result')} <ArrowUpRight size={13} />
                 </button>
               )}
               {projectId && props.canOpenProject(projectId) && (
                 <button type="button" className="secondary-button ml-auto shrink-0" disabled={busy} onClick={() => props.onOpenProject(projectId)}>
-                  打开项目 <ArrowUpRight size={13} />
+                  {t('打开项目', 'Open Project')} <ArrowUpRight size={13} />
                 </button>
               )}
             </div>
@@ -620,10 +664,10 @@ export function AgentPanel(props: Props) {
                 {wf
                   ? <MapPin size={13} className="shrink-0 text-red-500" />
                   : <Sparkles size={13} className="shrink-0" style={{ color: 'var(--desktop-muted, #a1a1aa)' }} />}
-                <span className="shrink-0 font-medium" style={{ color: 'var(--desktop-text, #fafafa)' }}>{skill.name}</span>
+                <span className="shrink-0 font-medium" style={{ color: 'var(--desktop-text, #fafafa)' }}>{tr(skill.name)}</span>
                 {skill.description && (
                   <span className="min-w-0 flex-1 truncate text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                    {skill.description}
+                    {tr(skill.description)}
                   </span>
                 )}
               </button>
@@ -633,13 +677,13 @@ export function AgentPanel(props: Props) {
             <div className="absolute bottom-[calc(100%-8px)] left-4 right-4 z-50 max-h-64 overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--desktop-border)] bg-[var(--desktop-surface)] p-1.5 shadow-2xl">
               {workflowItems.length > 0 && (
                 <div>
-                  <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: 'var(--desktop-muted, #8e9099)' }}>自动工作流</div>
+                  <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('自动工作流', 'Auto Workflows')}</div>
                   {workflowItems.map(renderRow)}
                 </div>
               )}
               {skillItems.length > 0 && (
                 <div className={workflowItems.length > 0 ? 'mt-1 border-t border-[var(--desktop-border)] pt-1' : ''}>
-                  <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: 'var(--desktop-muted, #8e9099)' }}>技能</div>
+                  <div className="px-2.5 py-1 text-[11px] font-medium" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('技能', 'Skills')}</div>
                   {skillItems.map(renderRow)}
                 </div>
               )}
@@ -661,10 +705,10 @@ export function AgentPanel(props: Props) {
               {activeSkill.kind === 'workflow' || activeSkill.category === '自动工作流'
                 ? <MapPin size={13} className="shrink-0 text-red-500" />
                 : <Sparkles size={13} className="shrink-0" style={{ color: 'var(--desktop-muted, #a1a1aa)' }} />}
-              <span className="truncate font-medium">@{activeSkill.name}</span>
+              <span className="truncate font-medium">@{tr(activeSkill.name)}</span>
             </span>
             {props.onActiveSkillChange && (
-              <button type="button" aria-label="取消使用技能" onClick={() => props.onActiveSkillChange?.(null)} className="shrink-0 opacity-75 hover:opacity-100">
+              <button type="button" aria-label={t('取消使用技能', 'Clear Active Skill')} onClick={() => props.onActiveSkillChange?.(null)} className="shrink-0 opacity-75 hover:opacity-100">
                 <X size={13} />
               </button>
             )}
@@ -672,14 +716,14 @@ export function AgentPanel(props: Props) {
         )}
 
         {attachments.length > 0 && (
-          <ul aria-label="待发送的附件" className="mb-2 flex flex-wrap gap-2">
+          <ul aria-label={t('待发送的附件', 'Pending Attachments')} className="mb-2 flex flex-wrap gap-2">
             {attachments.map(({ id, file, kind }) => (
               <li key={id} className="desktop-agent-input flex min-w-0 max-w-full items-center gap-2 rounded-lg px-2.5 py-1 text-xs">
                 {kind === 'model' ? <FileText size={14} className="shrink-0" /> : <Image size={14} className="shrink-0" />}
                 <span className="truncate" title={file.name}>{file.name}</span>
                 <button
                   type="button"
-                  aria-label={`移除 ${file.name}`}
+                  aria-label={t(`移除 ${file.name}`, `Remove ${file.name}`)}
                   className="icon-button-small shrink-0"
                   disabled={busy}
                   onClick={() => { setAttachments((items) => items.filter((item) => item.id !== id)); setAttachmentError(''); }}
@@ -693,12 +737,12 @@ export function AgentPanel(props: Props) {
         {attachmentError && <p role="alert" className="desktop-status-error mb-2 text-xs">{attachmentError}</p>}
         {props.canvasSelection && (
           <p className="mb-2 truncate text-xs desktop-settings-muted" title={props.canvasSelection}>
-            画布已选中 · {props.canvasSelection}
+            {t('画布已选中', 'Canvas selection')} · {props.canvasSelection}
           </p>
         )}
         <textarea
           ref={inputRef}
-          aria-label="给智能体的要求"
+          aria-label={t('给智能体的要求', 'Prompt for 3SI Agent')}
           maxLength={4000}
           rows={3}
           value={input}
@@ -734,11 +778,11 @@ export function AgentPanel(props: Props) {
             }
           }}
           placeholder={
-            recording ? '正在录音，点击红色停止按钮自动转文字…'
-              : transcribing ? '正在识别语音…'
-                : attachments.length ? '例如：把这些文件导进来'
-                  : props.canvasSelection ? '例如：把选中的画布图改成暖色调'
-                    : '输入 @ 调用技能，拖入 SKP / 参考图，或语音输入要求'
+            recording ? t('正在录音，点击红色停止按钮自动转文字…', 'Recording… click the red stop button to transcribe')
+              : transcribing ? t('正在识别语音…', 'Transcribing audio…')
+                : attachments.length ? t('例如：把这些文件导进来', 'e.g., Import these files into the scene')
+                  : props.canvasSelection ? t('例如：把选中的画布图改成暖色调', 'e.g., Shift the selected canvas image to warm evening lighting')
+                    : t('输入 @ 调用技能，拖入 SKP / 参考图，或语音输入要求', 'Type @ for skills, drop SKP / reference image, or dictate')
           }
           className="desktop-agent-input w-full resize-none rounded-lg p-3 text-sm leading-6"
         />
@@ -747,8 +791,8 @@ export function AgentPanel(props: Props) {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              aria-label="添加文件（SKP / GLB / 参考图）"
-              title="选择 SKP、GLB 或参考图"
+              aria-label={t('添加文件（SKP / GLB / 参考图）', 'Attach file (SKP / GLB / Reference)')}
+              title={t('选择 SKP、GLB 或参考图', 'Choose SKP, GLB, or Reference Image')}
               className="icon-button-small shrink-0"
               disabled={busy}
               onClick={() => fileInput.current?.click()}
@@ -757,8 +801,8 @@ export function AgentPanel(props: Props) {
             </button>
             <button
               type="button"
-              aria-label="使用 @ 调用技能"
-              title="调用技能（也可以直接输入 @）"
+              aria-label={t('使用 @ 调用技能', 'Invoke Skill (@)')}
+              title={t('调用技能（也可以直接输入 @）', 'Invoke Skill (or type @ directly)')}
               className="icon-button-small shrink-0"
               disabled={busy}
               onClick={() => {
@@ -771,8 +815,8 @@ export function AgentPanel(props: Props) {
             </button>
             <button
               type="button"
-              aria-label={recording ? '停止录音并转文字' : '语音输入'}
-              title={recording ? '点击结束录音并转成文字' : '语音输入（中文语音转文字）'}
+              aria-label={recording ? t('停止录音并转文字', 'Stop & Transcribe') : t('语音输入', 'Voice Input')}
+              title={recording ? t('点击结束录音并转成文字', 'Click to stop recording and transcribe') : t('语音输入（语音转文字）', 'Voice Input (Speech-to-Text)')}
               className={`icon-button-small shrink-0 ${recording ? '!text-red-400 animate-pulse' : ''}`}
               disabled={busy || transcribing}
               onClick={() => void toggleVoice()}
@@ -784,13 +828,15 @@ export function AgentPanel(props: Props) {
             <div ref={switcherRef} className="relative">
               <button
                 type="button"
-                aria-label="切换智能体与模型"
+                aria-label={t('切换智能体与模型', 'Switch Agent & Model')}
                 disabled={busy}
                 onClick={() => setSwitcherOpen((open) => !open)}
                 className="desktop-agent-input flex max-w-[175px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs hover:opacity-90"
               >
                 <span className="truncate">
-                  {props.provider === 'cloud' && activeCloudModel ? activeCloudModel.name : activeProviderMeta.short}
+                  {props.provider === 'cloud' && activeCloudModel
+                    ? tr(activeCloudModel.name)
+                    : (isEn ? activeProviderMeta.shortEn : activeProviderMeta.short)}
                 </span>
                 <ChevronDown size={13} className="shrink-0 opacity-70" />
               </button>
@@ -798,10 +844,10 @@ export function AgentPanel(props: Props) {
               {switcherOpen && (
                 <div className="absolute bottom-10 left-0 z-50 w-64 rounded-xl border border-[var(--desktop-border)] bg-[var(--desktop-surface)] p-2 text-sm shadow-2xl">
                   <div className="mb-1 flex items-center justify-between px-2.5 py-1 text-xs desktop-settings-muted">
-                    <span>智能体</span>
+                    <span>{t('智能体', 'Agent')}</span>
                     <button
                       type="button"
-                      aria-label="打开智能体设置"
+                      aria-label={t('打开智能体设置', 'Open Agent Settings')}
                       onClick={() => { setSwitcherOpen(false); props.onSettings(); }}
                       className="hover:text-[var(--desktop-text)]"
                     >
@@ -822,11 +868,11 @@ export function AgentPanel(props: Props) {
                           }}
                           className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition ${isSelected ? 'bg-white/10 font-medium text-white' : 'text-zinc-200 hover:bg-white/5'} ${!isAvailable ? 'opacity-50' : ''}`}
                         >
-                          <span className="truncate">{item.label}</span>
+                          <span className="truncate">{isEn ? item.labelEn : item.label}</span>
                           {isSelected ? (
                             <Check size={15} className="shrink-0 text-emerald-400" />
                           ) : (
-                            <span className="shrink-0 text-xs desktop-settings-muted">{isAvailable ? '可用' : '未连接'}</span>
+                            <span className="shrink-0 text-xs desktop-settings-muted">{isAvailable ? t('可用', 'Ready') : t('未连接', 'Offline')}</span>
                           )}
                         </button>
                       );
@@ -849,7 +895,7 @@ export function AgentPanel(props: Props) {
                     className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition hover:bg-white/5"
                   >
                     <span className="flex items-center gap-1.5 shrink-0 text-zinc-400">
-                      <Cpu size={14} /> 模型
+                      <Cpu size={14} /> {t('模型', 'Model')}
                     </span>
                     <span className="flex min-w-0 items-center gap-1 text-xs text-zinc-100">
                       <span className="truncate">{currentModelDisplay}</span>
@@ -872,7 +918,7 @@ export function AgentPanel(props: Props) {
                             }}
                             className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[13px] ${selected ? 'bg-white/10 font-medium text-white' : 'text-zinc-300 hover:bg-white/5'}`}
                           >
-                            <span className="truncate">{model.name}</span>
+                            <span className="truncate">{tr(model.name)}</span>
                             {selected && <Check size={14} className="shrink-0 text-emerald-400" />}
                           </button>
                         );
@@ -885,12 +931,12 @@ export function AgentPanel(props: Props) {
           </div>
 
           {busy ? (
-            <button type="button" className="secondary-button shrink-0" onClick={() => { controller.current?.abort(); setStatus('等待当前操作结束…'); }}>
-              <Square size={13} />停止
+            <button type="button" className="secondary-button shrink-0" onClick={() => { controller.current?.abort(); setStatus(t('等待当前操作结束…', 'Waiting for current step to stop…')); }}>
+              <Square size={13} />{t('停止', 'Stop')}
             </button>
           ) : (
             <button type="submit" className="primary-button shrink-0" disabled={!input.trim()}>
-              <Send size={14} />发送
+              <Send size={14} />{t('发送', 'Send')}
             </button>
           )}
         </div>

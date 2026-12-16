@@ -51,7 +51,7 @@ import {
 } from 'lucide-react';
 import * as THREE from 'three';
 import { ThreeViewport, type EditorView, type MotionVideoStyle, type ViewportDisplay, type ViewportHandle } from './components/ThreeViewport';
-import { DccLiveWorkspace, DCC_KEEP_VIEWPORT_DIRECTIVE, type VisibleLivePin } from './components/DccLiveWorkspace';
+import { DccLiveWorkspace, DCC_KEEP_VIEWPORT_DIRECTIVE, DCC_KEEP_VIEWPORT_DIRECTIVE_EN, type VisibleLivePin } from './components/DccLiveWorkspace';
 import { CameraMotionModal } from './components/CameraMotionModal';
 import { CAMERA_MOTION_PRESETS, motionLabelWithDirection, sampleCameraMotionPose, type CameraMotionConfig } from './lib/cameraMotion';
 import { DesktopProjects, type HomeTab } from './components/DesktopProjects';
@@ -60,6 +60,7 @@ import { ResourceLibraryView } from './components/ResourceLibraryView';
 import { LibraryPickerModal } from './components/LibraryPickerModal';
 import { TrialAccount, TrialAccountButton, type TrialStatus } from './components/TrialAccount';
 import { DesktopSettings, desktop, type DesktopPreferences, type SettingsSection } from './components/DesktopSettings';
+import { LanguageToggleButton, isEnLocale, tGlobal, trGlobal, useI18n } from './lib/i18n';
 import { blobAsDataUrl, downloadImageSource, getImageDimensions } from './lib/imageTools';
 import { removeMaterialReferenceBackground } from './lib/materialBackgroundRemoval';
 import { projectRepository } from './lib/projectRepository';
@@ -194,7 +195,7 @@ function normalizeViewportAnnotations(value: unknown): ViewportAnnotations {
         .filter((text) => text && typeof text === 'object')
         .map((text) => ({
           id: typeof text.id === 'string' ? text.id : crypto.randomUUID(),
-          text: typeof text.text === 'string' ? text.text : '文字',
+          text: typeof text.text === 'string' ? text.text : tGlobal('文字', 'Text'),
           x: Number.isFinite(text.x) ? Math.max(0, Math.min(1, Number(text.x))) : 0.5,
           y: Number.isFinite(text.y) ? Math.max(0, Math.min(1, Number(text.y))) : 0.5,
           color: typeof text.color === 'string' ? text.color : '#ff2d2d',
@@ -296,10 +297,18 @@ function aspectRatioForCamera(camera: RenderCamera | null) {
 
 function createCanvasRenderImage(taskId: string, image: string, rowIndex: number): CanvasNode {
   return { id: `${taskId}:result`, nodeType: 'image', source: 'render', taskId, kind: 'result',
-    title: '3D 效果图', image, x: 80, y: 96 + rowIndex * 540 };
+    title: tGlobal('3D 效果图', '3D Render'), image, x: 80, y: 96 + rowIndex * 540 };
 }
 
 const DEFAULT_RENDER_PROMPT = '真实摄影作品，阴天漫射自然光，整体明亮通透，光比为1：1，材质真实，细节清晰，环境光从画面右侧进入，外景是自然景观';
+const DEFAULT_RENDER_PROMPT_EN = 'Authentic architectural photography, soft overcast diffused daylight, bright and airy 1:1 lighting ratio, physically accurate materials, crisp detail, ambient daylight entering from the right, natural greenery outside';
+function defaultRenderPromptForLocale() {
+  return isEnLocale() ? DEFAULT_RENDER_PROMPT_EN : DEFAULT_RENDER_PROMPT;
+}
+function isDefaultRenderPrompt(value: string) {
+  const trimmed = value.trim();
+  return trimmed === DEFAULT_RENDER_PROMPT || trimmed === DEFAULT_RENDER_PROMPT_EN;
+}
 
 function createEmptyWorkspace(promptSelections = defaultPromptSelections): ProjectWorkspace {
   return {
@@ -309,7 +318,7 @@ function createEmptyWorkspace(promptSelections = defaultPromptSelections): Proje
     cameras: [],
     selectedCameraId: null,
     viewedCameraId: null,
-    prompt: promptSelections.generationMode === 'normal_render' ? DEFAULT_RENDER_PROMPT : '',
+    prompt: promptSelections.generationMode === 'normal_render' ? defaultRenderPromptForLocale() : '',
     promptMode: 'auto',
     renderProvider: DEFAULT_RENDER_PROVIDER,
     renderMode: DEFAULT_RENDER_MODE,
@@ -462,9 +471,9 @@ function includesMaterialRegion(regions: MaterialRegion[], target: MaterialRegio
 }
 
 function materialCategoryLabel(category: MaterialCategory) {
-  if (category === 'hard') return '硬装';
-  if (category === 'soft') return '软装';
-  return '灯带';
+  if (category === 'hard') return tGlobal('硬装', 'Arch');
+  if (category === 'soft') return tGlobal('软装', 'Decor');
+  return tGlobal('灯带', 'Light Strip');
 }
 
 function fileFromClipboardItems(items: DataTransferItemList | readonly DataTransferItem[]) {
@@ -484,26 +493,32 @@ function readFileAsDataUrl(file: File) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('无法读取风格参考图。'));
+    reader.onerror = () => reject(new Error(tGlobal('无法读取风格参考图。', 'Failed to read style reference image.')));
     reader.readAsDataURL(file);
   });
 }
 
 async function optimizeModelFile(file: File, signal?: AbortSignal) {
-  if (!file.name.toLowerCase().endsWith('.glb')) throw new Error('请选择单文件 .glb 模型。');
+  if (!file.name.toLowerCase().endsWith('.glb')) throw new Error(tGlobal('请选择单文件 .glb 模型。', 'Please select a single-file .glb 3D model.'));
   const response = await fetch('/api/3d/models/optimize', {
     method: 'POST',
     headers: { 'Content-Type': 'model/gltf-binary' },
     body: file,
     signal,
   });
-  if (!response.ok) throw new Error(await readApiErrorMessage(response, '模型优化失败，请检查 GLB 文件。'));
+  if (!response.ok) throw new Error(await readApiErrorMessage(response, tGlobal('模型优化失败，请检查 GLB 文件。', 'Model optimization failed. Please check the GLB file.')));
   const blob = await response.blob();
-  if (!blob.size) throw new Error('模型优化失败：后端返回了空文件。');
+  if (!blob.size) throw new Error(tGlobal('模型优化失败：后端返回了空文件。', 'Model optimization failed: empty response from backend.'));
   const model = new File([blob], file.name.replace(/\.glb$/i, '.optimized.glb'), { type: 'model/gltf-binary' });
   const originalSize = Number(response.headers.get('X-Original-Size') || file.size);
   const optimizedSize = Number(response.headers.get('X-Optimized-Size') || model.size);
-  return { model, summary: `模型已优化：${formatFileSize(originalSize)} -> ${formatFileSize(optimizedSize)}` };
+  return {
+    model,
+    summary: tGlobal(
+      `模型已优化：${formatFileSize(originalSize)} -> ${formatFileSize(optimizedSize)}`,
+      `Model optimized: ${formatFileSize(originalSize)} → ${formatFileSize(optimizedSize)}`,
+    ),
+  };
 }
 
 async function readStyleReferenceFile(file: File, weight: number): Promise<StyleReference> {
@@ -516,7 +531,10 @@ async function validateReferenceImage(file: File) {
   const mime = fourCC(0) === '\x89PNG' ? 'image/png'
     : header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff ? 'image/jpeg'
       : fourCC(0) === 'RIFF' && fourCC(8) === 'WEBP' ? 'image/webp' : undefined;
-  const invalid = `无法读取参考图 ${file.name}。请选择有效的 PNG、JPG 或 WebP 文件。`;
+  const invalid = tGlobal(
+    `无法读取参考图 ${file.name}。请选择有效的 PNG、JPG 或 WebP 文件。`,
+    `Cannot decode ${file.name}. Please choose a valid PNG, JPG, or WebP image.`,
+  );
   if (!mime) throw new Error(invalid);
   const image = new File([file], file.name, { type: mime });
   const bitmap = await createImageBitmap(image).catch(() => { throw new Error(invalid); });
@@ -576,6 +594,7 @@ function SelectControl({
   ariaLabel?: string;
   openAbove?: boolean;
 }) {
+  const { tr } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -631,7 +650,7 @@ function SelectControl({
         disabled={disabled}
         role={ariaLabel ? 'combobox' : undefined}
         aria-label={ariaLabel}
-        title={selectedOption?.label}
+        title={selectedOption ? tr(selectedOption.label) : undefined}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-controls={listboxIdRef.current}
@@ -662,13 +681,15 @@ function SelectControl({
           }
         }}
       >
-        <span className="min-w-0 flex-1 truncate text-left">{selectedOption?.label ?? ''}</span>
+        <span className="min-w-0 flex-1 truncate text-left">{selectedOption ? tr(selectedOption.label) : ''}</span>
         <ChevronDown size={13} className="shrink-0" />
       </button>
       {isOpen && !disabled && (
         <div className={`select-control-menu ${openAbove ? 'select-control-menu-above' : ''}`}
           id={listboxIdRef.current} aria-label={ariaLabel} role="listbox" tabIndex={-1}>
-          {options.map((option, index) => (
+          {options.map((option, index) => {
+            const displayLabel = tr(option.label);
+            return (
             <button
               key={option.value}
               type="button"
@@ -677,14 +698,15 @@ function SelectControl({
               disabled={option.disabled}
               tabIndex={ariaLabel ? -1 : undefined}
               aria-selected={option.value === value}
-              title={openAbove ? option.label : undefined}
+              title={openAbove ? displayLabel : undefined}
               className={`select-control-option${option.value === value ? ' selected' : ''}${index === highlightedIndex ? ' highlighted' : ''}`}
               onMouseEnter={() => { if (!option.disabled) setHighlightedIndex(index); }}
               onClick={() => commitOption(option)}
             >
-              <span>{option.label}</span>
+              <span>{displayLabel}</span>
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -693,7 +715,7 @@ function SelectControl({
 
 async function readApiResponse<T>(response: Response): Promise<T> {
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '请求失败，请检查后端状态。');
+  if (!response.ok) throw new Error(data.error ? trGlobal(data.error) : tGlobal('请求失败，请检查后端状态。', 'Request failed. Please check backend status.'));
   return data;
 }
 
@@ -702,10 +724,10 @@ async function readApiErrorMessage(response: Response, fallback: string) {
     const contentType = response.headers.get('Content-Type') ?? '';
     if (contentType.includes('application/json')) {
       const data = await response.json();
-      return data.error || fallback;
+      return data.error ? trGlobal(data.error) : fallback;
     }
     const text = await response.text();
-    return text || fallback;
+    return text ? trGlobal(text) : fallback;
   } catch {
     return fallback;
   }
@@ -714,13 +736,14 @@ async function readApiErrorMessage(response: Response, fallback: string) {
 function promptFromStyleAnalysisDraft(draft: StylePromptAnalysisDraft): string {
   const block = draft.insertable_prompt_block;
   const legacy = draft.reference_analysis;
+  const dot = isEnLocale() ? '.' : '。';
   return [
-    ['风格', draft.version === 'v4_style_only' ? block?.style_reference_prompt : legacy?.overall_style_direction],
-    ['氛围', block?.atmosphere_prompt ?? legacy?.spatial_atmosphere],
-    ['光影比', block?.light_shadow_ratio_prompt ?? legacy?.light_shadow_ratio],
+    [tGlobal('风格', 'Style'), draft.version === 'v4_style_only' ? block?.style_reference_prompt : legacy?.overall_style_direction],
+    [tGlobal('氛围', 'Atmosphere'), block?.atmosphere_prompt ?? legacy?.spatial_atmosphere],
+    [tGlobal('光影比', 'Lighting Ratio'), block?.light_shadow_ratio_prompt ?? legacy?.light_shadow_ratio],
   ].flatMap(([label, text]) => {
     if (typeof text !== 'string' || !text.trim()) return [];
-    return [label + '\n' + text.trim().replace(/[。]+$/u, '') + '。'];
+    return [label + '\n' + text.trim().replace(/[。.]+$/u, '') + dot];
   }).join('\n\n');
 }
 
@@ -777,6 +800,7 @@ function ApiSettingsModal({
   onClose: () => void;
   onSaved: (status: ApiStatus) => void;
 }) {
+  const { t, tr } = useI18n();
   const geminiStatus = status?.services.gemini ?? status?.services.renderer;
   const gptStatus = status?.services.gpt ?? status?.services.chat;
   const [geminiBaseUrl, setGeminiBaseUrl] = useState(geminiStatus?.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta');
@@ -804,7 +828,7 @@ function ApiSettingsModal({
       onSaved(await readApiResponse<ApiStatus>(response));
       onClose();
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : '设置保存失败。');
+      setError(saveError instanceof Error ? saveError.message : t('设置保存失败。', 'Failed to save settings.'));
     } finally {
       setSaving(false);
     }
@@ -815,10 +839,10 @@ function ApiSettingsModal({
       <form onSubmit={handleSave} className="w-full max-w-2xl overflow-hidden workbench-float rounded-lg border shadow-2xl">
         <div className="flex items-start justify-between border-b border-white/10 px-5 py-4">
           <div>
-            <h2 className="text-base font-semibold">API 设置</h2>
-            <p className="mt-1 text-xs leading-relaxed text-zinc-500">仅保留 Gemini 图像接口与 GPT 图像接口。</p>
+            <h2 className="text-base font-semibold">{t('API 设置', 'API Settings')}</h2>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-500">{t('仅保留 Gemini 图像接口与 GPT 图像接口。', 'Configure Gemini Image API and GPT Image API.')}</p>
           </div>
-          <button type="button" onClick={onClose} className="icon-button-small" title="关闭"><X size={17} /></button>
+          <button type="button" onClick={onClose} className="icon-button-small" title={t('关闭', 'Close')}><X size={17} /></button>
         </div>
 
         <div className="max-h-[72vh] space-y-4 overflow-y-auto p-5">
@@ -827,31 +851,31 @@ function ApiSettingsModal({
               <h3 className="mb-3 text-xs font-semibold text-zinc-200">Gemini API</h3>
               <div className="space-y-3">
                 <label className="field-label"><span>Base URL</span><input value={geminiBaseUrl} onChange={(event) => setGeminiBaseUrl(event.target.value)} className="field-control" required /></label>
-                <label className="field-label"><span>API Key</span><input type="password" value={geminiApiKey} onChange={(event) => setGeminiApiKey(event.target.value)} className="field-control" placeholder={geminiStatus?.keyConfigured ? '留空保留已有 Key' : '输入 API Key'} /></label>
+                <label className="field-label"><span>API Key</span><input type="password" value={geminiApiKey} onChange={(event) => setGeminiApiKey(event.target.value)} className="field-control" placeholder={geminiStatus?.keyConfigured ? t('留空保留已有 Key', 'Leave blank to keep existing key') : t('输入 API Key', 'Enter API Key')} /></label>
               </div>
             </section>
             <section className="rounded-md border border-white/10 bg-[var(--three-control-bg)] p-3">
-              <h3 className="mb-3 text-xs font-semibold text-zinc-200">GPT 图像 API</h3>
+              <h3 className="mb-3 text-xs font-semibold text-zinc-200">{t('GPT 图像 API', 'GPT Image API')}</h3>
               <div className="space-y-3">
                 <label className="field-label"><span>Base URL</span><input value={gptBaseUrl} onChange={(event) => setGptBaseUrl(event.target.value)} className="field-control" placeholder="OpenAI-compatible Images Base URL" /></label>
-                <label className="field-label"><span>API Key</span><input type="password" value={gptApiKey} onChange={(event) => setGptApiKey(event.target.value)} className="field-control" placeholder={gptStatus?.keyConfigured ? '留空保留已有 Key' : '输入 API Key'} /></label>
-                <label className="field-label"><span>固定模型</span><div className="field-control flex items-center text-zinc-300">{DEFAULT_GPT_IMAGE_MODEL}</div></label>
+                <label className="field-label"><span>API Key</span><input type="password" value={gptApiKey} onChange={(event) => setGptApiKey(event.target.value)} className="field-control" placeholder={gptStatus?.keyConfigured ? t('留空保留已有 Key', 'Leave blank to keep existing key') : t('输入 API Key', 'Enter API Key')} /></label>
+                <label className="field-label"><span>{t('固定模型', 'Model')}</span><div className="field-control flex items-center text-zinc-300">{DEFAULT_GPT_IMAGE_MODEL}</div></label>
               </div>
             </section>
           </div>
           <div className="rounded-md border border-white/10 bg-[var(--three-control-bg)] p-3 text-xs leading-relaxed text-zinc-400">
-            <div>Gemini：{geminiStatus?.keyConfigured ? '已配置' : '未配置'} · {geminiStatus?.protocolLabel ?? 'Gemini 原生'}</div>
-            <div>GPT 图像：{gptStatus?.keyConfigured ? '已配置' : '未配置'} · {DEFAULT_GPT_IMAGE_MODEL}</div>
+            <div>Gemini: {geminiStatus?.keyConfigured ? t('已配置', 'Configured') : t('未配置', 'Not configured')} · {geminiStatus?.protocolLabel ?? t('Gemini 原生', 'Native Gemini')}</div>
+            <div>{t('GPT 图像', 'GPT Image')}: {gptStatus?.keyConfigured ? t('已配置', 'Configured') : t('未配置', 'Not configured')} · {DEFAULT_GPT_IMAGE_MODEL}</div>
           </div>
 
-          {error && <div className="rounded-md border border-red-400/20 bg-red-400/5 p-3 text-xs text-red-300">{error}</div>}
+          {error && <div className="rounded-md border border-red-400/20 bg-red-400/5 p-3 text-xs text-red-300">{tr(error)}</div>}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-white/10 px-5 py-4">
-          <button type="button" onClick={onClose} className="secondary-button">取消</button>
+          <button type="button" onClick={onClose} className="secondary-button">{t('取消', 'Cancel')}</button>
           <button type="submit" disabled={saving} className="primary-button">
             {saving && <Loader2 size={15} className="animate-spin" />}
-            保存设置
+            {t('保存设置', 'Save Settings')}
           </button>
         </div>
       </form>
@@ -860,10 +884,10 @@ function ApiSettingsModal({
 }
 
 function billingTypeLabel(entry: BillingEntry) {
-  if (entry.type === 'manual') return entry.amountPoints >= 0 ? '充值' : '管理员扣除';
-  if (entry.type === 'usage_debit') return 'AI 扣费';
-  if (entry.type === 'usage_refund') return '失败退款';
-  return entry.type || '流水';
+  if (entry.type === 'manual') return entry.amountPoints >= 0 ? tGlobal('充值', 'Top-Up') : tGlobal('管理员扣除', 'Admin Debit');
+  if (entry.type === 'usage_debit') return tGlobal('AI 扣费', 'AI Usage');
+  if (entry.type === 'usage_refund') return tGlobal('失败退款', 'Refund');
+  return entry.type || tGlobal('流水', 'Entry');
 }
 
 function BillingDialog({
@@ -877,6 +901,7 @@ function BillingDialog({
   error: string | null;
   onClose: () => void;
 }) {
+  const { t, tr } = useI18n();
   const entries = data?.entries ?? [];
   const rechargeOrders = entries.filter((entry) => entry.type === 'manual' && entry.amountPoints > 0);
   const renderEntry = (entry: BillingEntry) => {
@@ -886,11 +911,11 @@ function BillingDialog({
         <div className="min-w-0">
           <div className="text-xs font-semibold text-zinc-100">{billingTypeLabel(entry)}</div>
           <div className="mt-1 text-[11px] text-zinc-500">{new Date(entry.createdAt).toLocaleString()}</div>
-          <div className="mt-1 truncate text-[11px] text-zinc-400">{entry.description || '无说明'}</div>
+          <div className="mt-1 truncate text-[11px] text-zinc-400">{entry.description || t('无说明', 'No description')}</div>
         </div>
         <div className="shrink-0 text-right">
           <div className={`text-sm font-bold ${entry.amountPoints >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{amountText}</div>
-          <div className="mt-1 text-[11px] text-zinc-500">余额 {entry.balanceAfterPoints}</div>
+          <div className="mt-1 text-[11px] text-zinc-500">{t(`余额 ${entry.balanceAfterPoints}`, `Bal ${entry.balanceAfterPoints}`)}</div>
         </div>
       </article>
     );
@@ -901,20 +926,20 @@ function BillingDialog({
       <div className="flex max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden workbench-float rounded-lg border shadow-2xl" onClick={(event) => event.stopPropagation()}>
         <div className="flex items-start justify-between border-b border-white/10 px-5 py-4">
           <div>
-            <div className="text-xs font-semibold text-zinc-500">当前积分</div>
+            <div className="text-xs font-semibold text-zinc-500">{t('当前积分', 'Current Credits')}</div>
             <div className="mt-1 text-3xl font-bold text-emerald-200">{data?.user.balancePoints ?? 0}</div>
           </div>
-          <button type="button" onClick={onClose} className="icon-button-small" title="关闭"><X size={17} /></button>
+          <button type="button" onClick={onClose} className="icon-button-small" title={t('关闭', 'Close')}><X size={17} /></button>
         </div>
         <div className="min-h-0 flex-1 space-y-5 overflow-auto p-5">
-          {error && <div className="rounded-md border border-red-400/20 bg-red-400/5 p-3 text-xs text-red-300">{error}</div>}
+          {error && <div className="rounded-md border border-red-400/20 bg-red-400/5 p-3 text-xs text-red-300">{tr(error)}</div>}
           <section className="space-y-2">
-            <h2 className="text-sm font-semibold">积分明细</h2>
-            {isLoading ? <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">正在读取积分明细...</div> : entries.length ? entries.slice(0, 80).map(renderEntry) : <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">暂无积分明细</div>}
+            <h2 className="text-sm font-semibold">{t('积分明细', 'Credit History')}</h2>
+            {isLoading ? <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">{t('正在读取积分明细...', 'Loading credit history…')}</div> : entries.length ? entries.slice(0, 80).map(renderEntry) : <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">{t('暂无积分明细', 'No credit history yet')}</div>}
           </section>
           <section className="space-y-2">
-            <h2 className="text-sm font-semibold">充值订单</h2>
-            {isLoading ? <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">正在读取充值订单...</div> : rechargeOrders.length ? rechargeOrders.slice(0, 40).map(renderEntry) : <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">暂无充值订单</div>}
+            <h2 className="text-sm font-semibold">{t('充值订单', 'Top-Up Orders')}</h2>
+            {isLoading ? <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">{t('正在读取充值订单...', 'Loading top-up orders…')}</div> : rechargeOrders.length ? rechargeOrders.slice(0, 40).map(renderEntry) : <div className="rounded-md border border-dashed border-white/10 p-6 text-center text-xs text-zinc-500">{t('暂无充值订单', 'No top-up orders yet')}</div>}
           </section>
         </div>
       </div>
@@ -931,6 +956,7 @@ function AuthDialog({
   onClose: () => void;
   onAuthenticated: (user: AuthUser) => void;
 }) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -949,13 +975,13 @@ function AuthDialog({
       });
       const data = await readApiResponse<{ ok: true; user: AuthUser }>(response);
       if (mode === 'register') {
-        setFeedback('注册成功，请等待管理员启用并充值。');
+        setFeedback(t('注册成功，请等待管理员启用并充值。', 'Registered successfully. Please wait for account activation.'));
         setMode('login');
         return;
       }
       onAuthenticated(data.user);
     } catch (error) {
-      setFeedback(error instanceof Error ? error.message : '请求失败');
+      setFeedback(error instanceof Error ? error.message : t('请求失败', 'Request failed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -965,25 +991,25 @@ function AuthDialog({
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" onClick={onClose}>
       <section className="grid w-full max-w-2xl grid-cols-[0.9fr_1fr] overflow-hidden workbench-float rounded-xl border shadow-2xl" onClick={(event) => event.stopPropagation()}>
         <div className="auth-hero-panel flex min-h-[320px] flex-col justify-end p-7">
-          <strong className="text-2xl font-bold text-zinc-100">登录</strong>
-          <span className="mt-3 text-sm leading-6 text-zinc-400">查看 3D 项目、保存模型资产并调用 AI 渲染服务。</span>
+          <strong className="text-2xl font-bold text-zinc-100">{t('登录', 'Sign In')}</strong>
+          <span className="mt-3 text-sm leading-6 text-zinc-400">{t('查看 3D 项目、保存模型资产并调用 AI 渲染服务。', 'Access 3D projects, store scene assets, and invoke AI rendering services.')}</span>
         </div>
         <form className="relative grid content-center gap-4 p-7" onSubmit={submit}>
-          <button type="button" className="icon-button-small absolute right-4 top-4" onClick={onClose} aria-label="关闭登录"><X size={16} /></button>
+          <button type="button" className="icon-button-small absolute right-4 top-4" onClick={onClose} aria-label={t('关闭登录', 'Close Sign-In')}><X size={16} /></button>
           <div className="grid grid-cols-2 gap-2">
-            <button type="button" className={`secondary-button h-9 ${mode === 'login' ? 'border-emerald-300/50 bg-emerald-400/15 text-emerald-100' : ''}`} onClick={() => { setMode('login'); setFeedback(''); }}>登录</button>
-            <button type="button" className={`secondary-button h-9 ${mode === 'register' ? 'border-emerald-300/50 bg-emerald-400/15 text-emerald-100' : ''}`} onClick={() => { setMode('register'); setFeedback(''); }}>注册</button>
+            <button type="button" className={`secondary-button h-9 ${mode === 'login' ? 'border-emerald-300/50 bg-emerald-400/15 text-emerald-100' : ''}`} onClick={() => { setMode('login'); setFeedback(''); }}>{t('登录', 'Sign In')}</button>
+            <button type="button" className={`secondary-button h-9 ${mode === 'register' ? 'border-emerald-300/50 bg-emerald-400/15 text-emerald-100' : ''}`} onClick={() => { setMode('register'); setFeedback(''); }}>{t('注册', 'Register')}</button>
           </div>
           <label className="field-label">
-            <span>用户名</span>
+            <span>{t('用户名', 'Username')}</span>
             <input className="field-control" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" autoFocus required />
           </label>
           <label className="field-label">
-            <span>密码</span>
+            <span>{t('密码', 'Password')}</span>
             <input className="field-control" value={password} onChange={(event) => setPassword(event.target.value)} type="password" autoComplete="current-password" required />
           </label>
-          <button type="submit" className="primary-button" disabled={isSubmitting}>{mode === 'login' ? '登录' : '注册'}</button>
-          <div className={`min-h-5 text-xs leading-5 ${feedback.includes('成功') ? 'text-emerald-300' : 'text-red-300'}`}>{feedback}</div>
+          <button type="submit" className="primary-button" disabled={isSubmitting}>{mode === 'login' ? t('登录', 'Sign In') : t('注册', 'Register')}</button>
+          <div className={`min-h-5 text-xs leading-5 ${feedback.includes('成功') || feedback.toLowerCase().includes('successfully') ? 'text-emerald-300' : 'text-red-300'}`}>{feedback}</div>
         </form>
       </section>
     </div>
@@ -999,6 +1025,7 @@ function redirectToMagicThree() {
 }
 
 export default function App() {
+  const { locale, isEn, t, tr } = useI18n();
   const [modelBlob, setModelBlob] = useState<Blob | null>(null);
   const [backgroundBlob, setBackgroundBlob] = useState<Blob | null>(null);
   const [modelUrl, setModelUrl] = useState<string | null>(null);
@@ -1025,10 +1052,13 @@ export default function App() {
     setViewedCameraId(id);
     setLastViewedCameraId(id);
   }, []);
-  const [prompt, setPrompt] = useState(DEFAULT_RENDER_PROMPT);
+  const [prompt, setPrompt] = useState(() => defaultRenderPromptForLocale());
   const [promptMode, setPromptMode] = useState<RenderPromptMode>('auto');
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
+  useEffect(() => {
+    setPrompt((current) => (isDefaultRenderPrompt(current) ? (isEn ? DEFAULT_RENDER_PROMPT_EN : DEFAULT_RENDER_PROMPT) : current));
+  }, [isEn]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isOptimizingModel, setIsOptimizingModel] = useState(false);
   const [modelOptimizationSummary, setModelOptimizationSummary] = useState<string | null>(null);
@@ -1130,7 +1160,7 @@ export default function App() {
       setTrialStatus((prev) => ({
         ...prev,
         required: true,
-        error: failure instanceof Error ? failure.message : '无法验证 3SI 账号状态，请检查网络后重试。',
+        error: failure instanceof Error ? failure.message : tGlobal('无法验证 3SI 账号状态，请检查网络后重试。', 'Unable to verify 3SI account status. Check your network and try again.'),
       }));
     } finally {
       setTrialReady(true);
@@ -1179,9 +1209,9 @@ export default function App() {
   const dccLastCameraSigRef = useRef('');
   const showMissingModelEdges = useCallback(() => {
     setSketchUpNotice(sketchUpLink?.hasModelEdges === false
-      ? '这个模型没有可显示的 SketchUp 边线。'
-      : '这个项目还没有边线。回到项目库，重新拖入原来的 SKP 一次即可补齐。');
-  }, [sketchUpLink?.hasModelEdges]);
+      ? t('这个模型没有可显示的 SketchUp 边线。', 'This model has no SketchUp edges to display.')
+      : t('这个项目还没有边线。回到项目库，重新拖入原来的 SKP 一次即可补齐。', 'No edges generated yet. Re-import the original .skp from Project Home once to generate clean edges.'));
+  }, [sketchUpLink?.hasModelEdges, t]);
   const manualSkp = useRef<AbortController | null>(null);
   const [guidePreview, setGuidePreview] = useState<RenderInputImages | null>(null);
   const [readyModelUrl, setReadyModelUrl] = useState<string | null>(null);
@@ -1293,12 +1323,12 @@ export default function App() {
     && authUser?.role !== 'admin'
     && (authUser?.balancePoints ?? 0) < renderCostPoints;
   const renderCostText = pricingLoadFailed
-    ? '积分读取失败'
+    ? t('积分读取失败', 'Failed to load credits')
     : renderCostPoints === null
-      ? '读取积分...'
+      ? t('读取积分...', 'Loading credits…')
       : renderBalanceInsufficient
-        ? `余额不足，需 ${renderCostPoints} 积分`
-        : `需 ${renderCostPoints} 积分`;
+        ? t(`余额不足，需 ${renderCostPoints} 积分`, `Insufficient balance (${renderCostPoints} pts required)`)
+        : t(`需 ${renderCostPoints} 积分`, `${renderCostPoints} pts per render`);
 
   const viewportRef = useRef<ViewportHandle>(null);
   const desktopSaveQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -1396,11 +1426,11 @@ export default function App() {
     }
   }, [previewRegions, viewedCamera]);
 
-  const openAuthDialog = useCallback((message = '登录后才能继续操作') => {
+  const openAuthDialog = useCallback((message = tGlobal('登录后才能继续操作', 'Please sign in to continue')) => {
     setAuthDialogMessage(message);
   }, []);
 
-  const requireAuth = useCallback((message = '登录后才能继续操作') => {
+  const requireAuth = useCallback((message = tGlobal('登录后才能继续操作', 'Please sign in to continue')) => {
     if (authUser) return true;
     openAuthDialog(message);
     return false;
@@ -1426,8 +1456,8 @@ export default function App() {
       }
       return { ...camera, frame: { mode: 'preset', preset: '16:9', ...dimensionsForPreset('16:9') } };
     }));
-    setError('GPT 图像渲染仅支持 16:9、1:1、9:16，已切换为 16:9。');
-  }, [cameras, useLegacyGptFrame, selectedCameraId, viewedCameraId]);
+    setError(t('GPT 图像渲染仅支持 16:9、1:1、9:16，已切换为 16:9。', 'GPT Image rendering supports 16:9, 1:1, and 9:16 only — switched to 16:9.'));
+  }, [cameras, useLegacyGptFrame, selectedCameraId, viewedCameraId, t]);
 
   useEffect(() => {
     const preventBrowserFileOpen = (event: DragEvent) => {
@@ -1449,7 +1479,7 @@ export default function App() {
       if (projectScreen !== 'workspace' || activePage !== 'config' || annotationMode !== 'none' || isGenerating
         || isHistoryDialogOpen || isPromptDialogOpen || guidePreview || previewImage) return;
       const onDisplayMenu = event.target instanceof HTMLSelectElement &&
-        event.target.getAttribute('aria-label') === '视口显示模式';
+        (event.target.getAttribute('aria-label') === '视口显示模式' || event.target.getAttribute('aria-label') === 'Viewport Display Mode');
       if (event.code === 'F4' && sketchUpLink?.nativeAssetId && (!isEditableTarget(event.target) || onDisplayMenu)) {
         event.preventDefault();
         if (!modelEdgesUrl) showMissingModelEdges();
@@ -1579,7 +1609,7 @@ export default function App() {
     try {
       setProjects(await projectRepository.listProjects());
     } catch (loadError) {
-      setProjectError(loadError instanceof Error ? loadError.message : '无法读取本地项目。');
+      setProjectError(loadError instanceof Error ? trGlobal(loadError.message) : tGlobal('无法读取本地项目。', 'Unable to load local projects.'));
     } finally {
       setIsProjectsLoading(false);
     }
@@ -1591,10 +1621,10 @@ export default function App() {
       void loadProjects();
     } else {
       setProjects([]);
-      setProjectError(desktop ? '无法连接本地项目服务，请重新打开软件。' : null);
+      setProjectError(desktop ? t('无法连接本地项目服务，请重新打开软件。', 'Unable to connect to local project service. Please restart 3SI Studio.') : null);
       setIsProjectsLoading(false);
     }
-  }, [authUser, isAuthChecked, isTrialLocked, loadProjects]);
+  }, [authUser, isAuthChecked, isTrialLocked, loadProjects, t]);
 
   const collectWorkspace = useCallback((): ProjectWorkspace => ({
     ...(desktop ? { agentEntries } : {}),
@@ -1733,7 +1763,7 @@ export default function App() {
       ...node,
       nodeType: node.nodeType === 'text' || node.nodeType === 'workflow' || node.nodeType === 'video' ? node.nodeType : 'image' as const,
       workflowResult: node.workflowResult?.status === 'running' && !node.workflowResult.providerJobId
-        ? { ...node.workflowResult, status: 'failed' as const, error: '上次任务中断，可重新生成。' } : node.workflowResult,
+        ? { ...node.workflowResult, status: 'failed' as const, error: tGlobal('上次任务中断，可重新生成。', 'Previous task interrupted — click Retry to regenerate.') } : node.workflowResult,
       source: node.source ?? 'render' as const,
     }));
     const restoredNodeIds = new Set(restoredCanvasNodes.map((node) => node.id));
@@ -1778,7 +1808,9 @@ export default function App() {
         return true;
       } catch (saveError) {
         setSaveStatus('failed');
-        setError(saveError instanceof Error ? `项目保存失败：${saveError.message}` : '项目保存失败。');
+        setError(saveError instanceof Error
+          ? tGlobal(`项目保存失败：${saveError.message}`, `Failed to save project: ${saveError.message}`)
+          : tGlobal('项目保存失败。', 'Failed to save project.'));
         return false;
       }
     };
@@ -1790,14 +1822,14 @@ export default function App() {
 
   const flushDesktopProject = useCallback(async () => {
     if (sketchUpPending.current || agentPending.current || desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current || webCanvasSubmissions.current > 0 || isOptimizingModel) {
-      const busyMessage = '请等待当前任务完成后再离开项目。';
+      const busyMessage = tGlobal('请等待当前任务完成后再离开项目。', 'Please wait for the active task to finish before leaving the project.');
       setError(busyMessage);
       if (desktop) setSketchUpNotice(busyMessage);
       return false;
     }
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     const saved = await saveCurrentProject();
-    if (!saved && desktop) setSketchUpNotice('项目保存失败，请检查磁盘空间或保存目录后再关闭。');
+    if (!saved && desktop) setSketchUpNotice(tGlobal('项目保存失败，请检查磁盘空间或保存目录后再关闭。', 'Project save failed. Please check disk space and your save folder before closing.'));
     return saved;
   }, [isOptimizingModel, saveCurrentProject]);
 
@@ -1833,7 +1865,7 @@ export default function App() {
     event.target.value = '';
     if (!file) return;
     if (!file.name.toLowerCase().endsWith('.glb')) {
-      setError('请选择单文件 .glb 模型。');
+      setError(t('请选择单文件 .glb 模型。', 'Please select a single-file .glb 3D model.'));
       return;
     }
     setError(null);
@@ -1856,7 +1888,7 @@ export default function App() {
       setModelOptimizationSummary(summary);
       viewportRef.current?.resetCamera();
     } catch (uploadError) {
-      setError(uploadError instanceof Error ? uploadError.message : '模型优化失败，请检查 GLB 文件。');
+      setError(uploadError instanceof Error ? uploadError.message : t('模型优化失败，请检查 GLB 文件。', 'Model optimization failed. Please check the GLB file.'));
     } finally {
       setIsOptimizingModel(false);
     }
@@ -1879,7 +1911,7 @@ export default function App() {
       setStylePromptAnalysisStatus('');
       setError(null);
     } catch (uploadError) {
-      setError(uploadError instanceof Error ? uploadError.message : '无法读取风格参考图。');
+      setError(uploadError instanceof Error ? uploadError.message : t('无法读取风格参考图。', 'Failed to read style reference image.'));
     }
   };
 
@@ -1923,7 +1955,7 @@ export default function App() {
         )));
         setError(null);
       } catch (err) {
-        setError(err instanceof Error ? err.message : '读取材质参考图失败。');
+        setError(err instanceof Error ? err.message : tGlobal('读取材质参考图失败。', 'Failed to read material reference image.'));
       }
       return;
     }
@@ -1933,7 +1965,7 @@ export default function App() {
     const isSelected = (region: MaterialRegion) => selectedKeys.has(regionKey(region));
     try {
       setIsRemovingMaterialBackground(autoRemoveMaterialBackground);
-      setMaterialBackgroundRemovalProgress(autoRemoveMaterialBackground ? '准备本地抠图...' : null);
+      setMaterialBackgroundRemovalProgress(autoRemoveMaterialBackground ? tGlobal('准备本地抠图...', 'Preparing local background removal…') : null);
       const referenceImage = autoRemoveMaterialBackground
         ? await removeMaterialReferenceBackground(file, setMaterialBackgroundRemovalProgress)
         : await readFileAsDataUrl(file);
@@ -1943,8 +1975,12 @@ export default function App() {
       ));
       if (conflictingBinding) {
         const conflictingRegion = conflictingBinding.regions.find(isSelected);
+        const catName = materialCategoryLabel(conflictingBinding.category);
         throw new Error(
-          `${conflictingRegion?.label ?? '所选区域'}已绑定为 ${materialCategoryLabel(conflictingBinding.category)}，请先切换到 ${materialCategoryLabel(conflictingBinding.category)} 标签解绑。`,
+          tGlobal(
+            `${conflictingRegion?.label ?? '所选区域'}已绑定为 ${catName}，请先切换到 ${catName} 标签解绑。`,
+            `${conflictingRegion?.label ?? 'Selected region'} is already bound under ${catName}. Switch to the ${catName} tab to unbind it first.`,
+          ),
         );
       }
 
@@ -1964,11 +2000,11 @@ export default function App() {
         .filter((item) => item.regions.length > 0);
       const targetBinding = retainedItems.find((item) => item.id === targetId);
       if (!targetBinding && retainedItems.length >= MAX_MATERIAL_BINDINGS) {
-        throw new Error(`单次最多绑定 ${MAX_MATERIAL_BINDINGS} 个材质组。`);
+        throw new Error(tGlobal(`单次最多绑定 ${MAX_MATERIAL_BINDINGS} 个材质组。`, `Up to ${MAX_MATERIAL_BINDINGS} material groups can be bound.`));
       }
       const isPinTarget = targetRegions.some((region) => region.meshPath.startsWith('dcc-pin:'));
       const maskImage = isPinTarget ? '' : (viewportRef.current?.captureMaterialMask(targetRegions) ?? '');
-      if (!isPinTarget && !maskImage) throw new Error('无法生成所选区域的材质 Mask。');
+      if (!isPinTarget && !maskImage) throw new Error(tGlobal('无法生成所选区域的材质 Mask。', 'Unable to capture material mask for the selected region.'));
       const binding: MaterialBinding = {
         id: targetId,
         category: activeMaterialCategory,
@@ -1992,7 +2028,7 @@ export default function App() {
         : [...retainedItems, binding]);
       setError(null);
     } catch (uploadError) {
-      setError(uploadError instanceof Error ? uploadError.message : '无法读取材质参考图。');
+      setError(uploadError instanceof Error ? uploadError.message : tGlobal('无法读取材质参考图。', 'Failed to read material reference image.'));
     } finally {
       setIsRemovingMaterialBackground(false);
       setMaterialBackgroundRemovalProgress(null);
@@ -2007,11 +2043,11 @@ export default function App() {
 
   const pasteMaterialReferenceFromClipboard = useCallback(async () => {
     if (selectedMaterialRegions.length === 0) {
-      setError('请先开启材质绑定模式，并点击模型表面选择材质区域。');
+      setError(tGlobal('请先开启材质绑定模式，并点击模型表面选择材质区域。', 'Enable Material Binding mode first, then click a surface region to select it.'));
       return;
     }
     if (!navigator.clipboard?.read) {
-      setError('当前浏览器不支持主动读取剪贴板。请直接按 Ctrl+V，或使用“上传材质”。');
+      setError(tGlobal('当前浏览器不支持主动读取剪贴板。请直接按 Ctrl+V，或使用“上传材质”。', 'Direct clipboard read is not supported. Press Ctrl+V or click "Upload Material".'));
       return;
     }
     try {
@@ -2024,9 +2060,9 @@ export default function App() {
         await bindMaterialReferenceFile(new File([blob], `clipboard-material-${Date.now()}.${extension}`, { type: imageType }));
         return;
       }
-      setError('剪贴板中没有可用图片。请先从微信、网页或截图工具复制图片。');
+      setError(tGlobal('剪贴板中没有可用图片。请先从微信、网页或截图工具复制图片。', 'No image found in clipboard. Copy an image first.'));
     } catch {
-      setError('无法读取剪贴板图片。请允许剪贴板权限，或直接按 Ctrl+V / 使用“上传材质”。');
+      setError(tGlobal('无法读取剪贴板图片。请允许剪贴板权限，或直接按 Ctrl+V / 使用“上传材质”。', 'Cannot read clipboard image. Press Ctrl+V directly or click "Upload Material".'));
     }
   }, [bindMaterialReferenceFile, selectedMaterialRegions.length]);
 
@@ -2042,7 +2078,7 @@ export default function App() {
       )) return;
       const file = event.clipboardData ? fileFromClipboardItems(event.clipboardData.items) : null;
       if (!file) {
-        setError('剪贴板中没有可用图片。请先从微信、网页或截图工具复制图片。');
+        setError(tGlobal('剪贴板中没有可用图片。请先从微信、网页或截图工具复制图片。', 'No image found in clipboard. Copy an image first.'));
         return;
       }
       event.preventDefault();
@@ -2111,7 +2147,7 @@ export default function App() {
       return;
     }
     if (Math.hypot(point[0] - position[0], point[2] - position[2]) < 0.01) {
-      setError('目标点与相机太近，请点一个更远的位置。');
+      setError(t('目标点与相机太近，请点一个更远的位置。', 'Target point is too close to the camera. Please click farther away.'));
       return;
     }
     cameraSequence.current += 1;
@@ -2120,7 +2156,7 @@ export default function App() {
       position,
       quaternion: quaternionLookingAtTarget(position, point, 'perspective', 0),
       id: crypto.randomUUID(),
-      name: `相机 ${String(cameraSequence.current).padStart(2, '0')}`,
+      name: t(`相机 ${String(cameraSequence.current).padStart(2, '0')}`, `Camera ${String(cameraSequence.current).padStart(2, '0')}`),
       frame: { mode: 'preset', preset: '16:9', width: 1920, height: 1080 },
       target: point,
       targetLocks: { sameHeight: false, sameX: false },
@@ -2370,7 +2406,7 @@ export default function App() {
       if (!controller.signal.aborted) setPromptPreview({ request: promptPreviewJson, text });
     }).catch((previewError) => {
       if (controller.signal.aborted) return;
-      const message = previewError instanceof Error ? previewError.message : '无法预览出图请求。';
+      const message = previewError instanceof Error ? previewError.message : t('无法预览出图请求。', 'Unable to preview render request.');
       setPromptPreview({ request: promptPreviewJson, error: message });
     });
     return () => controller.abort();
@@ -2400,7 +2436,7 @@ export default function App() {
     if (desktop && (desktopAnalysisPending.current || desktopRenderPending.current || canvasJobPending.current)) return;
     if (desktop) return;
     if (!styleReference) {
-      setStylePromptAnalysisStatus('请先上传空间风格参考图。');
+      setStylePromptAnalysisStatus(t('请先上传空间风格参考图。', 'Please upload a style reference image first.'));
       return;
     }
     setError(null);
@@ -2425,14 +2461,14 @@ export default function App() {
       if (promptRef.current === promptAtStart && (!promptAtStart.trim() || promptAtStart === stylePromptAppliedText)) {
         setPrompt(nextPrompt);
         setStylePromptAppliedText(nextPrompt);
-        setStylePromptAnalysisStatus('已写入渲染提示词');
+        setStylePromptAnalysisStatus(t('已写入渲染提示词', 'Applied to render prompt'));
       } else {
-        setStylePromptAnalysisStatus('分析完成，已保留当前提示词');
+        setStylePromptAnalysisStatus(t('分析完成，已保留当前提示词', 'Analysis ready — existing prompt kept'));
       }
       setError(null);
     } catch (analysisError) {
       if ((activeProjectRef.current?.id ?? null) !== currentProjectId || styleReferenceRef.current?.image !== styleReference.image) return;
-      const message = analysisError instanceof Error ? analysisError.message : '风格参考图分析失败。';
+      const message = analysisError instanceof Error ? analysisError.message : t('风格参考图分析失败。', 'Style reference analysis failed.');
       setStylePromptAnalysisStatus(message);
       setError(message);
     } finally {
@@ -2449,7 +2485,7 @@ export default function App() {
       : prior && current.endsWith(prior) ? current.slice(0, -prior.length) : current;
     setStylePromptAppliedText(stylePromptSuggestion);
     setPrompt([userPrompt, stylePromptSuggestion].filter(Boolean).join('\n\n'));
-    setStylePromptAnalysisStatus('已写入渲染提示词');
+    setStylePromptAnalysisStatus(t('已写入渲染提示词', 'Applied to render prompt'));
     setError(null);
   };
 
@@ -2462,28 +2498,28 @@ export default function App() {
     const inputs = item.renderInputs;
     return [
       ...(item.generatedImage ? [{
-        title: `历史结果 ${index + 1}`,
+        title: t(`历史结果 ${index + 1}`, `Render ${index + 1}`),
         image: item.generatedImage,
         fileName: historyImageFileName(item, index),
       }] : []),
-      ...(inputs?.referenceImage ? [{ title: `构图参考图${index + 1}`, image: inputs.referenceImage, fileName: `3d-reference-${sequence}.jpg` }] : []),
+      ...(inputs?.referenceImage ? [{ title: t(`构图参考图${index + 1}`, `Composition ${index + 1}`), image: inputs.referenceImage, fileName: `3d-reference-${sequence}.jpg` }] : []),
       ...(inputs?.depthImage ? [{
-        title: `深度图${index + 1}`,
+        title: t(`深度图${index + 1}`, `Depth ${index + 1}`),
         image: inputs.depthImage,
         fileName: `3d-depth-${sequence}.png`,
       }] : []),
       ...(inputs?.normalImage ? [{
-        title: `法线图${index + 1}`,
+        title: t(`法线图${index + 1}`, `Normal ${index + 1}`),
         image: inputs.normalImage,
         fileName: `3d-normal-${sequence}.png`,
       }] : []),
       ...(inputs?.lineartImage ? [{
-        title: `线稿图${index + 1}`,
+        title: t(`线稿图${index + 1}`, `Lineart ${index + 1}`),
         image: inputs.lineartImage,
         fileName: `3d-lineart-${sequence}.png`,
       }] : []),
       ...(inputs?.colorBlockImage ? [{
-        title: `材质色块图${index + 1}`,
+        title: t(`材质色块图${index + 1}`, `Material ID ${index + 1}`),
         image: inputs.colorBlockImage,
         fileName: `3d-color-blocks-${sequence}.png`,
       }] : []),
@@ -2536,7 +2572,7 @@ export default function App() {
       return;
     }
     if (promptMode === 'manual' && !prompt.trim()) {
-      const message = '手动模式下，请先填写渲染提示词。';
+      const message = t('手动模式下，请先填写渲染提示词。', 'In Manual Prompt mode, please enter a render prompt first.');
       setError(message);
       return { ok: false, error: message };
     }
@@ -2545,25 +2581,25 @@ export default function App() {
       return;
     }
     if (renderBalanceInsufficient) {
-      setError('积分不足，请联系管理员充值。');
+      setError(t('积分不足，请联系管理员充值。', 'Insufficient credits. Please top up your account.'));
       return;
     }
     const liveMode = Boolean(dccLiveActive && dccLiveFrame);
     if (!viewedCamera && !liveMode) {
-      setError('请先进入一台渲染相机的查看视角。');
+      setError(t('请先进入一台渲染相机的查看视角。', 'Please enter a render camera view first.'));
       return;
     }
     const effectiveCamera: RenderCamera = liveMode
       ? {
         ...(viewedCamera ?? {
           id: 'dcc-live-camera',
-          name: dccLiveFrame?.camera?.name || '实时视口相机',
+          name: dccLiveFrame?.camera?.name || t('实时视口相机', 'Live Viewport Camera'),
           ...defaultCamera,
           target: dccLiveFrame?.camera?.target ?? [0, 0, 0],
           targetLocks: { sameHeight: false, sameX: false },
           frame: { mode: 'viewport', preset: '16:9', width: 3840, height: 2160 },
         }),
-        name: dccLiveFrame?.camera?.name || viewedCamera?.name || '实时视口相机',
+        name: dccLiveFrame?.camera?.name || viewedCamera?.name || t('实时视口相机', 'Live Viewport Camera'),
         frame: {
           mode: (officialGoogleRender || officialOpenAiRender || useLegacyGptFrame) ? 'preset' : 'viewport',
           preset: '16:9',
@@ -2573,15 +2609,15 @@ export default function App() {
       }
       : viewedCamera!;
     if ((officialGoogleRender || officialOpenAiRender) && !(effectiveCamera.frame.mode === 'preset' && activeAspectPresets.includes(effectiveCamera.frame.preset))) {
-      setError('当前图像接口需要可用的相机预设画幅，请先选择画幅比例。');
+      setError(t('当前图像接口需要可用的相机预设画幅，请先选择画幅比例。', 'This image provider requires a preset aspect ratio. Please choose a safe frame ratio.'));
       return;
     }
     if (effectiveCamera.frame.mode === 'preset' && !supportsAspectPreset(effectiveCamera.frame.preset)) {
-      setError('当前图像接口不支持所选画幅比例，请选择可用比例。');
+      setError(t('当前图像接口不支持所选画幅比例，请选择可用比例。', 'The selected aspect ratio is not supported by this provider.'));
       return;
     }
     if (useLegacyGptFrame && !(effectiveCamera.frame.mode === 'preset' && gptAspectPresetSet.has(effectiveCamera.frame.preset))) {
-      setError('GPT 图像渲染仅支持 16:9、1:1、9:16，请先选择可用安全框比例。');
+      setError(t('GPT 图像渲染仅支持 16:9、1:1、9:16，请先选择可用安全框比例。', 'GPT Image rendering supports 16:9, 1:1, and 9:16 only.'));
       return;
     }
     setError(null);
@@ -2705,9 +2741,9 @@ export default function App() {
             ...(depthImage ? { depthImage } : {}),
           };
         } else {
-          if (!viewport) throw new Error('无法捕获渲染相机画面。');
+          if (!viewport) throw new Error(t('无法捕获渲染相机画面。', 'Unable to capture render camera viewport.'));
           inputs = viewport.captureRenderInputs(structureGuides);
-          if (!inputs.referenceImage) throw new Error('无法捕获渲染相机画面。');
+          if (!inputs.referenceImage) throw new Error(t('无法捕获渲染相机画面。', 'Unable to capture render camera viewport.'));
           latestMaterialBindings = materialBindings.map((binding) => ({
             ...binding,
             maskImage: viewport.captureMaterialMask(binding.regions),
@@ -2717,10 +2753,13 @@ export default function App() {
       }
       const baseRequest = buildGenerationRequestPayload(inputs ?? {}, latestMaterialBindings, { camera });
       const liveRatioDirective = liveMode && liveResolvedAspectRatio
-        ? `目标画面比例严格按 ${liveResolvedAspectRatio} 构图输出，保持镜头主体完整自然，避免裁切变形。`
+        ? t(
+          `目标画面比例严格按 ${liveResolvedAspectRatio} 构图输出，保持镜头主体完整自然，避免裁切变形。`,
+          `Strictly output in ${liveResolvedAspectRatio} aspect ratio, preserving complete composition without cropping or distortion.`,
+        )
         : '';
       const liveDirective = [
-        liveMode && dccKeepViewportPrompt ? DCC_KEEP_VIEWPORT_DIRECTIVE : '',
+        liveMode && dccKeepViewportPrompt ? (isEn ? DCC_KEEP_VIEWPORT_DIRECTIVE_EN : DCC_KEEP_VIEWPORT_DIRECTIVE) : '',
         liveRatioDirective,
       ].filter(Boolean).join('\n');
       const request = {
@@ -2740,7 +2779,7 @@ export default function App() {
       });
       const data = await readApiResponse<{ image: string; model?: string; renderProvider?: RenderProvider; imageSize?: string; serviceId?: string; serviceName?: string }>(response);
       if (activeRenderChoice?.serviceId === '3si-cloud') void refreshTrial().catch(() => {});
-      if (!data.image) throw new Error('渲染服务未返回图片。');
+      if (!data.image) throw new Error(t('渲染服务未返回图片。', 'Render service did not return an image.'));
       const actualDimensions = await getImageDimensions(data.image).catch(() => null);
       signal?.throwIfAborted();
       const taskId = crypto.randomUUID();
@@ -2773,7 +2812,7 @@ export default function App() {
       return { ok: true, taskId, width: actualDimensions?.width, height: actualDimensions?.height };
     } catch (generationError) {
       if (signal?.aborted) throw signal.reason;
-      const message = generationError instanceof Error ? generationError.message : '图像生成失败。';
+      const message = generationError instanceof Error ? tr(generationError.message) : t('图像生成失败。', 'Image generation failed.');
       setError(message);
       return { ok: false, error: message };
     } finally {
@@ -2821,7 +2860,7 @@ export default function App() {
     setCanvasOpened(false);
     setCanvasFocus(null);
     setSelectedCanvasImageId(null);
-    setPrompt(DEFAULT_RENDER_PROMPT);
+    setPrompt(defaultRenderPromptForLocale());
     setPromptMode('auto');
     setError(null);
     viewportRef.current?.resetCamera();
@@ -2874,13 +2913,13 @@ export default function App() {
     const errors: string[] = [];
     for (const file of files) {
       try {
-        if (file.size > 25 * 1024 * 1024) throw new Error(`${file.name} 超过 25 MB。`);
+        if (file.size > 25 * 1024 * 1024) throw new Error(t(`${file.name} 超过 25 MB。`, `${file.name} exceeds 25 MB.`));
         const image = await validateReferenceImage(file);
         const src = await readFileAsDataUrl(image);
         nodes.push({ id: crypto.randomUUID(), nodeType: 'image', source: 'import',
           title: file.name, image: src, x: position.x + nodes.length * 280, y: position.y });
       } catch (error) {
-        errors.push(error instanceof Error ? error.message : `无法读取 ${file.name}。`);
+        errors.push(error instanceof Error ? error.message : t(`无法读取 ${file.name}。`, `Failed to read ${file.name}.`));
       }
     }
     if (activeProjectRef.current?.id === projectId) setCanvasNodes(current => [...current, ...nodes]);
@@ -2893,7 +2932,7 @@ export default function App() {
   const webSelected = webCanvasDocument.workflow.nodes.find(node => node.id === selectedCanvasImageId && node.type === 'image');
   const selectedCanvasImage: CanvasNode | undefined = activePage === 'output'
     ? webSelected && typeof webSelected.data.url === 'string'
-      ? { id: webSelected.id, nodeType: 'image', source: 'canvas', title: String(webSelected.data.label || '图片'),
+      ? { id: webSelected.id, nodeType: 'image', source: 'canvas', title: String(webSelected.data.label || t('图片', 'Image')),
         ...webSelected.position, image: webSelected.data.url }
       : canvasNodes.find(node => node.id === selectedCanvasImageId && node.image)
     : undefined;
@@ -2920,22 +2959,22 @@ export default function App() {
 
   const runCanvasImageJob = async (job: CanvasImageJob, signal: AbortSignal, resultNode?: CanvasNode) => {
     const projectId = activeProjectRef.current?.id;
-    if (!projectId || !desktop) throw new Error('请在桌面版打开项目后再生图。');
+    if (!projectId || !desktop) throw new Error(t('请在桌面版打开项目后再生图。', 'Open a project in the desktop app first.'));
     if (canvasJobPending.current || desktopRenderPending.current || desktopAnalysisPending.current
-      || sketchUpPending.current || isOptimizingModel) throw new Error('请等待当前任务完成后再试。');
+      || sketchUpPending.current || isOptimizingModel) throw new Error(t('请等待当前任务完成后再试。', 'Please wait for the active task to finish.'));
     const source = job.operation === 'edit'
       ? (selectedCanvasImage?.id === job.sourceNodeId ? selectedCanvasImage : canvasNodes.find(node => node.id === job.sourceNodeId && node.image))
       : undefined;
-    if (job.operation === 'edit' && !source?.image) throw new Error('请先在画布选中要修改的图片。');
+    if (job.operation === 'edit' && !source?.image) throw new Error(t('请先在画布选中要修改的图片。', 'Select an image on the canvas to edit first.'));
     const option = modelOptions(imageProfiles, job.operation).find(item => choiceKey(item.choice) === choiceKey(job.serviceChoice));
-    if (!option) throw new Error('请在服务设置中配置本次操作使用的模型。');
+    if (!option) throw new Error(t('请在服务设置中配置本次操作使用的模型。', 'Configure a model for this operation in Service Settings first.'));
     canvasJobPending.current = true;
     const startedAt = performance.now();
     try {
       let referenceImage = source?.image;
       if (referenceImage?.startsWith('/api/project-assets/')) {
         const asset = await fetch(referenceImage, { signal });
-        if (!asset.ok) throw new Error('无法读取画布图片。');
+        if (!asset.ok) throw new Error(t('无法读取画布图片。', 'Unable to load canvas image.'));
         referenceImage = await blobAsDataUrl(await asset.blob());
       }
       const response = await fetch('/api/3d/canvas/images', {
@@ -2947,9 +2986,9 @@ export default function App() {
       const data = await readApiResponse<{ image: string; model: string; serviceId: string; serviceName: string }>(response);
       const dimensions = await getImageDimensions(data.image);
       signal.throwIfAborted();
-      if (activeProjectRef.current?.id !== projectId) throw new Error('项目已切换，请在目标项目重新发起操作。');
+      if (activeProjectRef.current?.id !== projectId) throw new Error(t('项目已切换，请在目标项目重新发起操作。', 'Project switched. Please retry inside the target project.'));
       const id = resultNode?.id ?? crypto.randomUUID();
-      const title = job.operation === 'edit' ? '改图结果' : '生图结果';
+      const title = job.operation === 'edit' ? t('改图结果', 'Edited Image') : t('生图结果', 'Generated Image');
       const destination = source
         ? { x: source.x + (source.width ?? 260) + 64, y: source.y }
         : { x: (40 - canvasView.x) / canvasView.zoom, y: (40 - canvasView.y) / canvasView.zoom };
@@ -2987,7 +3026,7 @@ export default function App() {
   const useDesktopCanvasStyle = async (file: File) => {
     const projectId = currentProjectId;
     const reference = await readStyleReferenceFile(await validateReferenceImage(file), styleReferenceWeight);
-    if (!projectId || activeProjectRef.current?.id !== projectId) throw new Error('项目已切换，请在目标项目中重新选择。');
+    if (!projectId || activeProjectRef.current?.id !== projectId) throw new Error(t('项目已切换，请在目标项目中重新选择。', 'Project switched. Please select again in the target project.'));
     useCanvasStyleReference(reference);
   };
 
@@ -2998,7 +3037,7 @@ export default function App() {
       await bindMaterialReferenceFile(new File([image], node.title, { type: image.type }));
       setActivePage('config');
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '无法读取画布图片。');
+      setError(failure instanceof Error ? failure.message : t('无法读取画布图片。', 'Unable to load canvas image.'));
     }
   };
 
@@ -3023,13 +3062,13 @@ export default function App() {
       && ['first-frame', 'image-input', 'prompt-input'].includes(edge.kind)).length : 0;
     const y = (source?.y ?? position.y) + branch * 550;
     const text: CanvasNode = source?.nodeType === 'text' ? source : {
-      id: crypto.randomUUID(), nodeType: 'text', source: 'canvas', title: '提示词', text: '',
+      id: crypto.randomUUID(), nodeType: 'text', source: 'canvas', title: t('提示词', 'Prompt'), text: '',
       x: source ? source.x : position.x, y: source ? y - 192 : y,
     };
     const aspect = source?.imageAspectRatio;
     const config: CanvasNode = {
       id, nodeType: 'workflow', source: 'canvas',
-      title: operation === 'video' ? '图生视频配置' : operation === 'edit' ? '图生图配置' : '图片生成配置',
+      title: operation === 'video' ? t('图生视频配置', 'Img2Video Config') : operation === 'edit' ? t('图生图配置', 'Img2Img Config') : t('图片生成配置', 'Image Generation'),
       x: (source?.x ?? position.x) + (source?.width ?? 260) + 104, y,
       workflow: { operation, aspectRatio: aspect && aspect > 1.25 ? '16:9' : aspect && aspect < 0.8 ? '9:16' : '1:1',
         ...(operation === 'video' ? { duration: 5 } : {}) },
@@ -3067,7 +3106,7 @@ export default function App() {
     const running = { status: 'running' as const, serviceChoice, startedAt };
     const result: CanvasNode = retry ? { ...retry, workflowResult: running } : {
       id: crypto.randomUUID(), nodeType: operation === 'video' ? 'video' : 'image', source: 'canvas',
-      title: operation === 'video' ? '视频结果' : '图片结果',
+      title: operation === 'video' ? t('视频结果', 'Video Output') : t('图片结果', 'Image Output'),
       x: config.x + (config.width ?? 304) + 104, y: config.y + count * 550,
       imageAspectRatio: aspectRatio === '16:9' ? 16 / 9 : aspectRatio === '9:16' ? 9 / 16 : 1,
       workflowResult: running,
@@ -3095,7 +3134,7 @@ export default function App() {
       updateCanvasNode(result.id, { workflowResult: { ...running, providerJobId: data.jobId, serviceName: data.serviceName } });
     } catch (failure) {
       updateCanvasNode(result.id, { workflowResult: { ...running, status: controller.signal.aborted ? 'cancelled' : 'failed',
-        error: controller.signal.aborted ? '已取消生成。' : failure instanceof Error ? failure.message : '任务失败。' } });
+        error: controller.signal.aborted ? t('已取消生成。', 'Cancelled.') : failure instanceof Error ? failure.message : t('任务失败。', 'Task failed.') } });
     } finally {
       if (operation === 'video') canvasJobPending.current = false;
       workflowControllers.current.delete(config.id);
@@ -3142,7 +3181,7 @@ export default function App() {
           }
         } catch (failure) {
           if (!signal.aborted) updateCanvasNode(node.id, { workflowResult: { ...task, status: 'failed',
-            error: failure instanceof Error ? failure.message : '查询视频任务失败。' } });
+            error: failure instanceof Error ? failure.message : tGlobal('查询视频任务失败。', 'Failed to query video task status.') } });
         } finally {
           if (workflowControllers.current.get(node.id) === controller) workflowControllers.current.delete(node.id);
         }
@@ -3154,7 +3193,7 @@ export default function App() {
     const task = node.workflowResult;
     if (node.nodeType === 'video' && !task?.providerJobId) return;
     workflowControllers.current.get(node.id)?.abort();
-    if (task?.providerJobId) updateCanvasNode(node.id, { workflowResult: { ...task, status: 'cancelled', error: '已暂停本机查询，服务端任务可继续运行。' } });
+    if (task?.providerJobId) updateCanvasNode(node.id, { workflowResult: { ...task, status: 'cancelled', error: t('已暂停本机查询，服务端任务可继续运行。', 'Local polling paused — cloud task continues in background.') } });
   };
 
   const retryCanvasWorkflow = (node: CanvasNode) => {
@@ -3186,7 +3225,7 @@ export default function App() {
     const currentDuration = durationChoices.includes(workflow.duration ?? 5) ? (workflow.duration ?? 5) : (caps?.defaultDuration ?? durationChoices[0]);
     const update = (patch: Partial<CanvasWorkflow>) => updateCanvasNode(node.id, { workflow: { ...workflow, ...patch } });
     return <div className="grid min-h-0 flex-1 content-start gap-2 overflow-auto p-2 text-xs">
-      <label className="field-label">模型<select className="field-control" aria-label="工作流模型" disabled={busy}
+      <label className="field-label">{t('模型', 'Model')}<select className="field-control" aria-label={t('工作流模型', 'Workflow Model')} disabled={busy}
         value={choiceKey(workflow.serviceChoice)} onChange={event => {
           const picked = options.find(item => choiceKey(item.choice) === event.target.value);
           const nextCaps = picked?.capabilities;
@@ -3198,24 +3237,24 @@ export default function App() {
             ...(video && nextDurations?.length && !nextDurations.includes(workflow.duration ?? 5) ? { duration: nextCaps?.defaultDuration ?? nextDurations[0] } : {}),
           });
         }}>
-        <option value="">{!workflow.serviceChoice && active ? `默认 · ${active.label}` : '使用默认模型'}</option>
-        {workflow.serviceChoice && !active && <option value={choiceKey(workflow.serviceChoice)} disabled>模型不可用</option>}
-        {options.map(item => <option key={choiceKey(item.choice)} value={choiceKey(item.choice)}>{item.label}</option>)}
+        <option value="">{!workflow.serviceChoice && active ? `${t('默认', 'Default')} · ${tr(active.label)}` : t('使用默认模型', 'Use Default Model')}</option>
+        {workflow.serviceChoice && !active && <option value={choiceKey(workflow.serviceChoice)} disabled>{t('模型不可用', 'Model Unavailable')}</option>}
+        {options.map(item => <option key={choiceKey(item.choice)} value={choiceKey(item.choice)}>{tr(item.label)}</option>)}
       </select></label>
       <div className={video ? 'grid grid-cols-2 gap-2' : ''}>
-        <label className="field-label">画幅<select className="field-control" value={currentRatio} disabled={busy}
+        <label className="field-label">{t('画幅', 'Aspect Ratio')}<select className="field-control" value={currentRatio} disabled={busy}
           onChange={event => update({ aspectRatio: event.target.value as CanvasWorkflow['aspectRatio'] })}>
           {ratioChoices.map(r => <option key={r} value={r}>{r}</option>)}
         </select></label>
-        {video && <label className="field-label">时长（秒）<select className="field-control" value={currentDuration} disabled={busy}
+        {video && <label className="field-label">{t('时长（秒）', 'Duration (s)')}<select className="field-control" value={currentDuration} disabled={busy}
           onChange={event => update({ duration: Number(event.target.value) })}>
           {durationChoices.map(d => <option key={d} value={d}>{d}</option>)}
         </select></label>}
       </div>
-      <div className="truncate workbench-muted" title={text}>提示词 · {text || '请填写或连入文本节点'}</div>
+      <div className="truncate workbench-muted" title={text}>{t('提示词', 'Prompt')} · {text || t('请填写或连入文本节点', 'Enter or connect a text node')}</div>
       {operation !== 'generate' && <div className="flex min-w-0 items-center gap-2 workbench-muted">
         {image?.image && <img src={image.image} alt="" className="h-9 w-12 shrink-0 rounded object-cover" />}
-        <span className="truncate">{video ? '首帧' : '参考图'} · {image?.title ?? '请连入图片节点'}</span>
+        <span className="truncate">{video ? t('首帧', 'First Frame') : t('参考图', 'Reference')} · {image?.title ?? t('请连入图片节点', 'Connect an image node')}</span>
       </div>}
       {active ? (() => {
         const p = active.pricing;
@@ -3224,22 +3263,22 @@ export default function App() {
             ? Math.max(1, Math.ceil(Number(p.costPointsPerSecond || 0) * Number(currentDuration || 5)))
             : p.costPoints)
           : 0;
-        const ptsSuffix = estPts > 0 ? ` · ${estPts} 积分` : '';
+        const ptsSuffix = estPts > 0 ? t(` · ${estPts} 积分`, ` · ${estPts} pts`) : '';
         return <button type="button" className="primary-button justify-center" disabled={busy || !text || (operation !== 'generate' && !image?.image)}
-          onClick={() => void runCanvasWorkflow(node)}>{busy ? '生成中…' : `${video ? '生成视频' : '生成图片'}${ptsSuffix}`}</button>;
+          onClick={() => void runCanvasWorkflow(node)}>{busy ? t('生成中…', 'Generating…') : `${video ? t('生成视频', 'Generate Video') : t('生成图片', 'Generate Image')}${ptsSuffix}`}</button>;
       })()
-        : <button type="button" className="secondary-button" onClick={() => setDesktopSettingsSection(`service-${operation}`)}>配置模型</button>}
+        : <button type="button" className="secondary-button" onClick={() => setDesktopSettingsSection(`service-${operation}`)}>{t('配置模型', 'Configure Model')}</button>}
     </div>;
   };
 
   const openProject = useCallback(async (projectId: string, options: { updateUrl?: boolean; skipSave?: boolean } = {}) => {
-    if (!requireAuth('登录后才能打开 3D 项目')) return;
+    if (!requireAuth(tGlobal('登录后才能打开 3D 项目', 'Sign in to open 3D projects'))) return;
     try {
       if (!options.skipSave && isWorkspaceReadyRef.current) await saveCurrentProject();
       isWorkspaceReadyRef.current = false;
       setProjectError(null);
       const project = await projectRepository.loadProject(projectId);
-      if (!project) throw new Error('项目不存在。');
+      if (!project) throw new Error(tGlobal('项目不存在。', 'Project not found.'));
       activeProjectRef.current = {
         id: project.id,
         name: project.name,
@@ -3258,7 +3297,7 @@ export default function App() {
       setSaveStatus('saved');
       isWorkspaceReadyRef.current = true;
     } catch (openError) {
-      setProjectError(openError instanceof Error ? openError.message : '无法打开项目。');
+      setProjectError(openError instanceof Error ? trGlobal(openError.message) : tGlobal('无法打开项目。', 'Failed to open project.'));
       setProjectScreen('home');
     }
   }, [applyWorkspace, requireAuth, saveCurrentProject]);
@@ -3272,11 +3311,11 @@ export default function App() {
     const fromMax = ticket.provider === '3ds-max';
     const fromBlender = ticket.provider === 'blender';
     const label = fromMax ? '3ds Max' : fromBlender ? 'Blender' : 'SketchUp';
-    setSketchUpNotice(`正在接收 ${label} 场景…`);
+    setSketchUpNotice(t(`正在接收 ${label} 场景…`, `Receiving scene from ${label}…`));
     try {
       if (ticket.error) throw new Error(ticket.error);
       if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
-      if (!await saveCurrentProject()) throw new Error(`当前项目保存失败，请保存后在 ${label} 重新发送。`);
+      if (!await saveCurrentProject()) throw new Error(t(`当前项目保存失败，请保存后在 ${label} 重新发送。`, `Failed to save current project. Please save first and resend from ${label}.`));
       const response = await fetch(fromMax ? '/api/3ds-max/import' : fromBlender ? '/api/blender/import' : '/api/sketchup/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3285,11 +3324,14 @@ export default function App() {
       const result = await readApiResponse<{ projectId: string; updated: boolean; needsRebind: boolean }>(response);
       await openProject(result.projectId, { updateUrl: true, skipSave: true });
       void loadProjects();
-      const detail = result.needsRebind ? ' 模型已变更，请重新绑定局部材质区域。' : '';
-      setSketchUpNotice(`${label} 项目已${result.updated ? '更新' : '导入'}。${detail}`);
+      const detail = result.needsRebind ? t(' 模型已变更，请重新绑定局部材质区域。', ' Scene geometry changed — please rebind local material regions.') : '';
+      setSketchUpNotice(t(
+        `${label} 项目已${result.updated ? '更新' : '导入'}。${detail}`,
+        `${label} scene ${result.updated ? 'updated' : 'imported'}.${detail}`,
+      ));
     } catch (error) {
       await desktop.dismissSketchUp(ticket.id, ticket.provider).catch(() => {});
-      setSketchUpNotice(error instanceof Error ? error.message : `${label} 同步失败，请重试。`);
+      setSketchUpNotice(error instanceof Error ? tr(error.message) : t(`${label} 同步失败，请重试。`, `${label} sync failed. Please try again.`));
     } finally {
       sketchUpPending.current = false;
       setSketchUpSyncing(false);
@@ -3369,7 +3411,7 @@ export default function App() {
       });
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || '未能触发建模软件刷新视口，请确认实时跟随已开启。');
+        throw new Error(err.error ? tr(err.error) : t('未能触发建模软件刷新视口，请确认实时跟随已开启。', 'Could not trigger DCC viewport sync. Make sure Live Follow is enabled in your 3D software.'));
       }
       const frameRes = await fetch('/api/dcc/viewport/latest');
       if (frameRes.ok) {
@@ -3380,7 +3422,7 @@ export default function App() {
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '刷新实时视口失败。');
+      setError(err instanceof Error ? tr(err.message) : t('刷新实时视口失败。', 'Failed to refresh live viewport.'));
     } finally {
       setDccLiveRefreshing(false);
     }
@@ -3419,7 +3461,7 @@ export default function App() {
         ...(depthImage ? { depthImage } : {}),
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '控制图预览生成失败。');
+      setError(err instanceof Error ? tr(err.message) : t('控制图预览生成失败。', 'Failed to generate control map preview.'));
     } finally {
       setDccGuideLoading(false);
     }
@@ -3447,7 +3489,7 @@ export default function App() {
       referenceImage: swatch,
       maskImage: '',
       weight: 0.85,
-      instruction: `纯色材质，主色调 ${hex}`,
+      instruction: t(`纯色材质，主色调 ${hex}`, `Solid color material, primary hex ${hex}`),
     };
     setMaterialBindings((items) => [...items.slice(0, MAX_MATERIAL_BINDINGS - 1), binding]);
     setSelectedMaterialRegions([]);
@@ -3459,18 +3501,18 @@ export default function App() {
     const swatch = createSolidColorSwatch(hex);
     setMaterialBindings((items) => items.map((item) => {
       if (item.id !== bindingId) return item;
-      const nextInstruction = /主色调\s*#[0-9A-Fa-f]{6}/.test(item.instruction)
-        ? item.instruction.replace(/主色调\s*#[0-9A-Fa-f]{6}/, `主色调 ${hex.toUpperCase()}`)
+      const nextInstruction = /(?:主色调|primary hex)\s*#[0-9A-Fa-f]{6}/i.test(item.instruction)
+        ? item.instruction.replace(/(?:主色调|primary hex)\s*#[0-9A-Fa-f]{6}/i, t(`主色调 ${hex.toUpperCase()}`, `primary hex ${hex.toUpperCase()}`))
         : item.instruction.trim()
-          ? `${item.instruction.trim()}，主色调 ${hex.toUpperCase()}`
-          : `纯色材质，主色调 ${hex.toUpperCase()}`;
+          ? t(`${item.instruction.trim()}，主色调 ${hex.toUpperCase()}`, `${item.instruction.trim()}, primary hex ${hex.toUpperCase()}`)
+          : t(`纯色材质，主色调 ${hex.toUpperCase()}`, `Solid color material, primary hex ${hex.toUpperCase()}`);
       return { ...item, referenceImage: swatch, instruction: nextInstruction };
     }));
   };
 
   const pasteMaterialToBinding = async (bindingId: string) => {
     if (!navigator.clipboard?.read) {
-      setError('当前浏览器环境不支持读取剪贴板图片，请直接点击「资源库」上传。');
+      setError(t('当前浏览器环境不支持读取剪贴板图片，请直接点击「资源库」上传。', 'Clipboard image read is unavailable. Click "Library" to pick or upload a texture.'));
       return;
     }
     try {
@@ -3486,9 +3528,9 @@ export default function App() {
         setError(null);
         return;
       }
-      setError('剪贴板中没有可用图片。请先从微信、网页或截图工具复制一张材质图。');
+      setError(t('剪贴板中没有可用图片。请先从微信、网页或截图工具复制一张材质图。', 'No image found in clipboard. Copy a texture image first.'));
     } catch {
-      setError('无法读取剪贴板图片，请确认已复制图片或通过「资源库」上传。');
+      setError(t('无法读取剪贴板图片，请确认已复制图片或通过「资源库」上传。', 'Unable to read clipboard image. Copy an image first or use "Library".'));
     }
   };
 
@@ -3554,12 +3596,12 @@ export default function App() {
     const normY = (event.clientY - rect.top - offsetY) / drawH;
     if (normX < 0 || normX > 1 || normY < 0 || normY > 1) return;
 
-    const h = normX < 0.33 ? '左侧' : normX > 0.67 ? '右侧' : '中央';
-    const v = normY < 0.33 ? '上部' : normY > 0.67 ? '下部' : '中部';
+    const h = normX < 0.33 ? t('左侧', 'Left') : normX > 0.67 ? t('右侧', 'Right') : t('中央', 'Center');
+    const v = normY < 0.33 ? t('上部', 'Top') : normY > 0.67 ? t('下部', 'Bottom') : t('中部', 'Mid');
     const pinRegion: MaterialRegion = {
       meshPath: `dcc-pin:${crypto.randomUUID()}`,
       materialIndex: 0,
-      label: `编号点位（${h}${v}）`,
+      label: t(`编号点位（${h}${v}）`, `Pin (${v}-${h})`),
       pinX: normX,
       pinY: normY,
       pinLabelX: Math.min(0.92, Math.max(0.02, normX - 0.02)),
@@ -3638,7 +3680,7 @@ export default function App() {
   const handleGenerateMotionKeyframes = (config: CameraMotionConfig, _videoPrompt: string) => {
     const anchor = viewportRef.current?.getMotionAnchor();
     if (!anchor) {
-      setError('请先打开 3D 模型视口再记录运镜关键帧。');
+      setError(t('请先打开 3D 模型视口再记录运镜关键帧。', 'Open a 3D model viewport before generating motion keyframes.'));
       return;
     }
     const preset = CAMERA_MOTION_PRESETS.find((p) => p.id === config.presetId) ?? CAMERA_MOTION_PRESETS[0];
@@ -3648,20 +3690,20 @@ export default function App() {
       : motionLabelWithDirection(preset, config.direction);
     const count = config.keyframeCount;
     const stops = Array.from({ length: count }, (_, idx) => {
-      const t = isFull360 ? idx / count : (count <= 1 ? 0 : idx / (count - 1));
+      const rawT = isFull360 ? idx / count : (count <= 1 ? 0 : idx / (count - 1));
       const tag = idx === 0
-        ? '起点'
+        ? t('起点', 'Start')
         : (!isFull360 && idx === count - 1)
-          ? '终点'
+          ? t('终点', 'End')
           : isFull360
-            ? `${Math.round(t * 360)}°`
-            : `第${idx + 1}帧`;
-      return { t, tag };
+            ? `${Math.round(rawT * 360)}°`
+            : t(`第${idx + 1}帧`, `Frame ${idx + 1}`);
+      return { t: rawT, tag };
     });
     const baseFrame = viewedCamera?.frame ?? selectedCamera?.frame ?? { mode: 'preset' as const, preset: '16:9' as const, width: 1920, height: 1080 };
 
-    const created: RenderCamera[] = stops.map(({ t, tag }) => {
-      const pose = sampleCameraMotionPose(anchor.state, anchor.target, anchor.sceneRadius, config, t);
+    const created: RenderCamera[] = stops.map(({ t: rawT, tag }) => {
+      const pose = sampleCameraMotionPose(anchor.state, anchor.target, anchor.sceneRadius, config, rawT);
       return normalizeRenderCamera({
         ...anchor.state,
         position: pose.position,
@@ -3676,7 +3718,10 @@ export default function App() {
 
     setCameras((items) => [...items, ...created]);
     if (created[0]) setSelectedCameraId(created[0].id);
-    setSketchUpNotice(`已记录「${baseName}」的 ${created.length} 个关键帧机位（可在右侧相机列表依次查看或出图）`);
+    setSketchUpNotice(t(
+      `已记录「${baseName}」的 ${created.length} 个关键帧机位（可在左侧相机列表依次查看或出图）`,
+      `Created ${created.length} keyframe cameras for "${baseName}" (select them in the Cameras panel to view or render)`,
+    ));
   };
 
   const motionVideoExportPoints = trialStatus.license?.state === 'active'
@@ -3691,13 +3736,16 @@ export default function App() {
   ) => {
     if (!viewportRef.current || motionRecording) return;
     if (!currentProjectId) {
-      setError('请先打开或保存一个本地 3D 项目，再录制运镜视频到画布。');
+      setError(t('请先打开或保存一个本地 3D 项目，再录制运镜视频到画布。', 'Open or save a local 3D project before recording motion video to the canvas.'));
       return;
     }
     if (motionVideoExportPoints > 0 && desktop?.chargeTrialFeature) {
       const currentBalance = trialStatus.license?.balancePoints ?? 0;
       if (currentBalance < motionVideoExportPoints) {
-        setError(`积分不足：导入 3D 运镜视频到画布需 ${motionVideoExportPoints} 积分，当前余额 ${currentBalance} 积分。`);
+        setError(t(
+          `积分不足：导入 3D 运镜视频到画布需 ${motionVideoExportPoints} 积分，当前余额 ${currentBalance} 积分。`,
+          `Insufficient credits: exporting 3D motion video requires ${motionVideoExportPoints} pts (balance: ${currentBalance} pts).`,
+        ));
         return;
       }
     }
@@ -3708,7 +3756,7 @@ export default function App() {
       const { blob, aspectRatio } = await viewportRef.current.recordCameraMotionVideo(
         config,
         { style, durationSec },
-        (t) => setMotionProgress(t),
+        (rawT) => setMotionProgress(rawT),
       );
       const videoDataUrl = await blobAsDataUrl(blob);
       const res = await fetch('/api/3d/motion-video/save', {
@@ -3722,11 +3770,11 @@ export default function App() {
       const baseName = config.presetId === 'orbit'
         ? `${motionLabelWithDirection(preset, config.direction)} ${config.orbitAngle ?? 60}°`
         : motionLabelWithDirection(preset, config.direction);
-      const styleLabel = style === 'clay' ? '白模参考' : style === 'depth' ? '深度视频' : '带材质参考';
+      const styleLabel = style === 'clay' ? t('白模参考', 'Clay Guide') : style === 'depth' ? t('深度视频', 'Depth Pass') : t('带材质参考', 'Textured Guide');
       if (motionVideoExportPoints > 0 && desktop?.chargeTrialFeature) {
         await desktop.chargeTrialFeature({
           feature: 'motion_video_export',
-          label: `3D 运镜导入画布 · ${baseName} (${durationSec}s)`,
+          label: t(`3D 运镜导入画布 · ${baseName} (${durationSec}s)`, `3D Motion Video · ${baseName} (${durationSec}s)`),
         });
         void refreshTrial().catch(() => {});
       }
@@ -3744,9 +3792,12 @@ export default function App() {
       };
       setCanvasNodes((items) => [...items, newVideoNode]);
       setCanvasFocus({ nodeId: newVideoNode.id });
-      setSketchUpNotice(`已保存「${newVideoNode.title}」到无限画布，切到「画布」即可播放、下载或作为视频参考！`);
+      setSketchUpNotice(t(
+        `已保存「${newVideoNode.title}」到无限画布，切到「画布」即可播放、下载或作为视频参考！`,
+        `Saved "${newVideoNode.title}" to Canvas — switch to the Canvas tab to preview, download, or feed into Video Generation!`,
+      ));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '录制运镜视频失败。');
+      setError(err instanceof Error ? tr(err.message) : t('录制运镜视频失败。', 'Failed to record camera motion video.'));
     } finally {
       setMotionRecording(false);
       setMotionProgress(0);
@@ -3760,8 +3811,8 @@ export default function App() {
   };
 
   const createProjectCardFromParent = useCallback(async (name: string, options: { openAfterCreate?: boolean; apiConnectionId?: string; projectParentToken?: string } = {}) => {
-    if (!requireAuth('登录后才能创建 3D 项目')) return;
-    const projectName = name.trim() || '未命名项目';
+    if (!requireAuth(tGlobal('登录后才能创建 3D 项目', 'Sign in to create 3D projects'))) return;
+    const projectName = name.trim() || tGlobal('未命名项目', 'Untitled Project');
     const now = new Date().toISOString();
     const project: ProjectRecord = {
       id: crypto.randomUUID(),
@@ -3783,7 +3834,7 @@ export default function App() {
       }
       setProjectScreen('home');
     } catch (createError) {
-      setProjectError(createError instanceof Error ? createError.message : '无法创建项目。');
+      setProjectError(createError instanceof Error ? trGlobal(createError.message) : tGlobal('无法创建项目。', 'Failed to create project.'));
       setProjectScreen('home');
     }
   }, [openProject, promptPresetCatalog?.defaults, requireAuth, saveCurrentProject, updateProjectSummary]);
@@ -3793,7 +3844,7 @@ export default function App() {
       if (event.origin !== window.location.origin) return;
       const message = event.data;
       if (!message || typeof message !== 'object' || message.type !== 'threesi:create-3d-project') return;
-      void createProjectCardFromParent(typeof message.name === 'string' ? message.name : '未命名项目');
+      void createProjectCardFromParent(typeof message.name === 'string' ? message.name : tGlobal('未命名项目', 'Untitled Project'));
     };
     window.addEventListener('message', handleParentMessage);
     return () => window.removeEventListener('message', handleParentMessage);
@@ -3809,7 +3860,7 @@ export default function App() {
       return;
     }
     if (!authUser) {
-      if (params.get('projectId') || params.get('newProjectName')) openAuthDialog('登录后才能打开 3D 项目');
+      if (params.get('projectId') || params.get('newProjectName')) openAuthDialog(tGlobal('登录后才能打开 3D 项目', 'Sign in to open 3D projects'));
       return;
     }
     routeHandledRef.current = true;
@@ -3835,7 +3886,7 @@ export default function App() {
         setCurrentProjectName(name);
       }
     } catch (renameError) {
-      setProjectError(renameError instanceof Error ? renameError.message : '无法重命名项目。');
+      setProjectError(renameError instanceof Error ? trGlobal(renameError.message) : tGlobal('无法重命名项目。', 'Failed to rename project.'));
     }
   }, [updateProjectSummary]);
 
@@ -3850,7 +3901,7 @@ export default function App() {
         setCurrentProjectName('');
       }
     } catch (deleteError) {
-      setProjectError(deleteError instanceof Error ? deleteError.message : '无法删除项目。');
+      setProjectError(deleteError instanceof Error ? trGlobal(deleteError.message) : tGlobal('无法删除项目。', 'Failed to delete project.'));
     }
   }, []);
 
@@ -3908,7 +3959,9 @@ export default function App() {
   });
 
   const agentContext = async (includeImages: boolean) => {
-    if (isOptimizingModel || desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current) throw new Error('请等待当前任务完成后再使用助手。');
+    if (isOptimizingModel || desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current) {
+      throw new Error(t('请等待当前任务完成后再使用助手。', 'Please wait for the active task to finish before using 3SI Agent.'));
+    }
     const images: Record<string, string> = {};
     if (!includeImages) return { context: projectForAgent(), images };
     const resize = async (source: string) => {
@@ -3919,7 +3972,7 @@ export default function App() {
         canvas.width = Math.max(1, Math.round(bitmap.width * scale));
         canvas.height = Math.max(1, Math.round(bitmap.height * scale));
         const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('无法读取视口截图。');
+        if (!ctx) throw new Error(t('无法读取视口截图。', 'Unable to capture viewport snapshot.'));
         ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         return canvas.toDataURL('image/jpeg', 0.82);
       } finally { bitmap.close(); }
@@ -3953,11 +4006,11 @@ export default function App() {
 
   const importAgentAttachments = async (attachments: AgentAttachment[], signal: AbortSignal) => {
     const active = activeProjectRef.current;
-    if (!desktop || !active || !isWorkspaceReadyRef.current) throw new Error('请先打开一个本地项目。');
+    if (!desktop || !active || !isWorkspaceReadyRef.current) throw new Error(t('请先打开一个本地项目。', 'Please open a local project first.'));
     const modelFile = attachments.find((item) => item.kind === 'model')?.file;
     const imageFile = attachments.find((item) => item.kind === 'styleReference')?.file;
     const createProject = Boolean(modelFile && (modelBlob || sketchUpLink?.nativeAssetId || sceneObjects.length));
-    const name = modelFile?.name.replace(/\.glb$/i, '').trim() || '导入的模型';
+    const name = modelFile?.name.replace(/\.glb$/i, '').trim() || t('导入的模型', 'Imported Model');
     const updatedAt = new Date().toISOString();
     const target = createProject ? { id: crypto.randomUUID(), name, createdAt: updatedAt } : active;
     const workspace = createProject ? createEmptyWorkspace(promptPresetCatalog?.defaults) : collectWorkspace();
@@ -3975,11 +4028,19 @@ export default function App() {
     await desktopSaveQueue.current;
     signal.throwIfAborted();
     const summary = await projectRepository.saveProject({ ...target, updatedAt, workspace }).catch((error: unknown) => {
-      throw new Error(`保存导入结果失败，请检查项目目录可写和剩余空间后重试。${error instanceof Error ? ` ${error.message}` : ''}`);
+      throw new Error(t(
+        `保存导入结果失败，请检查项目目录可写和剩余空间后重试。${error instanceof Error ? ` ${error.message}` : ''}`,
+        `Failed to save imported assets. Check folder permissions and free disk space.${error instanceof Error ? ` ${error.message}` : ''}`,
+      ));
     });
     updateProjectSummary(summary);
-    const imported = attachments.map(({ file }) => file.name).join('、');
-    if (createProject) return { projectId: summary.id, content: `已导入 ${imported}，并保存为新项目「${summary.name}」。` };
+    const imported = attachments.map(({ file }) => file.name).join(t('、', ', '));
+    if (createProject) {
+      return {
+        projectId: summary.id,
+        content: t(`已导入 ${imported}，并保存为新项目「${summary.name}」。`, `Imported ${imported} and saved as new project "${summary.name}".`),
+      };
+    }
 
     activeProjectRef.current = { ...active, updatedAt };
     flushSync(() => {
@@ -3997,7 +4058,7 @@ export default function App() {
       setError(null);
     });
     if (optimized) viewportRef.current?.resetCamera();
-    return { content: `已导入 ${imported}，并保存到当前项目。` };
+    return { content: t(`已导入 ${imported}，并保存到当前项目。`, `Imported ${imported} into the current project.`) };
   };
 
   const openAgentProject = async (id: string) => {
@@ -4008,20 +4069,26 @@ export default function App() {
 
   const importAgentSketchUpPath = async (file: string, name: string, signal: AbortSignal, status: (text: string) => void, projectParentToken?: string) => {
     const active = activeProjectRef.current;
-    if (!desktop || sketchUpPending.current || (active && !isWorkspaceReadyRef.current)) throw new Error('项目库正在忙，请稍后重试。');
-    const stages: Record<string, string> = { reading: '读取模型', geometry: '处理几何和贴图', opening: '正在打开 SketchUp', exporting: '正在导出模型和贴图', saving: '保存项目' };
+    if (!desktop || sketchUpPending.current || (active && !isWorkspaceReadyRef.current)) throw new Error(t('项目库正在忙，请稍后重试。', 'Project library is busy. Please try again shortly.'));
+    const stages: Record<string, string> = {
+      reading: t('读取模型', 'Reading SKP model'),
+      geometry: t('处理几何和贴图', 'Processing geometry & textures'),
+      opening: t('正在打开 SketchUp', 'Opening SketchUp'),
+      exporting: t('正在导出模型和贴图', 'Exporting model & textures'),
+      saving: t('保存项目', 'Saving project'),
+    };
     let result: { projectId: string; updated: boolean; needsRebind?: boolean; cached?: boolean; warnings?: string[]; usedExistingLocation?: boolean } | undefined;
     sketchUpPending.current = true;
     try {
       if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
-      if (!await saveCurrentProject()) throw new Error('当前项目保存失败，请保存后重试。');
+      if (!await saveCurrentProject()) throw new Error(t('当前项目保存失败，请保存后重试。', 'Failed to save current project. Please save and retry.'));
       signal.throwIfAborted();
       const response = await fetch('/api/sketchup/import-path', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
         body: JSON.stringify({ file, projectId: active?.id ?? null, projectParentToken, initialWorkspace: createEmptyWorkspace(promptPresetCatalog?.defaults) }),
       });
-      if (!response.ok) throw new Error(await readApiErrorMessage(response, '无法启动 SketchUp 导入。'));
-      if (!response.body) throw new Error('无法读取 SketchUp 导入进度。');
+      if (!response.ok) throw new Error(await readApiErrorMessage(response, t('无法启动 SketchUp 导入。', 'Failed to start SketchUp import.')));
+      if (!response.body) throw new Error(t('无法读取 SketchUp 导入进度。', 'Unable to read SketchUp import progress.'));
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -4043,25 +4110,30 @@ export default function App() {
       } finally {
         await reader.cancel().catch(() => {});
       }
-      if (!result) throw new Error('SketchUp 导入未完成，请重试。');
+      if (!result) throw new Error(t('SketchUp 导入未完成，请重试。', 'SketchUp import did not complete. Please try again.'));
       if (active && result.projectId === active.id) {
         // Refresh before autosave resumes so the previous model cannot overwrite the new import.
         isWorkspaceReadyRef.current = false;
         try {
           const updated = await projectRepository.loadProject(active.id);
-          if (!updated) throw new Error('项目不存在。');
+          if (!updated) throw new Error(t('项目不存在。', 'Project not found.'));
           activeProjectRef.current = { ...active, updatedAt: updated.updatedAt };
           flushSync(() => { applyWorkspace(updated.workspace); setAgentOpen(true); });
           isWorkspaceReadyRef.current = true;
         } catch {
-          return { projectId: active.id, content: `已保存 ${name}。请点「打开项目」重新载入模型。` };
+          return { projectId: active.id, content: t(`已保存 ${name}。请点「打开项目」重新载入模型。`, `Saved ${name}. Click "Open Project" to reload the model.`) };
         }
       }
       await loadProjects();
-      const detail = result.needsRebind ? ' 模型已变更，请重新绑定局部材质区域。' : '';
-      const warnings = result.warnings?.length ? ` 有 ${result.warnings.length} 条材质提示，可在项目内查看。` : '';
-      const locationNotice = result.usedExistingLocation ? ' 已沿用项目原保存位置。' : '';
-      return { projectId: result.projectId, content: `${result.cached ? '已复用缓存' : result.updated ? '已更新' : '已导入'} ${name}。${locationNotice}${detail}${warnings}` };
+      const detail = result.needsRebind ? t(' 模型已变更，请重新绑定局部材质区域。', ' Scene changed — please rebind local material regions.') : '';
+      const warnings = result.warnings?.length ? t(` 有 ${result.warnings.length} 条材质提示，可在项目内查看。`, ` ${result.warnings.length} material note(s) available inside the project.`) : '';
+      const locationNotice = result.usedExistingLocation ? t(' 已沿用项目原保存位置。', ' Kept existing project folder location.') : '';
+      const actionWord = result.cached
+        ? t('已复用缓存', 'Loaded from cache:')
+        : result.updated
+          ? t('已更新', 'Updated')
+          : t('已导入', 'Imported');
+      return { projectId: result.projectId, content: `${actionWord} ${name}.${locationNotice}${detail}${warnings}` };
     } finally {
       sketchUpPending.current = false;
     }
@@ -4069,17 +4141,17 @@ export default function App() {
 
   const importLibrarySkp = async (file: File, projectParentToken?: string) => {
     if (!desktop || manualSkp.current || agentPending.current) return;
-    if (!/\.skp$/i.test(file.name)) { setSketchUpNotice('请一次选择一个 .skp 文件。'); return; }
+    if (!/\.skp$/i.test(file.name)) { setSketchUpNotice(t('请一次选择一个 .skp 文件。', 'Please select one .skp file at a time.')); return; }
     const abort = new AbortController();
     manualSkp.current = abort;
     setSketchUpSyncing(true);
-    setSketchUpNotice(`读取模型 · ${file.name}…`);
+    setSketchUpNotice(t(`读取模型 · ${file.name}…`, `Reading model · ${file.name}…`));
     try {
       const result = await importAgentSketchUpPath(desktop.skpFilePath(file), file.name, abort.signal, setSketchUpNotice, projectParentToken);
       await openProject(result.projectId, { updateUrl: true });
       setSketchUpNotice(result.content);
     } catch (error) {
-      setSketchUpNotice(abort.signal.aborted ? '已取消导入。' : error instanceof Error ? error.message : '导入失败。');
+      setSketchUpNotice(abort.signal.aborted ? t('已取消导入。', 'Import cancelled.') : error instanceof Error ? tr(error.message) : t('导入失败。', 'Import failed.'));
     } finally {
       manualSkp.current = null;
       setSketchUpSyncing(false);
@@ -4090,27 +4162,27 @@ export default function App() {
     if (name === 'read_project') return projectForAgent();
     if (name === 'search_library') {
       const res = await fetch('/api/desktop/library', { signal });
-      if (!res.ok) throw new Error('无法读取本地资源库。');
+      if (!res.ok) throw new Error(t('无法读取本地资源库。', 'Unable to read local asset library.'));
       const data = await res.json() as { items?: Array<{ id: string; name: string; category: string; tags?: string[]; promptText?: string; imageUrl?: string }> };
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
       const category = typeof args.category === 'string' ? args.category : 'all';
       const items = (Array.isArray(data.items) ? data.items : [])
         .filter((item) => Boolean(item.imageUrl))
         .filter((item) => category === 'all' || item.category === category)
-        .filter((item) => !query || item.name.toLowerCase().includes(query) || (item.tags ?? []).some((t) => t.toLowerCase().includes(query)))
+        .filter((item) => !query || item.name.toLowerCase().includes(query) || (item.tags ?? []).some((tag) => tag.toLowerCase().includes(query)))
         .slice(0, 40)
         .map(({ id, name: itemName, category: cat, tags, promptText }) => ({ id, name: itemName, category: cat, tags: tags ?? [], promptText: promptText || '' }));
       return { ok: true, count: items.length, items };
     }
     if (name === 'annotate_live_viewport') {
       if (!dccLiveActive || !dccLiveFrame) {
-        throw new Error('当前未开启实时联动视口，请先从 3ds Max / Blender / SketchUp 同步实时画面后再自动标点。');
+        throw new Error(t('当前未开启实时联动视口，请先从 3ds Max / Blender / SketchUp 同步实时画面后再自动标点。', 'Live Sync viewport is not active. Sync a live frame from 3ds Max / Blender / SketchUp first.'));
       }
       const rawPins = Array.isArray(args.pins) ? args.pins as Array<{
         objectName: string; category: 'hard' | 'soft'; x: number; y: number;
         instruction?: string; solidColor?: string; libraryItemId?: string;
       }> : [];
-      if (!rawPins.length) throw new Error('未收到有效标注点位。');
+      if (!rawPins.length) throw new Error(t('未收到有效标注点位。', 'No valid annotation pins returned.'));
 
       // Optionally load library items if any pin referenced a libraryItemId
       const libraryMap = new Map<string, { name: string; imageUrl: string; promptText?: string }>();
@@ -4170,8 +4242,8 @@ export default function App() {
         if (!referenceImage && pin.solidColor && /^#[0-9A-Fa-f]{6}$/.test(pin.solidColor)) {
           solidColor = pin.solidColor.toUpperCase();
           referenceImage = createSolidColorSwatch(solidColor);
-          if (!instruction) instruction = `纯色材质，主色调 ${solidColor}`;
-          else if (!instruction.includes(solidColor)) instruction = `${instruction}，主色调 ${solidColor}`;
+          if (!instruction) instruction = t(`纯色材质，主色调 ${solidColor}`, `Solid color material, primary hex ${solidColor}`);
+          else if (!instruction.includes(solidColor)) instruction = t(`${instruction}，主色调 ${solidColor}`, `${instruction}, primary hex ${solidColor}`);
         }
 
         newBindings.push({
@@ -4209,39 +4281,42 @@ export default function App() {
       return { ok: true, count: newBindings.length, pins: summary };
     }
     if (name === 'set_prompt') {
-      if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw new Error('提示词格式无效。');
+      if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw new Error(t('提示词格式无效。', 'Invalid prompt format.'));
       flushSync(() => setPrompt(args.prompt as string));
       return { ok: true, prompt: args.prompt };
     }
     if (name === 'render_image') {
-      if (!activeImageApiConfigured) { setDesktopSettingsSection('service-render'); throw new Error('请先选择三维渲染模型，再发送生成要求。'); }
-      if (!viewedCamera && !(dccLiveActive && dccLiveFrame)) throw new Error('请先添加相机，并点击相机的查看按钮，再发送生成要求。');
-      if (isOptimizingModel || desktopRenderPending.current || desktopAnalysisPending.current) throw new Error('当前已有任务执行中。');
+      if (!activeImageApiConfigured) { setDesktopSettingsSection('service-render'); throw new Error(t('请先选择三维渲染模型，再发送生成要求。', 'Please configure a 3D Render model first.')); }
+      if (!viewedCamera && !(dccLiveActive && dccLiveFrame)) throw new Error(t('请先添加相机，并点击相机的查看按钮，再发送生成要求。', 'Please add a camera and enter its view first.'));
+      if (isOptimizingModel || desktopRenderPending.current || desktopAnalysisPending.current) throw new Error(t('当前已有任务执行中。', 'Another task is currently running.'));
       const result = await handleGenerate(signal);
-      if (!result?.ok) throw new Error(result?.error || '无法开始渲染，请检查工作台中的提示。');
+      if (!result?.ok) throw new Error(result?.error || t('无法开始渲染，请检查工作台中的提示。', 'Unable to start rendering. Check the workbench notice.'));
       return result;
     }
     if (name === 'generate_canvas_image' || name === 'edit_canvas_image') {
       const operation = name === 'edit_canvas_image' ? 'edit' : 'generate';
       const source = operation === 'edit' ? selectedCanvasImage : undefined;
-      if (operation === 'edit' && !source) throw new Error('请先在画布选中要修改的图片，然后再发给助手。');
+      if (operation === 'edit' && !source) throw new Error(t('请先在画布选中要修改的图片，然后再发给助手。', 'Select an image on the canvas first before asking the agent to edit it.'));
       const serviceChoice = desktopPreferences?.serviceAssignments?.[operation];
       if (!serviceChoice || !modelOptions(imageProfiles, operation).some(item => choiceKey(item.choice) === choiceKey(serviceChoice))) {
         setDesktopSettingsSection(`service-${operation}`);
-        throw new Error(`请先选择「${operation === 'edit' ? '画布改图' : '画布生图'}」的默认模型，然后再试。`);
+        const opName = operation === 'edit' ? t('画布改图', 'Canvas Image Edit') : t('画布生图', 'Canvas Text-to-Image');
+        throw new Error(t(`请先选择「${opName}」的默认模型，然后再试。`, `Please select a default model for "${opName}" first.`));
       }
-      if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw new Error('提示词格式无效。');
+      if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw new Error(t('提示词格式无效。', 'Invalid prompt format.'));
       const ratio = source?.imageAspectRatio ?? 1;
       setAgentEntries(items => [...items, { role: 'action' as const, action: 'canvas' as const,
-        content: source ? `正在修改「${source.title}」 · ${serviceChoice.model}` : `正在生成画布图片 · ${serviceChoice.model}` }].slice(-100));
+        content: source
+          ? t(`正在修改「${source.title}」 · ${serviceChoice.model}`, `Editing "${source.title}" · ${serviceChoice.model}`)
+          : t(`正在生成画布图片 · ${serviceChoice.model}`, `Generating canvas image · ${serviceChoice.model}`) }].slice(-100));
       return runCanvasImageJob({ operation, prompt: args.prompt, aspectRatio: ratio > 1.25 ? '16:9' : ratio < 0.8 ? '9:16' : '1:1',
         serviceChoice, sourceNodeId: source?.id }, signal);
     }
-    throw new Error('暂不支持此操作。');
+    throw new Error(t('暂不支持此操作。', 'Unsupported tool action.'));
   };
 
   const openBilling = useCallback(async () => {
-    if (!requireAuth('登录后才能查看积分')) return;
+    if (!requireAuth(tGlobal('登录后才能查看积分', 'Sign in to view credit balance'))) return;
     setIsBillingOpen(true);
     setIsBillingLoading(true);
     setBillingError(null);
@@ -4251,7 +4326,7 @@ export default function App() {
       setBillingData(data);
       setAuthUser(data.user);
     } catch (billingLoadError) {
-      setBillingError(billingLoadError instanceof Error ? billingLoadError.message : '账单读取失败');
+      setBillingError(billingLoadError instanceof Error ? billingLoadError.message : tGlobal('账单读取失败', 'Failed to load billing history'));
     } finally {
       setIsBillingLoading(false);
     }
@@ -4280,15 +4355,15 @@ export default function App() {
   const renderAgentPanel = (projectId: string | null) => {
     const provider = commercialMode ? 'cloud' : ((projectId ? agentProvider : libraryAgentProvider) ?? defaultAgent);
     const activeModelLabel = provider === 'custom'
-      ? (desktopPreferences?.services.agent?.model || '未配置模型')
+      ? (desktopPreferences?.services.agent?.model || t('未配置模型', 'No model configured'))
       : provider === 'codex'
-        ? (desktopPreferences?.codex?.plan ? `Codex (${desktopPreferences.codex.plan})` : 'Codex 默认模型')
+        ? (desktopPreferences?.codex?.plan ? `Codex (${desktopPreferences.codex.plan})` : t('Codex 默认模型', 'Codex Default'))
         : provider === 'claude'
-          ? 'Claude 默认模型'
+          ? t('Claude 默认模型', 'Claude Default')
           : provider === 'codebuddy'
-            ? (desktopPreferences?.codebuddy?.currentModel || 'CodeBuddy 默认模型')
+            ? (desktopPreferences?.codebuddy?.currentModel || t('CodeBuddy 默认模型', 'CodeBuddy Default'))
             : provider === 'antigravity'
-              ? (desktopPreferences?.antigravity?.currentModel || 'Antigravity 默认模型')
+              ? (desktopPreferences?.antigravity?.currentModel || t('Antigravity 默认模型', 'Antigravity Default'))
               : undefined;
     return desktop && <div hidden={!agentOpen}><AgentPanel key={projectId ?? 'library'}
     projectId={projectId} commercialMode={commercialMode} provider={provider} available={availableAgents}
@@ -4319,9 +4394,9 @@ export default function App() {
   const sketchUpStatus = desktop && sketchUpNotice && (
     <div className="desktop-interface fixed bottom-4 left-1/2 z-50 flex max-w-[80vw] -translate-x-1/2 items-center gap-3 rounded-lg border border-[var(--desktop-border)] bg-[var(--desktop-surface)] px-4 py-3 text-sm text-[var(--desktop-text)] shadow-xl">
       {sketchUpSyncing && <Loader2 size={16} className="shrink-0 animate-spin" />}
-      <span role="status">{sketchUpNotice}</span>
-      {manualSkp.current && <button className="secondary-button" onClick={() => manualSkp.current?.abort()}>取消导入</button>}
-      {!sketchUpSyncing && <button type="button" className="icon-button-small shrink-0" aria-label="关闭同步提示" onClick={() => setSketchUpNotice('')}><X size={15} /></button>}
+      <span role="status">{tr(sketchUpNotice)}</span>
+      {manualSkp.current && <button className="secondary-button" onClick={() => manualSkp.current?.abort()}>{t('取消导入', 'Cancel Import')}</button>}
+      {!sketchUpSyncing && <button type="button" className="icon-button-small shrink-0" aria-label={t('关闭同步提示', 'Dismiss Notice')} onClick={() => setSketchUpNotice('')}><X size={15} /></button>}
     </div>
   );
 
@@ -4345,7 +4420,7 @@ export default function App() {
           <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--desktop-text,#fafafa)] text-sm font-bold tracking-tight text-[var(--desktop-bg,#09090b)] shadow-lg">3SI</span>
           <div className="flex items-center gap-2 text-sm opacity-80">
             <Loader2 size={16} className="animate-spin" />
-            <span>正在验证 3SI 账号状态…</span>
+            <span>{t('正在验证 3SI 账号状态…', 'Verifying 3SI account status…')}</span>
           </div>
         </div>
       </div>
@@ -4412,22 +4487,22 @@ export default function App() {
       {sketchUpStatus}
       {accountDialog}
       {!desktop && <input ref={modelInputRef} type="file" accept=".glb,model/gltf-binary" className="hidden" onChange={handleModelUpload} />}
-      {guidePreview && <div role="dialog" aria-modal="true" aria-label="控制图预览" className="desktop-interface fixed inset-0 z-50 grid place-items-center bg-black/70" onKeyDown={(e) => { if (e.key === 'Escape') setGuidePreview(null); }}>
+      {guidePreview && <div role="dialog" aria-modal="true" aria-label={t('控制图预览', 'Control Maps Preview')} className="desktop-interface fixed inset-0 z-50 grid place-items-center bg-black/70" onKeyDown={(e) => { if (e.key === 'Escape') setGuidePreview(null); }}>
         <section className="workbench-float max-h-[90vh] w-[min(1000px,90vw)] overflow-auto rounded-lg border p-5 shadow-2xl">
-          <div className="mb-3 flex justify-between"><strong>当前视角 · 控制图</strong><button autoFocus className="secondary-button" onClick={() => setGuidePreview(null)}>关闭预览</button></div>
+          <div className="mb-3 flex justify-between"><strong>{t('当前视角 · 控制图', 'Current View · Control Maps')}</strong><button autoFocus className="secondary-button" onClick={() => setGuidePreview(null)}>{t('关闭预览', 'Close Preview')}</button></div>
           <div className="grid grid-cols-2 gap-3">
             {[
-              { title: '构图参考', image: guidePreview.referenceImage, fileName: '3d-reference.jpg' },
-              { title: '深度图', image: guidePreview.depthImage, fileName: '3d-depth.png' },
-              { title: '线稿图', image: guidePreview.lineartImage, fileName: '3d-lineart.png' },
-              { title: '材质色块图', image: guidePreview.colorBlockImage, fileName: '3d-material-ids.png' },
-              { title: '法线图', image: guidePreview.normalImage, fileName: '3d-normal.png' },
-            ].map(({ title, image, fileName }) => image && <figure key={fileName}>
+              { title: t('构图参考', 'Composition Reference'), isRef: true, image: guidePreview.referenceImage, fileName: '3d-reference.jpg' },
+              { title: t('深度图', 'Depth Map'), isRef: false, image: guidePreview.depthImage, fileName: '3d-depth.png' },
+              { title: t('线稿图', 'Lineart'), isRef: false, image: guidePreview.lineartImage, fileName: '3d-lineart.png' },
+              { title: t('材质色块图', 'Material ID'), isRef: false, image: guidePreview.colorBlockImage, fileName: '3d-material-ids.png' },
+              { title: t('法线图', 'Normal Map'), isRef: false, image: guidePreview.normalImage, fileName: '3d-normal.png' },
+            ].map(({ title, isRef, image, fileName }) => image && <figure key={fileName}>
               <img src={image} alt={title} className="w-full object-contain" />
               <figcaption className="flex items-center justify-between gap-2 py-1">
-                <span>{title}{title === '构图参考' && ' · 4K'}</span>
-                <button type="button" className="secondary-button" aria-label={`将${title}加入画布`} onClick={() => addGuideToCanvas(title, image)}>
-                  <Plus size={13} /> 加入画布
+                <span>{title}{isRef && ' · 4K'}</span>
+                <button type="button" className="secondary-button" aria-label={t(`将${title}加入画布`, `Add ${title} to Canvas`)} onClick={() => addGuideToCanvas(title, image)}>
+                  <Plus size={13} /> {t('加入画布', 'Add to Canvas')}
                 </button>
               </figcaption>
             </figure>)}
@@ -4440,13 +4515,13 @@ export default function App() {
 
       <header className="three-app-header flex h-12 items-center justify-between border-b px-3">
         <div className="editor-header-left">
-          <button className="editor-back-button" disabled={sketchUpSyncing} onClick={() => void returnToProjectHome()} aria-label="返回项目管理" title="返回项目列表">
+          <button className="editor-back-button" disabled={sketchUpSyncing} onClick={() => void returnToProjectHome()} aria-label={t('返回项目管理', 'Back to Projects')} title={t('返回项目列表', 'Back to Project Home')}>
             <ChevronLeft size={18} />
           </button>
         </div>
 
         <div className="text-xs font-semibold text-zinc-400">
-          3SI Studio · {currentProjectName || '未命名项目'}
+          3SI Studio · {currentProjectName || t('未命名项目', 'Untitled Project')}
         </div>
 
         <div className="flex items-center gap-2">
@@ -4464,58 +4539,59 @@ export default function App() {
                   ? 'bg-amber-400'
                   : 'bg-emerald-400'
             }`} />
-            {saveStatus === 'failed' ? '保存失败' : saveStatus === 'saving' ? '保存中' : '已保存'}
+            {saveStatus === 'failed' ? t('保存失败', 'Save failed') : saveStatus === 'saving' ? t('保存中', 'Saving…') : t('已保存', 'Saved')}
           </div>
           {desktop
             ? <>
+              <LanguageToggleButton />
               {accountButton}
               <button type="button" className="secondary-button" aria-pressed={agentOpen} disabled={sketchUpSyncing || agentBusy || isGenerating || isOptimizingModel || isAnalyzingStyleReference} onClick={() => setAgentOpen(open => !open)}><Bot size={15} /> 3SI Agent</button>
-              <button type="button" className="secondary-button" disabled={sketchUpSyncing || agentBusy} onClick={() => setDesktopSettingsSection('general')}><Settings size={15} /> 设置</button>
+              <button type="button" className="secondary-button" disabled={sketchUpSyncing || agentBusy} onClick={() => setDesktopSettingsSection('general')}><Settings size={15} /> {t('设置', 'Settings')}</button>
             </>
-            : <button type="button" className="secondary-button points-button-3d" onClick={() => void openBilling()}>积分 {authUser?.balancePoints ?? 0}</button>}
+            : <button type="button" className="secondary-button points-button-3d" onClick={() => void openBilling()}>{t(`积分 ${authUser?.balancePoints ?? 0}`, `Credits ${authUser?.balancePoints ?? 0}`)}</button>}
         </div>
       </header>
 
       <main className="grid h-[calc(100%-48px)] grid-cols-[280px_minmax(0,1fr)_360px] grid-rows-[minmax(0,1fr)_260px] gap-1 p-1">
         <Panel
           title={desktop ? (
-            <div className="workbench-tabs" role="group" aria-label="工作区">
+            <div className="workbench-tabs" role="group" aria-label={t('工作区', 'Workspace')}>
               <button type="button" aria-pressed={activePage === 'config'} onClick={() => setActivePage('config')}>
-                {dccLiveActive && dccLiveFrame ? '实时联动' : '3D 视口'}
+                {dccLiveActive && dccLiveFrame ? t('实时联动', 'Live Sync') : t('3D 视口', '3D Viewport')}
               </button>
-              <button type="button" aria-pressed={activePage === 'output'} onClick={() => setActivePage('output')}>画布</button>
+              <button type="button" aria-pressed={activePage === 'output'} onClick={() => setActivePage('output')}>{t('画布', 'Canvas')}</button>
             </div>
-          ) : '3D 视口'}
+          ) : t('3D 视口', '3D Viewport')}
           center={activePage === 'config' && dccLiveActive && dccLiveFrame ? (
             <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
               <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--desktop-text, #fafafa)' }} />
               <span className="font-semibold" style={{ color: 'var(--desktop-text, #fafafa)' }}>
-                实时视口 · {dccLiveFrame.provider === '3ds-max' ? '3ds Max' : dccLiveFrame.provider === 'blender' ? 'Blender' : 'SketchUp'}
+                {t('实时视口', 'Live')} · {dccLiveFrame.provider === '3ds-max' ? '3ds Max' : dccLiveFrame.provider === 'blender' ? 'Blender' : 'SketchUp'}
               </span>
               <span className="max-w-[260px] truncate">
                 {dccLiveFrame.sceneName}{dccLiveFrame.camera?.name ? ` · ${dccLiveFrame.camera.name}` : ''}
               </span>
             </div>
           ) : undefined}
-          hint={activePage === 'config' && !(dccLiveActive && dccLiveFrame) && viewedCamera ? viewedCamera.name : undefined}
+          hint={activePage === 'config' && !(dccLiveActive && dccLiveFrame) && viewedCamera ? tr(viewedCamera.name) : undefined}
           actions={activePage === 'config' && dccLiveActive && dccLiveFrame ? (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 className="secondary-button h-6 px-2 text-[11px]"
                 disabled={dccLiveRefreshing}
-                title="立即抓取最新视口画面"
+                title={t('立即抓取最新视口画面', 'Capture latest viewport frame immediately')}
                 onClick={() => void refreshDccViewport()}
               >
-                <RotateCw size={11} className={dccLiveRefreshing ? 'animate-spin' : ''} />刷新
+                <RotateCw size={11} className={dccLiveRefreshing ? 'animate-spin' : ''} />{t('刷新', 'Sync')}
               </button>
               <button
                 type="button"
                 className="secondary-button h-6 px-2 text-[11px]"
-                title="退出实时联动，返回 3SI 独立模型模式"
+                title={t('退出实时联动，返回 3SI 独立模型模式', 'Exit Live Sync and return to standalone 3D viewport')}
                 onClick={() => void exitDccLiveViewport()}
               >
-                <X size={11} />退出
+                <X size={11} />{t('退出', 'Exit')}
               </button>
             </div>
           ) : undefined}
@@ -4545,14 +4621,14 @@ export default function App() {
               onPickOrbitCenter={(pt) => {
                 setOrbitCenter(pt);
                 setIsPickingOrbitCenter(false);
-                setSketchUpNotice('已锁定 3D 环绕中心点，可点「实时预览运镜」查看环绕效果');
+                setSketchUpNotice(t('已锁定 3D 环绕中心点，可点「实时预览运镜」查看环绕效果', '3D orbit pivot locked — click "Preview Motion" to inspect the orbit trajectory'));
               }}
               onPlaceCameraPoint={placeCameraPoint}
               onCameraChange={updateCamera}
               isMaterialBindingMode={isMaterialBindingMode}
               selectedMaterialRegions={highlightedBinding?.regions ?? selectedMaterialRegions}
               onMaterialRegionSelect={handleMaterialRegionSelect}
-              onModelLoadError={(message) => setError(`模型加载失败：${message}`)}
+              onModelLoadError={(message) => setError(t(`模型加载失败：${message}`, `Failed to load model: ${message}`))}
               isGenerating={isGenerating}
               annotationMode={annotationMode}
               annotations={viewportAnnotations}
@@ -4601,7 +4677,7 @@ export default function App() {
 
             <div className="absolute left-3 top-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5">
               <div className="workbench-float flex items-center gap-1 rounded-md border px-1.5 py-1">
-                <select aria-label="视口视角" className="field-control !h-7 !w-auto shrink-0 !px-1.5 text-xs"
+                <select aria-label={t('视口视角', 'Viewport View')} className="field-control !h-7 !w-auto shrink-0 !px-1.5 text-xs"
                   value={viewedCameraId ? 'camera' : editorView}
                   onChange={event => {
                     const value = event.target.value;
@@ -4610,13 +4686,13 @@ export default function App() {
                       if (camera) viewCamera(camera.id);
                     } else changeEditorView(value as EditorView);
                   }}>
-                  <option value="top">顶视图（T）</option>
-                  <option value="front">前视图（F）</option>
-                  <option value="left">左视图（L）</option>
-                  <option value="perspective">透视图（P）</option>
-                  <option value="camera" disabled={!cameras.length}>相机视图（C）</option>
+                  <option value="top">{t('顶视图（T）', 'Top (T)')}</option>
+                  <option value="front">{t('前视图（F）', 'Front (F)')}</option>
+                  <option value="left">{t('左视图（L）', 'Left (L)')}</option>
+                  <option value="perspective">{t('透视图（P）', 'Perspective (P)')}</option>
+                  <option value="camera" disabled={!cameras.length}>{t('相机视图（C）', 'Camera (C)')}</option>
                 </select>
-                <select aria-label="视口显示模式" className="field-control !h-7 !w-auto shrink-0 !px-1.5 text-xs"
+                <select aria-label={t('视口显示模式', 'Viewport Display Mode')} className="field-control !h-7 !w-auto shrink-0 !px-1.5 text-xs"
                   value={displayMode !== 'wireframe' && showModelEdges && modelEdgesUrl ? `${displayMode}-edges` : displayMode}
                   onChange={event => {
                     const value = event.target.value;
@@ -4632,16 +4708,16 @@ export default function App() {
                     }
                     setDisplayMode(mode);
                   }}>
-                  <option value="textured">材质</option>
-                  {sketchUpLink?.nativeAssetId && <option value="textured-edges">材质 + 边线（F4）</option>}
-                  <option value="shaded">着色</option>
-                  {sketchUpLink?.nativeAssetId && <option value="shaded-edges">着色 + 边线</option>}
-                  <option value="wireframe">线框</option>
+                  <option value="textured">{t('材质', 'Textured')}</option>
+                  {sketchUpLink?.nativeAssetId && <option value="textured-edges">{t('材质 + 边线（F4）', 'Textured + Edges (F4)')}</option>}
+                  <option value="shaded">{t('着色', 'Shaded Clay')}</option>
+                  {sketchUpLink?.nativeAssetId && <option value="shaded-edges">{t('着色 + 边线', 'Shaded + Edges')}</option>}
+                  <option value="wireframe">{t('线框', 'Wireframe')}</option>
                 </select>
               </div>
               {!desktop && <button
                 className="viewport-button"
-                title={isOptimizingModel ? '正在优化模型...' : '上传 GLB，保留材质并 Draco 压缩'}
+                title={isOptimizingModel ? t('正在优化模型...', 'Optimizing model…') : t('上传 GLB，保留材质并 Draco 压缩', 'Upload GLB with Draco compression')}
                 disabled={isOptimizingModel}
                 onClick={() => modelInputRef.current?.click()}
               >
@@ -4649,7 +4725,9 @@ export default function App() {
               </button>}
               <button
                 className={`viewport-button ${backgroundUrl ? 'viewport-button-active' : ''}`}
-                title={desktop ? (backgroundUrl ? '背景图（资源库 / 更换 / 清除）' : '背景图（从本地资源库或电脑选择）') : (backgroundUrl ? '清除背景图' : '上传背景图')}
+                title={desktop
+                  ? (backgroundUrl ? t('背景图（资源库 / 更换 / 清除）', 'Backdrop (Library / Replace / Clear)') : t('背景图（从本地资源库或电脑选择）', 'Backdrop (Choose from Library or Disk)'))
+                  : (backgroundUrl ? t('清除背景图', 'Clear Backdrop') : t('上传背景图', 'Upload Backdrop'))}
                 onClick={() => {
                   if (desktop) setLibraryPickerMode('background');
                   else if (backgroundUrl) setBackgroundBlob(null);
@@ -4661,7 +4739,7 @@ export default function App() {
               <span className="mx-0.5 h-6 w-px bg-white/10" />
               <button
                 className={`viewport-button ${annotationMode === 'brush' ? 'viewport-button-active' : ''}`}
-                title="画笔标注"
+                title={t('画笔标注', 'Brush Annotation')}
                 aria-pressed={annotationMode === 'brush'}
                 onClick={() => {
                   setIsMaterialBindingMode(false);
@@ -4673,7 +4751,7 @@ export default function App() {
               </button>
               <button
                 className={`viewport-button ${annotationMode === 'text' ? 'viewport-button-active' : ''}`}
-                title="文字标注"
+                title={t('文字标注', 'Text Callout')}
                 aria-pressed={annotationMode === 'text'}
                 onClick={() => {
                   setIsMaterialBindingMode(false);
@@ -4685,7 +4763,7 @@ export default function App() {
               </button>
               <button
                 className={`viewport-button ${isMaterialBindingMode ? 'viewport-button-active' : ''}`}
-                title="材质面绑定"
+                title={t('材质面绑定', 'Surface Material Binding')}
                 aria-pressed={isMaterialBindingMode}
                 onClick={() => {
                   setAnnotationMode('none');
@@ -4701,8 +4779,8 @@ export default function App() {
                   <button
                     type="button"
                     className={`viewport-button ${workspaceModal === 'library' ? 'viewport-button-active' : ''}`}
-                    title="资源库"
-                    aria-label="打开资源库"
+                    title={t('资源库', 'Asset Library')}
+                    aria-label={t('打开资源库', 'Open Asset Library')}
                     onClick={() => setWorkspaceModal('library')}
                   >
                     <BookOpen size={15} />
@@ -4710,8 +4788,8 @@ export default function App() {
                   <button
                     type="button"
                     className={`viewport-button ${cameraMotionOpen ? 'viewport-button-active' : ''}`}
-                    title="自动运镜与关键帧（6 种电影运镜预设 + 实时预览）"
-                    aria-label="自动运镜"
+                    title={t('自动运镜与关键帧（6 种电影运镜预设 + 实时预览）', 'Auto Camera Motion & Keyframes (6 cinematic presets + live preview)')}
+                    aria-label={t('自动运镜', 'Auto Camera Motion')}
                     onClick={() => {
                       if (cameraMotionOpen) {
                         handleStopCameraMotion();
@@ -4756,7 +4834,7 @@ export default function App() {
                 {isOptimizingModel ? (
                   <span className="flex items-center gap-2">
                     <Loader2 size={13} className="animate-spin text-emerald-300" />
-                    正在优化模型，可能需要几十秒...
+                    {t('正在优化模型，可能需要几十秒...', 'Optimizing 3D model — this may take up to a minute…')}
                   </span>
                 ) : (
                   <span className="text-emerald-200">{modelOptimizationSummary}</span>
@@ -4776,38 +4854,38 @@ export default function App() {
                         <span className="inline-flex h-4 min-w-4 items-center justify-center rounded bg-red-500/80 px-1 text-[10px] font-bold text-white">
                           {formatCircledNumber(pinNumberByBindingId.size + 1)}
                         </span>
-                        待配材质（{selectedMaterialRegions.length} 处）
+                        {t(`待配材质（${selectedMaterialRegions.length} 处）`, `Pending Material (${selectedMaterialRegions.length} pin${selectedMaterialRegions.length > 1 ? 's' : ''})`)}
                       </span>
                     ) : (
-                      <span title={selectedMaterialRegions.map((region) => region.label).join('、')}>
-                        已选 {selectedMaterialRegions.length} 个区域
+                      <span title={selectedMaterialRegions.map((region) => region.label).join(t('、', ', '))}>
+                        {t(`已选 ${selectedMaterialRegions.length} 个区域`, `${selectedMaterialRegions.length} region${selectedMaterialRegions.length > 1 ? 's' : ''} selected`)}
                       </span>
                     )}
                     {!dccLiveActive && (
                       <button type="button" className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground}
-                        title="将整个模型中共用所选材质的区域加入选择"
+                        title={t('将整个模型中共用所选材质的区域加入选择', 'Select all surfaces in the scene sharing this material')}
                         onClick={() => setSelectedMaterialRegions(regions => viewportRef.current?.expandMaterialSelection(regions) ?? regions)}>
-                        选择相同材质
+                        {t('选择相同材质', 'Select Same Material')}
                       </button>
                     )}
                     <button className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => void pasteMaterialReferenceFromClipboard()}>
-                      <ClipboardPaste size={13} />粘贴材质
+                      <ClipboardPaste size={13} />{t('粘贴材质', 'Paste Texture')}
                     </button>
                     <button className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => materialReferenceInputRef.current?.click()}>
-                      <Upload size={13} />上传材质
+                      <Upload size={13} />{t('上传材质', 'Upload Texture')}
                     </button>
                     {desktop && (
                       <button type="button" className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => setLibraryPickerMode('material')}>
-                        资源库材质
+                        {t('资源库材质', 'From Library')}
                       </button>
                     )}
                     <button type="button" className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => bindSolidColorMaterial()}>
-                      纯色材质
+                      {t('纯色材质', 'Solid Color')}
                     </button>
                     <button
                       type="button"
                       className="viewport-button h-7 w-7"
-                      title="清空选择"
+                      title={t('清空选择', 'Clear Selection')}
                       disabled={isRemovingMaterialBackground}
                       onClick={() => setSelectedMaterialRegions([])}
                     >
@@ -4815,7 +4893,9 @@ export default function App() {
                     </button>
                   </>
                 ) : (
-                  <span>{dccLiveActive ? '点击画面打标 · 按住 Ctrl 多处共用同一编号（也可在右侧 3SI Agent 语音/文字自动标点）' : '点击选择区域，按住 Ctrl 可多选'}</span>
+                  <span>{dccLiveActive
+                    ? t('点击画面打标 · 按住 Ctrl 多处共用同一编号（也可在右侧 3SI Agent 语音/文字自动标点）', 'Click viewport to place pins · Hold Ctrl to share a pin number (or use @Auto-Pin in 3SI Agent)')
+                    : t('点击选择区域，按住 Ctrl 可多选', 'Click surface to select · Hold Ctrl for multi-select')}</span>
                 )}
               </div>
             )}
@@ -4823,13 +4903,13 @@ export default function App() {
             {annotationMode !== 'none' && (
               <div className="absolute left-3 top-14 z-50 flex items-center gap-2 workbench-float rounded-md border px-2.5 py-2 text-xs shadow-lg">
                 {annotationMode === 'brush' ? <Brush size={14} className="text-red-500" /> : <Type size={14} className="text-red-500" />}
-                <span>{annotationMode === 'brush' ? '画笔' : '文字'}</span>
+                <span>{annotationMode === 'brush' ? t('画笔', 'Brush') : t('文字', 'Text')}</span>
                 <input
                   type="color"
                   value={annotationColor}
                   onChange={(event) => setAnnotationColor(event.target.value)}
                   className="h-6 w-8 rounded border border-white/10 bg-transparent"
-                  title="颜色"
+                  title={t('颜色', 'Color')}
                 />
                 {annotationMode === 'brush' ? (
                   <>
@@ -4840,7 +4920,7 @@ export default function App() {
                       value={annotationSize}
                       onChange={(event) => setAnnotationSize(Number(event.target.value))}
                       className="w-28 accent-red-500"
-                      title="画笔粗细"
+                      title={t('画笔粗细', 'Brush Size')}
                     />
                     <span className="w-8 text-zinc-500">{annotationSize}px</span>
                     <button
@@ -4849,7 +4929,7 @@ export default function App() {
                       disabled={!viewportAnnotations.strokes.length}
                       onClick={() => setViewportAnnotations((items) => ({ ...items, strokes: items.strokes.slice(0, -1) }))}
                     >
-                      撤销
+                      {t('撤销', 'Undo')}
                     </button>
                   </>
                 ) : (
@@ -4861,7 +4941,7 @@ export default function App() {
                       value={annotationFontSize}
                       onChange={(event) => setAnnotationFontSize(Number(event.target.value))}
                       className="w-28 accent-emerald-400"
-                      title="文字大小"
+                      title={t('文字大小', 'Font Size')}
                     />
                     <span className="w-8 text-zinc-500">{annotationFontSize}px</span>
                     <button
@@ -4870,7 +4950,7 @@ export default function App() {
                       disabled={!viewportAnnotations.texts.length}
                       onClick={() => setViewportAnnotations((items) => ({ ...items, texts: items.texts.slice(0, -1) }))}
                     >
-                      撤销
+                      {t('撤销', 'Undo')}
                     </button>
                   </>
                 )}
@@ -4880,7 +4960,7 @@ export default function App() {
                   disabled={!viewportAnnotations.strokes.length && !viewportAnnotations.texts.length}
                   onClick={() => setViewportAnnotations(emptyViewportAnnotations())}
                 >
-                  <Trash2 size={12} />清空
+                  <Trash2 size={12} />{t('清空', 'Clear')}
                 </button>
               </div>
             )}
@@ -4889,20 +4969,20 @@ export default function App() {
 
             <div className="viewport-help pointer-events-none absolute bottom-3 right-3 z-30 max-w-[calc(100%-1.5rem)] rounded-md border px-2.5 py-2 text-xs leading-relaxed">
               {annotationMode === 'brush'
-                ? '画笔标注：按住左键绘制 · 标注会随构图参考图提交给 AI'
+                ? t('画笔标注：按住左键绘制 · 标注会随构图参考图提交给 AI', 'Brush Annotation: Hold Left-Click to draw · Submitted to AI with composition reference')
                 : annotationMode === 'text'
-                  ? '文字标注：点击视口添加文字 · 拖动 + 移动 · 标注会提交给 AI'
+                  ? t('文字标注：点击视口添加文字 · 拖动 + 移动 · 标注会提交给 AI', 'Text Callout: Click viewport to place callout · Drag + to reposition · Submitted to AI')
                   : viewedCamera
                     ? viewedCamera.projectionMode === 'two-point'
-                      ? '两点透视已锁定正角度转向 · 中键平移 · 滚轮推拉 · Shift 微调'
-                      : '中键平移 · 滚轮推拉 · 右键转向 · Shift 微调 · P 透视图'
+                      ? t('两点透视已锁定正角度转向 · 中键平移 · 滚轮推拉 · Shift 微调', '2-Point Perspective level locked · Middle-Drag Pan · Scroll Dolly · Shift Fine-Tune')
+                      : t('中键平移 · 滚轮推拉 · 右键转向 · Shift 微调 · P 透视图', 'Middle-Drag Pan · Scroll Dolly · Right-Drag Look · Shift Fine-Tune · P Free View')
                     : editorView !== 'perspective'
-                      ? '中键平移 · 滚轮缩放 · C 进入相机'
-                      : '中键平移 · Alt+中键环绕 · 滚轮缩放 · C 进入相机'}
+                      ? t('中键平移 · 滚轮缩放 · C 进入相机', 'Middle-Drag Pan · Scroll Zoom · C Camera View')
+                      : t('中键平移 · Alt+中键环绕 · 滚轮缩放 · C 进入相机', 'Middle-Drag Pan · Alt+Middle Orbit · Scroll Zoom · C Camera View')}
             </div>
             {cameraPlacement && <div className="workbench-float absolute bottom-12 left-3 z-30 flex items-center gap-2 rounded-md border px-3 py-2 text-xs" role="status">
-              {cameraPlacement.position ? '再点镜头朝向的位置' : '点击顶视图放置相机机身'}
-              <button type="button" className="secondary-button" onClick={() => setCameraPlacement(null)}>取消</button>
+              {cameraPlacement.position ? t('再点镜头朝向的位置', 'Now click the camera look-at target') : t('点击顶视图放置相机机身', 'Click in Top View to place camera body')}
+              <button type="button" className="secondary-button" onClick={() => setCameraPlacement(null)}>{t('取消', 'Cancel')}</button>
             </div>}
           </div>
           {!desktop && activePage === 'output' && <div className="absolute inset-0">
@@ -4911,7 +4991,7 @@ export default function App() {
               onUpdateNode={updateCanvasNode} onDeleteNode={deleteCanvasNode} onMoveNode={moveCanvasNode} onViewChange={setCanvasView}
               onImport={importCanvasImages} onLink={toggleCanvasLink}
               onAddText={(position) => setCanvasNodes(items => [...items, {
-                ...position, id: crypto.randomUUID(), nodeType: 'text', source: 'canvas', title: '文本', text: '',
+                ...position, id: crypto.randomUUID(), nodeType: 'text', source: 'canvas', title: t('文本', 'Text'), text: '',
               }])}
               onCreateWorkflow={desktop ? createCanvasWorkflow : undefined}
               renderWorkflow={renderCanvasWorkflow} onStopTask={stopCanvasWorkflow} onRetryTask={retryCanvasWorkflow}
@@ -4930,7 +5010,7 @@ export default function App() {
         <Panel title="3SI Render" className={`col-start-3 row-start-1 ${desktop ? 'row-span-2' : ''}`} blocked={workspaceBlocked}
           actions={desktop && !commercialMode && <button type="button" className="secondary-button h-6 px-2 text-xs"
             onClick={openPromptPreview}>
-            <Eye size={12} />查看出图请求
+            <Eye size={12} />{t('查看出图请求', 'Inspect Request')}
           </button>}>
           <div className="flex h-full min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden p-2">
             {dccLiveActive && dccLiveFrame && (
@@ -4948,7 +5028,7 @@ export default function App() {
                     onChange={(event) => setDccKeepViewportPrompt(event.target.checked)}
                     style={{ accentColor: 'var(--desktop-focus, #ffffff)' }}
                   />
-                  提示词保持原视口构图与比例（4K 自动去黑边）
+                  {t('提示词保持原视口构图与比例（4K 自动去黑边）', 'Lock exact viewport composition & framing (4K auto-crop bars)')}
                 </label>
                 <label className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
                   <input
@@ -4957,14 +5037,14 @@ export default function App() {
                     onChange={(event) => setDccAutoCaptureOnRender(event.target.checked)}
                     style={{ accentColor: 'var(--desktop-focus, #ffffff)' }}
                   />
-                  点击生成时自动抓取最新画面，成图直发画布
+                  {t('点击生成时自动抓取最新画面，成图直发画布', 'Auto-sync latest frame on render & send result to Canvas')}
                 </label>
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="shrink-0 text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                    出图比例
+                    {t('出图比例', 'Aspect Ratio')}
                   </span>
                   <SelectControl
-                    ariaLabel="实时画面出图比例"
+                    ariaLabel={t('实时画面出图比例', 'Live Render Aspect Ratio')}
                     className="h-7 flex-1 text-[11px]"
                     value={dccAspectRatio}
                     disabled={isGenerating}
@@ -4972,7 +5052,10 @@ export default function App() {
                     options={[
                       {
                         value: 'auto',
-                        label: `跟随视口（${resolveLiveAspectRatio('auto', dccLiveFrame.camera?.width, dccLiveFrame.camera?.height)}）`,
+                        label: t(
+                          `跟随视口（${resolveLiveAspectRatio('auto', dccLiveFrame.camera?.width, dccLiveFrame.camera?.height)}）`,
+                          `Match Viewport (${resolveLiveAspectRatio('auto', dccLiveFrame.camera?.width, dccLiveFrame.camera?.height)})`,
+                        ),
                       },
                       ...LIVE_ASPECT_PRESETS.map((r) => ({ value: r, label: r })),
                     ]}
@@ -4981,13 +5064,13 @@ export default function App() {
               </div>
             )}
             <div className="shrink-0 rounded-md border border-white/10 bg-[var(--three-control-bg)] p-2">
-              <div className="text-[10px] font-semibold text-zinc-400">结构图</div>
+              <div className="text-[10px] font-semibold text-zinc-400">{t('结构图', 'Structure Guides')}</div>
               <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1.5">
                 {([
-                  ['depth', '深度图'],
-                  ['normal', '法线图'],
-                  ['lineart', '线稿图'],
-                  ['colorBlocks', '材质色块图'],
+                  ['depth', t('深度图', 'Depth Map')],
+                  ['normal', t('法线图', 'Normal Map')],
+                  ['lineart', t('线稿图', 'Lineart')],
+                  ['colorBlocks', t('材质色块图', 'Material ID')],
                 ] as const).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-1.5 text-[10px] text-zinc-400">
                     <input
@@ -5002,8 +5085,9 @@ export default function App() {
                 ))}
               </div>
               <div className="mt-1.5 text-[9px] leading-relaxed text-zinc-600">
-                {promptMode === 'manual' ? '手动出图时，构图参考、控制图和局部材质绑定不参与生成。'
-                  : '构图参考按原画幅生成 4K 图，并随视口显示边线。材质色块图仅用于检查材质分区，不提交给 AI。'}
+                {promptMode === 'manual'
+                  ? t('手动出图时，构图参考、控制图和局部材质绑定不参与生成。', 'In Manual Prompt mode, composition, structure guides, and local material bindings are bypassed.')
+                  : t('构图参考按原画幅生成 4K 图，并随视口显示边线。材质色块图仅用于检查材质分区，不提交给 AI。', 'Composition is captured in 4K matching viewport edges. Material ID is for local inspection only.')}
               </div>
               {dccLiveActive && dccLiveFrame && (
                 <div className="mt-2 border-t pt-2" style={{ borderColor: 'var(--desktop-border, rgba(255, 255, 255, 0.09))' }}>
@@ -5014,18 +5098,20 @@ export default function App() {
                       disabled={dccGuideLoading}
                       onClick={() => void previewDccGuideMaps()}
                     >
-                      {dccGuideLoading ? '计算深度/线稿中…' : '预览控制图'}
+                      {dccGuideLoading ? t('计算深度/线稿中…', 'Computing Depth / Lineart…') : t('预览控制图', 'Preview Control Maps')}
                     </button>
                   </div>
                   <div className="mt-1.5 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                    实时联动已切换为编号标注定位，直接点击视口打点即可绑定材质
+                    {t('实时联动已切换为编号标注定位，直接点击视口打点即可绑定材质', 'Live Sync uses numbered pins — click surfaces in the viewport to assign textures')}
                   </div>
                 </div>
               )}
               {!dccLiveActive && sketchUpLink && (
                 <div className="mt-2 border-t border-white/10 pt-2 text-[11px] text-zinc-400">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">{sketchUpLink.provider === '3ds-max' ? '3ds Max' : sketchUpLink.provider === 'blender' ? 'Blender' : 'SketchUp'} 同步 · {new Date(sketchUpLink.syncedAt).toLocaleString('zh-CN')}</span>
+                    <span className="truncate">
+                      {sketchUpLink.provider === '3ds-max' ? '3ds Max' : sketchUpLink.provider === 'blender' ? 'Blender' : 'SketchUp'} {t('同步', 'Synced')} · {new Date(sketchUpLink.syncedAt).toLocaleString(isEn ? 'en-US' : 'zh-CN')}
+                    </span>
                   </div>
                   {(sketchUpLink.nativeAssetId || sketchUpLink.provider === '3ds-max' || sketchUpLink.provider === 'blender') && (
                     <button
@@ -5037,24 +5123,24 @@ export default function App() {
                           const images = viewportRef.current?.captureRenderInputs({ depth: true, normal: true, lineart: true, colorBlocks: true });
                           if (images) setGuidePreview(images);
                         } catch (err) {
-                          setError(err instanceof Error ? err.message : '控制图生成失败。');
+                          setError(err instanceof Error ? tr(err.message) : t('控制图生成失败。', 'Failed to capture control maps.'));
                         }
                       }}
                     >
-                      预览控制图
+                      {t('预览控制图', 'Preview Control Maps')}
                     </button>
                   )}
                   {!!sketchUpLink.warnings?.length && (
                     <details className="mt-1.5 text-[10px]">
-                      <summary>材质导入提示（{sketchUpLink.warnings.length}）</summary>
-                      {sketchUpLink.warnings.map((message) => <p key={message}>{message}</p>)}
+                      <summary>{t(`材质导入提示（${sketchUpLink.warnings.length}）`, `Material Import Notes (${sketchUpLink.warnings.length})`)}</summary>
+                      {sketchUpLink.warnings.map((message) => <p key={message}>{tr(message)}</p>)}
                     </details>
                   )}
                 </div>
               )}
             </div>
             <label className="grid shrink-0 gap-1 text-[10px] text-zinc-500">
-              生成模式
+              {t('生成模式', 'Render Mode')}
               <SelectControl
                 value={promptSelections.generationMode}
                 disabled={!promptPresetCatalog || promptMode === 'manual'}
@@ -5062,16 +5148,16 @@ export default function App() {
                   setPromptSelections((selections) => ({ ...selections, generationMode: nextValue }));
                   setPrompt((current) => {
                     if (nextValue === 'normal_render') {
-                      return current.trim() ? current : DEFAULT_RENDER_PROMPT;
+                      return current.trim() ? current : defaultRenderPromptForLocale();
                     }
-                    return current.trim() === DEFAULT_RENDER_PROMPT ? '' : current;
+                    return isDefaultRenderPrompt(current) ? '' : current;
                   });
                 }}
                 className="h-8 px-1.5 text-[11px]"
                 options={
                   promptPresetCatalog
                     ? promptPresetCatalog.generationModes.map((option) => ({ value: option.key, label: option.label }))
-                    : [{ value: promptSelections.generationMode, label: '加载中...' }]
+                    : [{ value: promptSelections.generationMode, label: t('加载中...', 'Loading…') }]
                 }
               />
             </label>
@@ -5079,10 +5165,12 @@ export default function App() {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-[11px] font-semibold text-zinc-300">
-                    {sameSpaceReference ? '同空间效果参考图' : '空间风格参考图'}
+                    {sameSpaceReference ? t('同空间效果参考图', 'Same-Space Angle Reference') : t('空间风格参考图', 'Style Reference')}
                   </div>
                   <div className="mt-0.5 text-[10px] text-zinc-600">
-                    {sameSpaceReference ? '添加上一机位的效果图，沿用材质和灯光。' : '最多 1 张，重新上传会替换当前图片'}
+                    {sameSpaceReference
+                      ? t('添加上一机位的效果图，沿用材质和灯光。', 'Attach a render from another angle to preserve materials & lighting.')
+                      : t('最多 1 张，重新上传会替换当前图片', 'Up to 1 image — uploading again replaces the current reference')}
                   </div>
                 </div>
                 <button
@@ -5090,17 +5178,17 @@ export default function App() {
                   className="secondary-button h-7 shrink-0 px-2 text-[11px]"
                   onClick={() => styleReferenceInputRef.current?.click()}
                 >
-                  <Upload size={13} />{styleReference ? '替换参考图' : '添加参考图'}
+                  <Upload size={13} />{styleReference ? t('替换参考图', 'Replace') : t('添加参考图', 'Add Image')}
                 </button>
               </div>
               {styleReference && (
                 <div className="mt-2">
                   <div className="relative w-fit overflow-hidden rounded border border-white/10">
-                    <img src={styleReference.image} className="h-14 w-20 object-cover" alt="空间风格参考图" />
+                    <img src={styleReference.image} className="h-14 w-20 object-cover" alt={t('空间风格参考图', 'Style Reference')} />
                     <button
                       type="button"
                       className="absolute right-0.5 top-0.5 rounded bg-black/70 p-0.5 text-zinc-300 hover:text-red-300"
-                      title="删除空间风格参考图"
+                      title={t('删除空间风格参考图', 'Remove Style Reference')}
                       onClick={clearStyleReference}
                     >
                       <X size={11} />
@@ -5109,7 +5197,7 @@ export default function App() {
                 </div>
               )}
               <label className="mt-2 grid gap-1 text-[10px] text-zinc-500">
-                {sameSpaceReference ? '参考强度' : '风格强度'} {styleReferenceWeight.toFixed(2)}
+                {sameSpaceReference ? t('参考强度', 'Reference Weight') : t('风格强度', 'Style Weight')} {styleReferenceWeight.toFixed(2)}
                 <input
                   type="range"
                   min="0"
@@ -5128,14 +5216,14 @@ export default function App() {
                 className="secondary-button mt-2 h-8 w-full justify-center px-2 text-[11px]"
               >
                 {isAnalyzingStyleReference ? <Loader2 size={13} className="animate-spin" /> : <ImageIcon size={13} />}
-                {isAnalyzingStyleReference ? '正在分析风格...' : '分析风格参考图'}
+                {isAnalyzingStyleReference ? t('正在分析风格...', 'Analyzing style…') : t('分析风格参考图', 'Analyze Style Reference')}
               </button>
               {stylePromptSuggestion ? (
                 <details key={currentProjectId} className="mt-2 rounded-md border border-white/10">
                   <summary className="cursor-pointer rounded-md px-2 py-1.5 text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-500">
-                    风格、氛围与光影比
+                    {t('风格、氛围与光影比', 'Style, Atmosphere & Lighting Ratio')}
                     <span className="ml-2 workbench-muted" role="status">
-                      {stylePromptAnalysisStatus || (canReviewStyleSuggestion ? '可查看并应用分析结果' : '')}
+                      {stylePromptAnalysisStatus || (canReviewStyleSuggestion ? t('可查看并应用分析结果', 'Review & apply extracted prompt') : '')}
                     </span>
                   </summary>
                   <div className="grid gap-2 border-t border-white/10 p-2">
@@ -5144,7 +5232,7 @@ export default function App() {
                     </pre>
                     <button type="button" onClick={applyStyleAnalysisToPrompt} disabled={isAnalyzingStyleReference || !canReviewStyleSuggestion}
                       className="secondary-button h-7 justify-self-end px-2 text-[11px]">
-                      <ClipboardPaste size={13} />应用分析结果
+                      <ClipboardPaste size={13} />{t('应用分析结果', 'Apply to Prompt')}
                     </button>
                   </div>
                 </details>
@@ -5155,12 +5243,12 @@ export default function App() {
             </div>
             <div className="flex min-h-36 flex-1 flex-col gap-1 text-xs font-medium">
               <div className="flex items-center justify-between gap-2">
-                <label htmlFor="render-prompt">渲染提示词</label>
+                <label htmlFor="render-prompt">{t('渲染提示词', 'Render Prompt')}</label>
                 <label className="flex cursor-pointer items-center gap-1.5 text-[11px] workbench-muted">
                   <input type="checkbox" role="switch" checked={promptMode === 'auto'}
                     onChange={(event) => setPromptMode(event.target.checked ? 'auto' : 'manual')}
                     className="accent-emerald-400" />
-                  自动提示词
+                  {t('自动提示词', 'Auto Prompt')}
                 </label>
               </div>
               <textarea
@@ -5169,27 +5257,32 @@ export default function App() {
                 aria-required={promptMode === 'manual'}
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
-                placeholder={promptMode === 'auto' ? '可留空，也可以补充渲染要求。' : '填写你希望 AI 怎么渲染。'}
+                placeholder={promptMode === 'auto'
+                  ? t('可留空，也可以补充渲染要求。', 'Optional — add lighting, mood, or material notes.')
+                  : t('填写你希望 AI 怎么渲染。', 'Describe how AI should render this scene.')}
                 className="min-h-20 w-full flex-1 resize-none rounded-md border border-white/10 bg-[var(--three-control-bg)] p-3 text-sm font-normal leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-500 focus:border-emerald-400/50"
               />
               <p id="render-prompt-mode-hint" className="text-[11px] workbench-muted">
-                {promptMode === 'auto' ? '软件会补充内置出图要求。'
-                  : styleReference ? '发送手写提示词和已添加的参考图。' : '仅发送手写提示词。'}
+                {promptMode === 'auto'
+                  ? t('软件会补充内置出图要求。', '3SI automatically attaches spatial & material constraints.')
+                  : styleReference
+                    ? t('发送手写提示词和已添加的参考图。', 'Sends your custom prompt plus the attached reference image.')
+                    : t('仅发送手写提示词。', 'Sends only your custom prompt.')}
               </p>
             </div>
-            {!viewedCamera && <div className="text-[11px] text-amber-300/80">请先添加相机，并点击列表中的查看按钮进入渲染视角。</div>}
-            {!promptPresetCatalog && <div className="text-[11px] text-amber-300/80">提示词预设尚未加载，请检查本地后端。</div>}
+            {!viewedCamera && !(dccLiveActive && dccLiveFrame) && <div className="text-[11px] text-amber-300/80">{t('请先添加相机，并点击列表中的查看按钮进入渲染视角。', 'Add a camera first and click the eye icon to enter its render view.')}</div>}
+            {!promptPresetCatalog && <div className="text-[11px] text-amber-300/80">{t('提示词预设尚未加载，请检查本地后端。', 'Prompt presets have not loaded yet. Please check local backend.')}</div>}
             <div className="grid min-w-0 shrink-0 gap-1.5">
               {desktop && !useLegacyGptFrame && <div className="flex min-w-0 items-center justify-between gap-2">
-                <span className="shrink-0 text-[11px] workbench-muted">输出清晰度</span>
-                <SelectControl ariaLabel="输出清晰度" className="h-[32px] flex-1" openAbove
+                <span className="shrink-0 text-[11px] workbench-muted">{t('输出清晰度', 'Resolution')}</span>
+                <SelectControl ariaLabel={t('输出清晰度', 'Resolution')} className="h-[32px] flex-1" openAbove
                   value={activeRenderResolutions.includes(finalImageSize) ? finalImageSize : activeRenderDefaultRes}
                   disabled={isGenerating || isAnalyzingStyleReference || isOptimizingModel || activeRenderResolutions.length <= 1}
                   onChange={value => setFinalImageSize(value as GeminiImageSize)}
                   options={activeRenderResolutions.map(res => ({ value: res, label: res }))} />
               </div>}
               {desktop && <div className="flex min-w-0 items-center gap-1.5">
-                <SelectControl ariaLabel="渲染模型" className="render-model-control h-[36px] min-w-0 flex-1" openAbove
+                <SelectControl ariaLabel={t('渲染模型', 'Render Model')} className="render-model-control h-[36px] min-w-0 flex-1" openAbove
                   value={choiceKey(projectRenderChoice)} disabled={isGenerating || isAnalyzingStyleReference || isOptimizingModel}
                   onChange={value => {
                     setError(null);
@@ -5204,17 +5297,17 @@ export default function App() {
                   }}
                   options={[
                     { value: '', label: defaultRenderChoice
-                      ? `默认 · ${configuredRenderOptions.find(item => choiceKey(item.choice) === choiceKey(defaultRenderChoice))?.label ?? '模型不可用'}`
-                      : '尚未选择默认模型' },
+                      ? `${t('默认', 'Default')} · ${configuredRenderOptions.find(item => choiceKey(item.choice) === choiceKey(defaultRenderChoice))?.label ?? t('模型不可用', 'Model Unavailable')}`
+                      : t('尚未选择默认模型', 'No Default Model Selected') },
                     ...(projectRenderChoice && !activeRenderOption
-                      ? [{ value: choiceKey(projectRenderChoice), label: `${projectRenderChoice.model}（不可用）`, disabled: true }]
+                      ? [{ value: choiceKey(projectRenderChoice), label: `${projectRenderChoice.model}${t('（不可用）', ' (Unavailable)')}`, disabled: true }]
                       : []),
                     ...configuredRenderOptions.map(({ choice, label }) => ({ value: choiceKey(choice), label })),
                   ]} />
                 <button type="button" className="secondary-button h-[36px] shrink-0" disabled={isGenerating || isAnalyzingStyleReference}
-                  aria-label="配置三维渲染模型" title="配置三维渲染模型" onClick={() => setDesktopSettingsSection('service-render')}><Settings size={14} /></button>
+                  aria-label={t('配置三维渲染模型', 'Configure 3D Render Models')} title={t('配置三维渲染模型', 'Configure 3D Render Models')} onClick={() => setDesktopSettingsSection('service-render')}><Settings size={14} /></button>
               </div>}
-              {!desktop && !activeImageApiConfigured && <div className="text-[11px] text-amber-300/80">渲染服务尚未配置</div>}
+              {!desktop && !activeImageApiConfigured && <div className="text-[11px] text-amber-300/80">{t('渲染服务尚未配置', 'Render service not configured')}</div>}
               {(() => {
                 const isCloudRender = activeRenderChoice?.serviceId === '3si-cloud' && Boolean(activeCloudRenderModel || trialStatus.render);
                 const effRes = activeRenderResolutions.includes(finalImageSize) ? finalImageSize : activeRenderDefaultRes;
@@ -5230,30 +5323,35 @@ export default function App() {
                 return <>
                   <button onClick={() => void handleGenerate()} disabled={isGenerating || (Boolean(desktop) && isAnalyzingStyleReference) || isOptimizingModel || !promptPresetCatalog || (!viewedCamera && !(dccLiveActive && dccLiveFrame)) || renderBalanceInsufficient} className="primary-button h-10 justify-center">
                     {isGenerating ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}
-                    {isGenerating ? '正在生成图像...' : `生成渲染图${cloudPts > 0 ? ` · ${cloudPts} 积分` : ''}`}
+                    {isGenerating
+                      ? t('正在生成图像...', 'Generating render…')
+                      : `${t('生成渲染图', 'Generate Render')}${cloudPts > 0 ? t(` · ${cloudPts} 积分`, ` · ${cloudPts} pts`) : ''}`}
                   </button>
                   {desktop && latestImageHistoryItem && <button type="button" className="secondary-button justify-center text-xs"
-                    onClick={() => showResultOnCanvas(latestImageHistoryItem.id)}>在画布查看</button>}
+                    onClick={() => showResultOnCanvas(latestImageHistoryItem.id)}>{t('在画布查看', 'View on Canvas')}</button>}
                   {!desktop && <div className={`text-center text-[11px] font-semibold ${pricingLoadFailed ? 'text-amber-300' : renderBalanceInsufficient ? 'text-red-300' : 'text-emerald-300'}`}>
                     {renderCostText}
                   </div>}
                   {isCloudRender && <div className="text-center text-[11px] text-zinc-400">
-                    {effRes} 每次 {cloudPts} 积分 · 余额 {trialStatus.license?.balancePoints ?? 0} 积分
+                    {t(
+                      `${effRes} 每次 ${cloudPts} 积分 · 余额 ${trialStatus.license?.balancePoints ?? 0} 积分`,
+                      `${effRes} · ${cloudPts} pts/run · Balance ${trialStatus.license?.balancePoints ?? 0} pts`,
+                    )}
                   </div>}
                 </>;
               })()}
             </div>
-            {error && <div className="rounded-md border border-red-400/20 bg-red-400/5 p-2 text-xs leading-relaxed text-red-300">{error}</div>}
+            {error && <div className="rounded-md border border-red-400/20 bg-red-400/5 p-2 text-xs leading-relaxed text-red-300">{tr(error)}</div>}
           </div>
         </Panel>
 
         {!(dccLiveActive && dccLiveFrame) && (
-        <Panel title="相机" hint={desktop ? undefined : '自由视口中编辑目标相机'} className="col-start-1 row-start-1">
+        <Panel title={t('相机', 'Cameras')} hint={desktop ? undefined : t('自由视口中编辑目标相机', 'Edit cameras in Free View')} className="col-start-1 row-start-1">
           <div className="h-full overflow-y-auto text-xs"
             ref={(node) => { if (node) node.inert = workspaceBlocked; }}>
             <div className="flex items-center justify-end border-b border-white/10 px-2.5 py-2">
               <button type="button" className="secondary-button" disabled={Boolean(cameraPlacement) || isGenerating} onClick={beginCameraPlacement}>
-                <Plus size={13} />新建相机
+                <Plus size={13} />{t('新建相机', 'New Camera')}
               </button>
             </div>
             <div className="max-h-48 space-y-1 overflow-y-auto p-1.5">
@@ -5261,7 +5359,7 @@ export default function App() {
                 className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left ${!viewedCamera && editorView === 'perspective' ? 'bg-emerald-400/15 text-emerald-200' : 'text-zinc-400 hover:bg-white/5'}`}
                 onClick={enterFreeViewport}
               >
-                <Eye size={13} />自由视口
+                <Eye size={13} />{t('自由视口', 'Free View')}
               </button>
               {cameras.map((camera) => (
                 <div key={camera.id} className={`flex items-center rounded ${
@@ -5275,16 +5373,16 @@ export default function App() {
                     if (viewedCameraId) viewCamera(camera.id);
                     else { setCameraPlacement(null); setSelectedCameraId(camera.id); }
                   }}>
-                    <CameraIcon size={13} className="shrink-0" /><span className="truncate">{camera.name}</span>
+                    <CameraIcon size={13} className="shrink-0" /><span className="truncate">{tr(camera.name)}</span>
                   </button>
                   <button
                     className={`px-1.5 py-1.5 ${viewedCameraId === camera.id ? 'text-emerald-300' : 'text-zinc-600 hover:text-zinc-200'}`}
-                    title={`查看 ${camera.name}`}
+                    title={t(`查看 ${camera.name}`, `View ${tr(camera.name)}`)}
                     onClick={() => viewCamera(camera.id)}
                   >
                     <Eye size={13} />
                   </button>
-                  <button className="px-2 py-1.5 text-zinc-600 hover:text-red-300" title={`删除 ${camera.name}`} onClick={() => deleteCamera(camera.id)}>
+                  <button className="px-2 py-1.5 text-zinc-600 hover:text-red-300" title={t(`删除 ${camera.name}`, `Delete ${tr(camera.name)}`)} onClick={() => deleteCamera(camera.id)}>
                     <Trash2 size={13} />
                   </button>
                 </div>
@@ -5294,14 +5392,14 @@ export default function App() {
               <div className="border-t border-white/10 p-2">
                 <div className="mb-2 grid gap-1.5">
                   <label className="field-label">
-                    相机高度（mm）
+                    {t('相机高度（mm）', 'Camera Height (mm)')}
                     <input type="number" step="10" value={Number((selectedCamera.position[1] * 1000).toFixed(2))}
                       onChange={event => handleCameraHeightChange(event.target.value)} className="field-control" />
                   </label>
                   {!viewedCameraId && <button type="button" className="primary-button justify-center"
-                    onClick={() => viewCamera(selectedCamera.id)}><Eye size={13} />进入相机视角</button>}
+                    onClick={() => viewCamera(selectedCamera.id)}><Eye size={13} />{t('进入相机视角', 'Enter Camera View')}</button>}
                   <label className="field-label">
-                    焦距（mm）
+                    {t('焦距（mm）', 'Focal Length (mm)')}
                     <input type="number" min="0.0001" step="1" value={selectedCamera.focalLength}
                       onChange={event => handleCameraPropertyChange('focalLength', event.target.value)} className="field-control" />
                   </label>
@@ -5311,13 +5409,15 @@ export default function App() {
                     className={`rounded border px-2 py-1.5 text-[11px] ${selectedCamera.projectionMode === 'two-point' ? 'border-emerald-400/60 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/5 text-zinc-400 hover:bg-white/10'}`}
                     onClick={() => handleProjectionModeChange(selectedCamera.projectionMode === 'two-point' ? 'perspective' : 'two-point')}
                   >
-                    两点透视
+                    {t('两点透视', '2-Point Perspective')}
                   </button>
                 </div>
                 <div className="mb-2 grid gap-1">
                   <button
                     disabled={selectedCamera.projectionMode === 'two-point'}
-                    title={selectedCamera.projectionMode === 'two-point' ? '两点透视始终保持相机与目标点同高' : '锁定相机与目标点的世界 Y 坐标'}
+                    title={selectedCamera.projectionMode === 'two-point'
+                      ? t('两点透视始终保持相机与目标点同高', '2-Point Perspective automatically keeps camera and target at equal height')
+                      : t('锁定相机与目标点的世界 Y 坐标', 'Lock camera and target world Y elevation')}
                     className={`rounded border px-2 py-1.5 text-[11px] ${
                       selectedCamera.projectionMode === 'two-point' || selectedCamera.targetLocks.sameHeight
                         ? 'border-sky-400/60 bg-sky-400/15 text-sky-200'
@@ -5325,36 +5425,36 @@ export default function App() {
                     } disabled:cursor-not-allowed disabled:opacity-70`}
                     onClick={() => handleTargetLockChange('sameHeight', !selectedCamera.targetLocks.sameHeight)}
                   >
-                    同高锁定
+                    {t('同高锁定', 'Lock Elevation')}
                   </button>
                 </div>
                 <div className="mb-2 rounded border border-white/10 bg-[var(--three-control-bg)] p-1.5">
                   <div className="mb-1 flex items-center justify-between text-[10px] text-zinc-500">
-                    <span>相机旋转</span>
+                    <span>{t('相机旋转', 'Camera Roll')}</span>
                     <span>{(selectedCamera.rollQuarterTurns ?? 0) * 90}°</span>
                   </div>
                   <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
                       className="secondary-button h-7 justify-center px-2 text-[11px]"
-                      title="相机左旋 90°"
+                      title={t('相机左旋 90°', 'Roll Left 90°')}
                       onClick={() => handleCameraRoll(-1)}
                     >
-                      <RotateCcw size={13} />左旋 90°
+                      <RotateCcw size={13} />{t('左旋 90°', 'Roll -90°')}
                     </button>
                     <button
                       type="button"
                       className="secondary-button h-7 justify-center px-2 text-[11px]"
-                      title="相机右旋 90°"
+                      title={t('相机右旋 90°', 'Roll Right 90°')}
                       onClick={() => handleCameraRoll(1)}
                     >
-                      <RotateCw size={13} />右旋 90°
+                      <RotateCw size={13} />{t('右旋 90°', 'Roll +90°')}
                     </button>
                   </div>
                 </div>
                 <div className="mb-2 grid gap-1.5">
                   <label className="grid gap-1 text-[10px] text-zinc-500">
-                    裁切 unit
+                    {t('裁切 unit', 'Near Clip (m)')}
                     <input
                       type="number"
                       min="0.01"
@@ -5367,7 +5467,7 @@ export default function App() {
                   </label>
                 </div>
                 <div className="mb-1.5 flex items-center justify-between text-[11px] text-zinc-400">
-                  <span>相机安全框</span>
+                  <span>{t('相机安全框', 'Safe Frame')}</span>
                   <span>{selectedCamera.frame.width} × {selectedCamera.frame.height}</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1">
@@ -5376,7 +5476,7 @@ export default function App() {
                       className={`rounded border px-2 py-1.5 text-[11px] ${selectedCamera.frame.mode === 'viewport' ? 'border-emerald-400/60 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/5 text-zinc-400 hover:bg-white/10'}`}
                       onClick={() => handleFramePresetChange('viewport')}
                     >
-                      当前视口
+                      {t('当前视口', 'Viewport')}
                     </button>
                   )}
                   {activeAspectPresets.map((preset) => (
@@ -5395,10 +5495,10 @@ export default function App() {
                   ))}
                 </div>
                 {!useLegacyGptFrame && !officialGoogleRender && !officialOpenAiRender && selectedCamera.frame.mode === 'viewport' && (
-                  <div className="mt-1.5 text-[10px] leading-relaxed text-amber-200/70">参考图会严格裁剪；AI 输出比例由当前接口决定，可能需要二次裁剪。</div>
+                  <div className="mt-1.5 text-[10px] leading-relaxed text-amber-200/70">{t('参考图会严格裁剪；AI 输出比例由当前接口决定，可能需要二次裁剪。', 'Reference pass crops strictly to viewport; final AI ratio depends on the provider.')}</div>
                 )}
                 {useLegacyGptFrame && (
-                  <div className="mt-1.5 text-[10px] leading-relaxed text-emerald-200/70">GPT 图像渲染仅提供横图 16:9、方图 1:1、竖图 9:16 三档安全框。</div>
+                  <div className="mt-1.5 text-[10px] leading-relaxed text-emerald-200/70">{t('GPT 图像渲染仅提供横图 16:9、方图 1:1、竖图 9:16 三档安全框。', 'GPT Image rendering supports 16:9, 1:1, and 9:16 safe frames.')}</div>
                 )}
               </div>
             )}
@@ -5406,7 +5506,7 @@ export default function App() {
         </Panel>
         )}
 
-        <Panel title="局部材质绑定" hint="同图自动合并区域" className="col-span-2 col-start-1 row-start-2" blocked={workspaceBlocked}>
+        <Panel title={t('局部材质绑定', 'Local Material Binding')} hint={t('同图自动合并区域', 'Auto-merges identical textures')} className="col-span-2 col-start-1 row-start-2" blocked={workspaceBlocked}>
           <div className="flex h-full min-h-0 flex-col gap-2 p-2">
             <div className="flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-[var(--three-control-bg)] p-1">
               {(['hard', 'soft'] as MaterialCategory[]).map((category) => {
@@ -5435,15 +5535,15 @@ export default function App() {
                 );
               })}
               <span className="ml-auto rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                材质组 {materialBindings.length}/{MAX_MATERIAL_BINDINGS}
+                {t(`材质组 ${materialBindings.length}/${MAX_MATERIAL_BINDINGS}`, `Groups ${materialBindings.length}/${MAX_MATERIAL_BINDINGS}`)}
               </span>
             </div>
             <div className="flex min-h-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {visibleMaterialBindings.length === 0 ? (
                 <div className="flex h-full w-full items-center justify-center rounded-md border border-dashed border-white/10 text-xs" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
                   {dccLiveActive
-                    ? `点击左上角定位图标，在画面打点绑定${materialCategoryLabel(activeMaterialCategory)}贴图或纯色`
-                    : `开启材质面绑定，点击模型表面并绑定${materialCategoryLabel(activeMaterialCategory)}参考图`}
+                    ? t(`点击左上角定位图标，在画面打点绑定${materialCategoryLabel(activeMaterialCategory)}贴图或纯色`, `Click the Pin icon at top-left to drop pins on the viewport and bind ${materialCategoryLabel(activeMaterialCategory)} textures or colors`)
+                    : t(`开启材质面绑定，点击模型表面并绑定${materialCategoryLabel(activeMaterialCategory)}参考图`, `Enable Surface Material Binding at top-left, click a mesh surface, and assign an ${materialCategoryLabel(activeMaterialCategory)} texture`)}
                 </div>
               ) : (
                 visibleMaterialBindings.map((binding, idx) => {
@@ -5452,11 +5552,11 @@ export default function App() {
                   const pinNo = pinNumberByBindingId.get(binding.id);
                   const badgeText = pinNo ? formatCircledNumber(pinNo) : `M${idx + 1}`;
                   const titleText = binding.objectName?.trim()
-                    || binding.instruction.replace(/^纯色材质，主色调\s*/, '').trim()
-                    || (pinNo ? `编号 ${formatCircledNumber(pinNo)}` : binding.regions[0]?.label || `材质 ${idx + 1}`);
+                    || binding.instruction.replace(/^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*/i, '').trim()
+                    || (pinNo ? t(`编号 ${formatCircledNumber(pinNo)}`, `Pin ${formatCircledNumber(pinNo)}`) : binding.regions[0]?.label || t(`材质 ${idx + 1}`, `Material ${idx + 1}`));
                   const subtitleText = pinNo
-                    ? `${binding.regions.length} 个点位 · 双击编辑`
-                    : `${binding.regions.length} 个区域 · 双击编辑`;
+                    ? t(`${binding.regions.length} 个点位 · 双击编辑`, `${binding.regions.length} pin${binding.regions.length > 1 ? 's' : ''} · Double-click`)
+                    : t(`${binding.regions.length} 个区域 · 双击编辑`, `${binding.regions.length} region${binding.regions.length > 1 ? 's' : ''} · Double-click`);
                   return (
                     <div
                       key={binding.id}
@@ -5485,7 +5585,7 @@ export default function App() {
                           setRegionDialogBindingId(binding.id);
                         }
                       }}
-                      title="单击高亮定位，双击编辑材质与说明"
+                      title={t('单击高亮定位，双击编辑材质与说明', 'Click to highlight · Double-click to edit texture & notes')}
                       className="group relative flex h-16 w-48 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left transition"
                       style={{
                         borderColor: isSelected ? '#ef4444' : 'var(--desktop-border, rgba(255, 255, 255, 0.12))',
@@ -5497,7 +5597,7 @@ export default function App() {
                           <img src={binding.referenceImage} alt={titleText} className="h-full w-full object-cover" />
                         ) : (
                           <div className="grid h-full w-full place-items-center border border-dashed border-red-400/50 text-[10px] text-red-500">
-                            待配
+                            {t('待配', 'Unset')}
                           </div>
                         )}
                         <span className="absolute left-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded bg-red-500/80 px-1 text-[10px] font-bold leading-none text-white shadow">
@@ -5514,7 +5614,7 @@ export default function App() {
                       </div>
                       <button
                         type="button"
-                        title="删除此材质绑定"
+                        title={t('删除此材质绑定', 'Delete Material Group')}
                         className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-black/50 text-[10px] text-white opacity-0 transition hover:bg-red-500 group-hover:opacity-100"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -5531,7 +5631,7 @@ export default function App() {
           </div>
         </Panel>
         {!desktop && <Panel
-          title="图片生成"
+          title={t('图片生成', 'Render Output')}
           className="col-start-3 row-start-2"
           blocked={workspaceBlocked}
           actions={(
@@ -5540,32 +5640,33 @@ export default function App() {
               className="secondary-button h-6 px-2 text-[10px]"
               onClick={openPromptPreview}
             >
-              <Eye size={12} />查看出图请求
+              <Eye size={12} />{t('查看出图请求', 'Inspect Request')}
             </button>
           )}
         >
-          <div id="workbench-render-result" tabIndex={-1} role="region" aria-label="渲染结果" className="flex h-full flex-col justify-between gap-3 p-3">
+          <div id="workbench-render-result" tabIndex={-1} role="region" aria-label={t('渲染结果', 'Render Result')} className="flex h-full flex-col justify-between gap-3 p-3">
             <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-white/10 bg-[var(--three-control-bg)]">
               {latestImageHistoryItem?.generatedImage ? (
                 <img
                   src={latestImageHistoryItem.generatedImage}
-                  alt="本次生成图片"
+                  alt={t('本次生成图片', 'Latest Render')}
                   className="h-full w-full cursor-zoom-in object-contain"
                   onDoubleClick={() => openImagePreview({
-                    title: '本次生成图片',
+                    title: t('本次生成图片', 'Latest Render'),
                     image: latestImageHistoryItem.generatedImage ?? '',
                     fileName: '3d-render-latest.png',
                   })}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center px-4 text-center text-xs leading-relaxed text-zinc-600">
-                  生成完成后，这里会显示本次图片的下载入口。                </div>
+                  {t('生成完成后，这里会显示本次图片的下载入口。', 'Your generated render will appear here once complete.')}
+                </div>
               )}
             </div>
             {hasActualImageDimensions(latestImageHistoryItem) && (
               <div className={`shrink-0 text-center text-[10px] ${actualImageMeets2K(latestImageHistoryItem) ? 'text-zinc-500' : 'text-amber-300'}`}>
-                实际尺寸 {latestImageHistoryItem?.actualImageWidth} × {latestImageHistoryItem?.actualImageHeight}
-                {!actualImageMeets2K(latestImageHistoryItem) && ' · 上游未达到 2K'}
+                {t('实际尺寸', 'Actual Size')} {latestImageHistoryItem?.actualImageWidth} × {latestImageHistoryItem?.actualImageHeight}
+                {!actualImageMeets2K(latestImageHistoryItem) && t(' · 上游未达到 2K', ' · Below 2K')}
               </div>
             )}
             <div className="grid shrink-0 grid-cols-2 gap-2">
@@ -5575,14 +5676,14 @@ export default function App() {
                 disabled={!latestImageHistoryItem?.generatedImage}
                 onClick={() => void downloadLatestImage()}
               >
-                <Download size={14} />下载这次图片
+                <Download size={14} />{t('下载这次图片', 'Download Render')}
               </button>
               <button
                 type="button"
                 className="secondary-button h-10 justify-center text-xs"
                 onClick={() => setIsHistoryDialogOpen(true)}
               >
-                <Eye size={14} />查看历史记录
+                <Eye size={14} />{t('查看历史记录', 'History')}
               </button>
             </div>
           </div>
@@ -5600,7 +5701,7 @@ export default function App() {
           >
             <div className="flex items-center justify-between border-b border-white/10 px-5 py-3">
               <h2 className="truncate text-sm font-semibold">{previewImage.title}</h2>
-              <button type="button" onClick={closeImagePreview} className="icon-button-small" title="关闭">
+              <button type="button" onClick={closeImagePreview} className="icon-button-small" title={t('关闭', 'Close')}>
                 <X size={17} />
               </button>
             </div>
@@ -5608,9 +5709,9 @@ export default function App() {
               <img src={previewImage.image} alt={previewImage.title} className="h-full w-full object-contain" />
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-white/10 px-5 py-4">
-              <button type="button" onClick={closeImagePreview} className="secondary-button">关闭</button>
+              <button type="button" onClick={closeImagePreview} className="secondary-button">{t('关闭', 'Close')}</button>
               <button type="button" onClick={() => void downloadPreviewImage()} className="primary-button">
-                <Download size={14} />下载
+                <Download size={14} />{t('下载', 'Download')}
               </button>
             </div>
           </div>
@@ -5619,24 +5720,25 @@ export default function App() {
 
       {isPromptDialogOpen && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/65 p-6 backdrop-blur-sm">
-          <div role="dialog" aria-modal="true" aria-label="查看出图请求"
+          <div role="dialog" aria-modal="true" aria-label={t('查看出图请求', 'Inspect Render Request')}
             onKeyDown={(event) => { if (event.key === 'Escape') setIsPromptDialogOpen(false); }}
             className="flex max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden workbench-float rounded-lg border shadow-2xl">
             <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-5 py-4">
               <div>
-                <h2 className="text-sm font-semibold">查看出图请求</h2>
+                <h2 className="text-sm font-semibold">{t('查看出图请求', 'Inspect Render Request')}</h2>
                 <p className="mt-1 text-xs leading-relaxed workbench-muted">
-                  {promptPreviewTab === 'prompt' ? '包含按当前设置附加的结构和材质约束。'
-                    : desktop ? '发往本地应用接口的参数预览，省略图片数据。' : '发往应用接口的参数预览，省略图片数据。'}
+                  {promptPreviewTab === 'prompt'
+                    ? t('包含按当前设置附加的结构和材质约束。', 'Includes spatial structure and local material constraints attached by 3SI.')
+                    : t('发往应用接口的参数预览，省略图片数据。', 'API payload preview (base64 image buffers omitted).')}
                 </p>
               </div>
-              <button autoFocus type="button" onClick={() => setIsPromptDialogOpen(false)} className="icon-button-small" title="关闭">
+              <button autoFocus type="button" onClick={() => setIsPromptDialogOpen(false)} className="icon-button-small" title={t('关闭', 'Close')}>
                 <X size={17} />
               </button>
             </div>
             <div className="px-5 pt-4">
-              <div className="workbench-tabs" role="group" aria-label="出图请求格式">
-                {([['prompt', '提交给模型的文字'], ['json', '请求 JSON']] as const).map(([tab, label]) => (
+              <div className="workbench-tabs" role="group" aria-label={t('出图请求格式', 'Request Format')}>
+                {([['prompt', t('提交给模型的文字', 'Compiled Prompt')], ['json', t('请求 JSON', 'Request JSON')]] as const).map(([tab, label]) => (
                   <button key={tab} type="button" aria-pressed={promptPreviewTab === tab}
                     onClick={() => { setPromptPreviewTab(tab); setPromptCopyStatus('idle'); }}>
                     {label}
@@ -5646,17 +5748,17 @@ export default function App() {
             </div>
             <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
               <pre className="min-h-52 whitespace-pre-wrap break-words rounded-md border border-white/10 bg-[var(--three-control-bg)] p-4 text-xs leading-relaxed">
-                {selectedPromptPreview || currentPreview?.error || '正在整理出图提示词…'}
+                {selectedPromptPreview || currentPreview?.error || t('正在整理出图提示词…', 'Compiling render prompt…')}
               </pre>
             </div>
             <div className="flex items-center justify-between border-t border-white/10 px-5 py-4">
               <span role="status" className={`text-xs ${promptCopyStatus === 'copied' ? 'text-emerald-300' : promptCopyStatus === 'failed' ? 'text-red-300' : 'workbench-muted'}`}>
-                {promptCopyStatus === 'copied' ? '已复制' : promptCopyStatus === 'failed' ? '复制失败' : ''}
+                {promptCopyStatus === 'copied' ? t('已复制', 'Copied') : promptCopyStatus === 'failed' ? t('复制失败', 'Copy failed') : ''}
               </span>
               <div className="flex gap-2">
-                <button type="button" onClick={() => setIsPromptDialogOpen(false)} className="secondary-button">关闭</button>
+                <button type="button" onClick={() => setIsPromptDialogOpen(false)} className="secondary-button">{t('关闭', 'Close')}</button>
                 <button type="button" onClick={() => void copyPromptPreview()} disabled={!selectedPromptPreview} className="primary-button">
-                  <ClipboardPaste size={14} />复制
+                  <ClipboardPaste size={14} />{t('复制', 'Copy')}
                 </button>
               </div>
             </div>
@@ -5669,18 +5771,19 @@ export default function App() {
           <div className="flex max-h-[84vh] w-full max-w-5xl flex-col overflow-hidden workbench-float rounded-lg border shadow-2xl">
             <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-5 py-4">
               <div>
-                <h2 className="text-sm font-semibold">生成历史记录</h2>
+                <h2 className="text-sm font-semibold">{t('生成历史记录', 'Generation History')}</h2>
                 <p className="mt-1 text-xs leading-relaxed workbench-muted">
-                  共 {imageHistory.length + canvasImageHistory.length} 张结果图。                </p>
+                  {t(`共 ${imageHistory.length + canvasImageHistory.length} 张结果图。`, `${imageHistory.length + canvasImageHistory.length} output image(s) total.`)}
+                </p>
               </div>
-              <button type="button" onClick={() => setIsHistoryDialogOpen(false)} className="icon-button-small" title="关闭">
+              <button type="button" onClick={() => setIsHistoryDialogOpen(false)} className="icon-button-small" title={t('关闭', 'Close')}>
                 <X size={17} />
               </button>
             </div>
 
             <div className="min-h-0 flex-1 overflow-auto p-5">
               {canvasImageHistory.length > 0 && <section className="mb-5">
-                <h3 className="mb-2 text-sm font-semibold">画布图片</h3>
+                <h3 className="mb-2 text-sm font-semibold">{t('画布图片', 'Canvas Images')}</h3>
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
                   {canvasImageHistory.map(node => <article key={node.id} className="overflow-hidden rounded-md border border-white/10 bg-[var(--three-control-bg)]">
                     <img src={node.image} alt={node.title} className="aspect-video w-full object-contain" loading="lazy" />
@@ -5689,14 +5792,14 @@ export default function App() {
                       <span className="break-all workbench-muted">{[node.generation?.serviceName, node.generation?.serviceChoice.model, formatImageTaskTime(node.generation?.elapsedMs)].filter(Boolean).join(' · ')}</span>
                       <p className="line-clamp-2 break-words" title={node.generation?.prompt}>{node.generation?.prompt}</p>
                       <div className="flex flex-wrap gap-1">
-                        <button type="button" className="secondary-button" onClick={() => { setIsHistoryDialogOpen(false); openCanvasImage(node.id); }}>在画布查看</button>
-                        <button type="button" className="secondary-button" onClick={() => void downloadImageSource(node.image!, node.title)}><Download size={12} />下载</button>
+                        <button type="button" className="secondary-button" onClick={() => { setIsHistoryDialogOpen(false); openCanvasImage(node.id); }}>{t('在画布查看', 'View on Canvas')}</button>
+                        <button type="button" className="secondary-button" onClick={() => void downloadImageSource(node.image!, node.title)}><Download size={12} />{t('下载', 'Download')}</button>
                       </div>
                     </div>
                   </article>)}
                 </div>
               </section>}
-              {canvasImageHistory.length > 0 && imageHistory.length > 0 && <h3 className="mb-2 text-sm font-semibold">三维渲染</h3>}
+              {canvasImageHistory.length > 0 && imageHistory.length > 0 && <h3 className="mb-2 text-sm font-semibold">{t('三维渲染', '3D Renders')}</h3>}
               {imageHistory.length ? (
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
                   {imageHistory.map((item, index) => {
@@ -5715,7 +5818,7 @@ export default function App() {
                               event.stopPropagation();
                               openImagePreview(finalPreview);
                             }}
-                            title="双击放大"
+                            title={t('双击放大', 'Double-click to zoom')}
                           >
                             <img src={finalPreview.image} alt={finalPreview.title} className="h-full w-full cursor-zoom-in object-cover" />
                           </button>
@@ -5728,18 +5831,18 @@ export default function App() {
                               onChange={() => toggleHistorySelection(item.id)}
                               className="accent-emerald-400"
                             />
-                            选择图片 {index + 1}
+                            {t(`选择图片 ${index + 1}`, `Select #${index + 1}`)}
                           </label>
                           <div className="text-[11px] leading-relaxed workbench-muted">
-                            <div>{item.serviceName ?? (item.renderProvider === 'gpt' ? 'GPT 图像' : 'Gemini 图像')}</div>
+                            <div>{item.serviceName ? tr(item.serviceName) : (item.renderProvider === 'gpt' ? t('GPT 图像', 'GPT Image') : t('Gemini 图像', 'Gemini Image'))}</div>
                             <div>{item.model ?? DEFAULT_GEMINI_MODEL}</div>
-                            {'name' in item.camera && <div>机位 {item.camera.name} · {item.camera.focalLength} mm</div>}
-                            {item.elapsedMs !== undefined && <div>耗时 {formatImageTaskTime(item.elapsedMs)}</div>}
-                            {item.aspectRatio && <div>画幅 {item.aspectRatio}</div>}
+                            {'name' in item.camera && <div>{t('机位', 'Camera')} {tr(item.camera.name)} · {item.camera.focalLength} mm</div>}
+                            {item.elapsedMs !== undefined && <div>{t('耗时', 'Elapsed')} {formatImageTaskTime(item.elapsedMs)}</div>}
+                            {item.aspectRatio && <div>{t('画幅', 'Aspect')} {item.aspectRatio}</div>}
                             {hasActualImageDimensions(item) && (
                               <div className={actualImageMeets2K(item) ? '' : 'text-amber-300'}>
-                                实际尺寸 {item.actualImageWidth} × {item.actualImageHeight}
-                                {!actualImageMeets2K(item) && ' · 上游未达到 2K'}
+                                {t('实际尺寸', 'Size')} {item.actualImageWidth} × {item.actualImageHeight}
+                                {!actualImageMeets2K(item) && t(' · 上游未达到 2K', ' · Below 2K')}
                               </div>
                             )}
                           </div>
@@ -5755,7 +5858,7 @@ export default function App() {
                                       event.stopPropagation();
                                       openImagePreview(preview);
                                     }}
-                                    title="双击放大"
+                                    title={t('双击放大', 'Double-click to zoom')}
                                   >
                                     <img src={preview.image} alt={preview.title} className="h-full w-full cursor-zoom-in object-cover" />
                                   </button>
@@ -5764,7 +5867,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       className="rounded p-0.5 workbench-muted hover:bg-white/10 hover:text-emerald-200"
-                                      title={`下载${preview.title}`}
+                                      title={t(`下载${preview.title}`, `Download ${preview.title}`)}
                                       onClick={() => void downloadImageSource(preview.image, preview.fileName)}
                                     >
                                       <Download size={11} />
@@ -5775,12 +5878,12 @@ export default function App() {
                             </div>
                           )}
                           <div className="grid grid-cols-2 gap-1">
-                            <button type="button" className="secondary-button h-7 px-2 text-[11px]" onClick={() => restoreFromHistory(item)}>恢复参数</button>
+                            <button type="button" className="secondary-button h-7 px-2 text-[11px]" onClick={() => restoreFromHistory(item)}>{t('恢复参数', 'Restore Params')}</button>
                             <button type="button" className="secondary-button h-7 px-2 text-[11px]" onClick={() => void downloadHistoryImages([item])}>
-                              <Download size={12} />下载
+                              <Download size={12} />{t('下载', 'Download')}
                             </button>
                           </div>
-                          {desktop && <button type="button" className="secondary-button w-full" onClick={() => showResultOnCanvas(item.id)}>在画布查看</button>}
+                          {desktop && <button type="button" className="secondary-button w-full" onClick={() => showResultOnCanvas(item.id)}>{t('在画布查看', 'View on Canvas')}</button>}
                         </div>
                       </article>
                     );
@@ -5788,20 +5891,21 @@ export default function App() {
                 </div>
               ) : canvasImageHistory.length ? null : (
                 <div className="flex min-h-64 items-center justify-center rounded-md border border-dashed border-white/10 text-sm workbench-muted">
-                  还没有生成历史。                </div>
+                  {t('还没有生成历史。', 'No generation history yet.')}
+                </div>
               )}
             </div>
 
             <div className="flex items-center justify-between border-t border-white/10 px-5 py-4">
-              <span className="text-xs workbench-muted">已选择 {selectedHistoryIds.size} 张</span>
+              <span className="text-xs workbench-muted">{t(`已选择 ${selectedHistoryIds.size} 张`, `${selectedHistoryIds.size} selected`)}</span>
               <div className="flex gap-2">
-                <button type="button" onClick={() => setIsHistoryDialogOpen(false)} className="secondary-button">关闭</button>
+                <button type="button" onClick={() => setIsHistoryDialogOpen(false)} className="secondary-button">{t('关闭', 'Close')}</button>
                 {imageHistory.length > 0 && <>
                   <button type="button" onClick={() => void downloadHistoryImages(imageHistory)} className="secondary-button">
-                    <Download size={14} />{canvasImageHistory.length ? '下载所有渲染图' : '下载所有图片'}
+                    <Download size={14} />{canvasImageHistory.length ? t('下载所有渲染图', 'Download All Renders') : t('下载所有图片', 'Download All')}
                   </button>
                   <button type="button" disabled={!selectedHistoryIds.size} onClick={() => void downloadSelectedHistoryImages()} className="primary-button">
-                    <Download size={14} />下载选中图片
+                    <Download size={14} />{t('下载选中图片', 'Download Selected')}
                   </button>
                 </>}
               </div>
@@ -5812,15 +5916,19 @@ export default function App() {
 
       {regionDialogBinding && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/65 p-6 backdrop-blur-sm">
-          <div role="dialog" aria-modal="true" aria-label="编辑材质绑定" onKeyDown={(event) => { if (event.key === 'Escape') setRegionDialogBindingId(null); }}
+          <div role="dialog" aria-modal="true" aria-label={t('编辑材质绑定', 'Edit Material Binding')} onKeyDown={(event) => { if (event.key === 'Escape') setRegionDialogBindingId(null); }}
             className="flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden workbench-float rounded-lg border shadow-2xl">
             <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-5 py-4">
               <div>
-                <h2 className="text-sm font-semibold">绑定区域</h2>
+                <h2 className="text-sm font-semibold">{t('绑定区域', 'Material Binding')}</h2>
                 <p className="mt-1 text-xs leading-relaxed workbench-muted">
-                  {materialCategoryLabel(regionDialogBinding.category)}材质已绑定 {regionDialogBinding.regions.length} 个区域。                </p>
+                  {t(
+                    `${materialCategoryLabel(regionDialogBinding.category)}材质已绑定 ${regionDialogBinding.regions.length} 个区域。`,
+                    `${materialCategoryLabel(regionDialogBinding.category)} group bound to ${regionDialogBinding.regions.length} target(s).`,
+                  )}
+                </p>
               </div>
-              <button autoFocus type="button" onClick={() => setRegionDialogBindingId(null)} className="icon-button-small" title="关闭">
+              <button autoFocus type="button" onClick={() => setRegionDialogBindingId(null)} className="icon-button-small" title={t('关闭', 'Close')}>
                 <X size={17} />
               </button>
             </div>
@@ -5829,11 +5937,11 @@ export default function App() {
               <div className="mb-4 grid grid-cols-2 gap-3">
                 <div className="overflow-hidden rounded-md border border-white/10 bg-[var(--three-control-bg)]">
                   {regionDialogBinding.referenceImage ? (
-                    <img src={regionDialogBinding.referenceImage} className="h-28 w-full object-cover" alt={`${materialCategoryLabel(regionDialogBinding.category)}材质参考图`} />
+                    <img src={regionDialogBinding.referenceImage} className="h-28 w-full object-cover" alt={t(`${materialCategoryLabel(regionDialogBinding.category)}材质参考图`, `${materialCategoryLabel(regionDialogBinding.category)} Reference`)} />
                   ) : (
                     <div className="flex h-28 flex-col items-center justify-center gap-1.5 border-b border-dashed border-red-400/30 px-3 text-center">
-                      <span className="text-xs font-medium text-red-400">待配材质（未配图时出图将自动跳过）</span>
-                      <span className="text-[10px] workbench-muted">点击下方上传贴图、选资源库或点纯色即可完成绑定</span>
+                      <span className="text-xs font-medium text-red-400">{t('待配材质（未配图时出图将自动跳过）', 'No texture assigned (skipped during render until bound)')}</span>
+                      <span className="text-[10px] workbench-muted">{t('点击下方上传贴图、选资源库或点纯色即可完成绑定', 'Paste a texture, pick from Library, or click a solid swatch below')}</span>
                     </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/10 px-2 py-1.5 text-[11px] workbench-muted">
@@ -5843,7 +5951,7 @@ export default function App() {
                         className="secondary-button !h-6 !px-2 text-[10px]"
                         onClick={() => void pasteMaterialToBinding(regionDialogBinding.id)}
                       >
-                        <ClipboardPaste size={11} />粘贴材质
+                        <ClipboardPaste size={11} />{t('粘贴材质', 'Paste')}
                       </button>
                       {desktop && (
                         <button
@@ -5854,7 +5962,7 @@ export default function App() {
                             setLibraryPickerMode('material');
                           }}
                         >
-                          资源库
+                          {t('资源库', 'Library')}
                         </button>
                       )}
                     </div>
@@ -5862,7 +5970,7 @@ export default function App() {
                       <input
                         type="color"
                         defaultValue="#E6DDD1"
-                        title="自定义纯色"
+                        title={t('自定义纯色', 'Custom Solid Color')}
                         onChange={(event) => updateMaterialBindingSolidColor(regionDialogBinding.id, event.target.value)}
                         className="h-5 w-6 cursor-pointer rounded border border-white/15 bg-transparent"
                       />
@@ -5870,7 +5978,7 @@ export default function App() {
                         <button
                           key={hex}
                           type="button"
-                          title={`设为纯色 ${hex}`}
+                          title={t(`设为纯色 ${hex}`, `Set solid color ${hex}`)}
                           onClick={() => updateMaterialBindingSolidColor(regionDialogBinding.id, hex)}
                           className="h-4 w-4 rounded-sm border border-black/25 transition hover:scale-110"
                           style={{ backgroundColor: hex }}
@@ -5886,17 +5994,17 @@ export default function App() {
                         <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1c1e] text-sm font-bold text-white shadow">
                           {formatCircledNumber(pinNumberByBindingId.get(regionDialogBinding.id)!)}
                         </span>
-                        <span className="text-[11px] font-medium">实时联动 · 编号箭头定位</span>
-                        <span className="text-[10px] workbench-muted">出图时将自动结合深度图锁定远近与方位</span>
+                        <span className="text-[11px] font-medium">{t('实时联动 · 编号箭头定位', 'Live Sync · Numbered Pin Anchor')}</span>
+                        <span className="text-[10px] workbench-muted">{t('出图时将自动结合深度图锁定远近与方位', 'Automatically locks 3D depth & spatial zone on render')}</span>
                       </div>
-                      <div className="border-t border-white/10 px-2 py-1 text-[11px] workbench-muted">无需黑白 Mask · 省一半参考图额度</div>
+                      <div className="border-t border-white/10 px-2 py-1 text-[11px] workbench-muted">{t('无需黑白 Mask · 省一半参考图额度', 'Mask-free · Saves 50% reference image slots')}</div>
                     </>
                   ) : (
                     <>
                       {regionMaskPreview
                         ? <img src={regionMaskPreview} className="h-28 w-full bg-black object-contain" alt={`${materialCategoryLabel(regionDialogBinding.category)} Mask`} />
-                        : <div className="grid h-28 place-items-center text-xs workbench-muted">暂无当前视角的 Mask</div>}
-                      <div className="border-t border-white/10 px-2 py-1 text-[11px] workbench-muted">当前视角 Mask · 白色为可见绑定区域</div>
+                        : <div className="grid h-28 place-items-center text-xs workbench-muted">{t('暂无当前视角的 Mask', 'No mask in current camera view')}</div>}
+                      <div className="border-t border-white/10 px-2 py-1 text-[11px] workbench-muted">{t('当前视角 Mask · 白色为可见绑定区域', 'Current View Mask · White = bound surface')}</div>
                     </>
                   )}
                 </div>
@@ -5904,7 +6012,7 @@ export default function App() {
 
               <div className="mb-4 rounded-md border border-white/10 bg-[var(--three-control-bg)] p-3">
                 <label className="grid gap-1 text-[11px] workbench-muted">
-                  统一强度 {regionDialogBinding.weight.toFixed(2)}
+                  {t('统一强度', 'Binding Strength')} {regionDialogBinding.weight.toFixed(2)}
                   <input
                     type="range"
                     min="0"
@@ -5919,37 +6027,37 @@ export default function App() {
                 {regionDialogBinding.category === 'hard' && (
                   <div className="mt-3 grid grid-cols-3 gap-2">
                     <label className="grid gap-1 text-[11px] workbench-muted">
-                      材质类型
+                      {t('材质类型', 'Material Type')}
                       <SelectControl
                         value={regionDialogBinding.materialKey ?? ''}
                         onChange={(nextValue) => updateHardMaterialBindingOption(regionDialogBinding.id, 'materialKey', nextValue)}
                         className="h-8 px-2 text-[11px]"
                         options={[
-                          { value: '', label: '按图片参考' },
+                          { value: '', label: t('按图片参考', 'Match Reference Image') },
                           ...(promptPresetCatalog?.hardMaterials ?? []).map((option) => ({ value: option.key, label: option.label })),
                         ]}
                       />
                     </label>
                     <label className="grid gap-1 text-[11px] workbench-muted">
-                      表面质感
+                      {t('表面质感', 'Surface Finish')}
                       <SelectControl
                         value={regionDialogBinding.finishKey ?? ''}
                         onChange={(nextValue) => updateHardMaterialBindingOption(regionDialogBinding.id, 'finishKey', nextValue)}
                         className="h-8 px-2 text-[11px]"
                         options={[
-                          { value: '', label: '按图片参考' },
+                          { value: '', label: t('按图片参考', 'Match Reference Image') },
                           ...(promptPresetCatalog?.hardFinishes ?? []).map((option) => ({ value: option.key, label: option.label })),
                         ]}
                       />
                     </label>
                     <label className="grid gap-1 text-[11px] workbench-muted">
-                      纹理控制
+                      {t('纹理控制', 'Grain / Texture')}
                       <SelectControl
                         value={regionDialogBinding.textureKey ?? ''}
                         onChange={(nextValue) => updateHardMaterialBindingOption(regionDialogBinding.id, 'textureKey', nextValue)}
                         className="h-8 px-2 text-[11px]"
                         options={[
-                          { value: '', label: '按图片参考' },
+                          { value: '', label: t('按图片参考', 'Match Reference Image') },
                           ...(promptPresetCatalog?.hardTextures ?? []).map((option) => ({ value: option.key, label: option.label })),
                         ]}
                       />
@@ -5958,11 +6066,11 @@ export default function App() {
                 )}
 
                 <label className="mt-3 grid gap-1 text-[11px] workbench-muted">
-                  编辑说明
+                  {t('编辑说明', 'Material Notes')}
                   <textarea
                     value={regionDialogBinding.instruction}
                     onChange={(event) => updateMaterialBindingInstruction(regionDialogBinding.id, event.target.value)}
-                    placeholder="例如：浅灰色瓷砖，哑光表面，弱反射，保留细腻水泥纹理。"
+                    placeholder={t('例如：浅灰色瓷砖，哑光表面，弱反射，保留细腻水泥纹理。', 'e.g., Warm light-grey microcement, matte finish, subtle troweled grain.')}
                     className="min-h-24 w-full resize-y rounded-md border border-white/10 bg-[var(--three-control-bg)] p-2 text-xs leading-relaxed text-zinc-200 outline-none focus:border-emerald-400/50"
                   />
                 </label>
@@ -5981,7 +6089,7 @@ export default function App() {
                           type="text"
                           value={region.label}
                           onChange={(event) => renameMaterialRegionLabel(regionDialogBinding.id, region, event.target.value)}
-                          placeholder="输入区域或物体名称…"
+                          placeholder={t('输入区域或物体名称…', 'Enter region or object name…')}
                           className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-semibold outline-none transition hover:border-white/15 focus:border-white/30"
                           style={{ color: 'var(--desktop-text, #fafafa)' }}
                         />
@@ -5998,7 +6106,7 @@ export default function App() {
                           setRegionDialogBindingId(null);
                         }}
                       >
-                        高亮
+                        {t('高亮', 'Highlight')}
                       </button>
                       <button
                         type="button"
@@ -6008,7 +6116,7 @@ export default function App() {
                           if (regionDialogBinding.regions.length <= 1) setRegionDialogBindingId(null);
                         }}
                       >
-                        移除
+                        {t('移除', 'Remove')}
                       </button>
                     </div>
                   );
@@ -6023,7 +6131,7 @@ export default function App() {
                   className="secondary-button shrink-0 text-red-300"
                   onClick={() => deleteMaterialBinding(regionDialogBinding.id)}
                 >
-                  删除整组材质
+                  {t('删除整组材质', 'Delete Group')}
                 </button>
                 {(() => {
                   const isCurrentPin = pinNumberByBindingId.has(regionDialogBinding.id);
@@ -6034,23 +6142,24 @@ export default function App() {
                   return (
                     <SelectControl
                       value=""
+                      openAbove
                       onChange={(targetId) => { if (targetId) mergeMaterialBindingInto(regionDialogBinding.id, targetId); }}
                       className="h-8 w-44 max-w-[180px] px-2.5 text-xs"
                       options={[
-                        { value: '', label: '融合标号到…' },
+                        { value: '', label: t('融合标号到…', 'Merge pin into…') },
                         ...mergeTargets.map((target, i) => {
                           const tPin = pinNumberByBindingId.get(target.id);
                           const tPrefix = tPin ? formatCircledNumber(tPin) : `M${i + 1}`;
-                          const rawName = target.objectName?.trim() || target.regions[0]?.label || '未命名';
+                          const rawName = target.objectName?.trim() || target.regions[0]?.label || t('未命名', 'Untitled');
                           const tName = rawName.length > 12 ? `${rawName.slice(0, 12)}…` : rawName;
-                          return { value: target.id, label: `合并到 ${tPrefix} ${tName}` };
+                          return { value: target.id, label: t(`合并到 ${tPrefix} ${tName}`, `Merge into ${tPrefix} ${tName}`) };
                         }),
                       ]}
                     />
                   );
                 })()}
               </div>
-              <button type="button" onClick={() => setRegionDialogBindingId(null)} className="secondary-button shrink-0">关闭</button>
+              <button type="button" onClick={() => setRegionDialogBindingId(null)} className="secondary-button shrink-0">{t('关闭', 'Close')}</button>
             </div>
           </div>
         </div>
@@ -6066,17 +6175,17 @@ export default function App() {
               <input
                 value={workspaceSidebarQuery}
                 onChange={(e) => setWorkspaceSidebarQuery(e.target.value)}
-                placeholder="搜索项目…"
-                aria-label="搜索项目"
+                placeholder={t('搜索项目…', 'Search projects…')}
+                aria-label={t('搜索项目', 'Search projects')}
                 className="w-full rounded-lg border border-[var(--desktop-border)] bg-[var(--desktop-control)] py-2 pl-9 pr-3 text-[13px] text-[var(--desktop-text)] placeholder:text-[var(--desktop-muted)] focus:border-[var(--desktop-focus)] focus:outline-none"
               />
             </div>
 
-            <nav aria-label="工作区侧边导航" className="grid gap-1">
+            <nav aria-label={t('工作区侧边导航', 'Workspace Navigation')} className="grid gap-1">
               {([
-                { id: 'projects' as const, label: '项目', Icon: Folder, badge: projects.length || undefined },
-                { id: 'community' as const, label: '公社', Icon: Users, badge: undefined },
-                { id: 'library' as const, label: '资源库', Icon: BookOpen, badge: undefined },
+                { id: 'projects' as const, label: t('项目', 'Projects'), Icon: Folder, badge: projects.length || undefined },
+                { id: 'community' as const, label: t('公社', 'Community'), Icon: Users, badge: undefined },
+                { id: 'library' as const, label: t('资源库', 'Library'), Icon: BookOpen, badge: undefined },
               ]).map(({ id, label, Icon, badge }) => {
                 const isModalActive = workspaceModal === id;
                 return (
@@ -6108,7 +6217,7 @@ export default function App() {
               })}
             </nav>
 
-            <div className="mb-2 mt-7 px-3 text-xs font-medium tracking-wide text-[var(--desktop-muted)]">我的项目</div>
+            <div className="mb-2 mt-7 px-3 text-xs font-medium tracking-wide text-[var(--desktop-muted)]">{t('我的项目', 'My Projects')}</div>
             <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
               <div className="grid gap-0.5">
                 {projects
@@ -6151,7 +6260,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                aria-label="设置"
+                aria-label={t('设置', 'Settings')}
                 onClick={() => { setWorkspaceModal(null); setWorkspaceSidebarOpen(false); setDesktopSettingsSection('general'); }}
                 className="icon-button-small"
               >
@@ -6171,9 +6280,9 @@ export default function App() {
         >
           <section className="flex h-[min(820px,calc(100vh-88px))] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--desktop-border)] bg-[var(--desktop-surface)] text-[var(--desktop-text)] shadow-2xl">
             <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--desktop-border)] bg-[var(--desktop-sidebar)] px-6">
-              <strong className="text-sm font-semibold">{workspaceModal === 'community' ? '3SI 公社' : '本地资源库'}</strong>
+              <strong className="text-sm font-semibold">{workspaceModal === 'community' ? t('3SI 公社', '3SI Community') : t('本地资源库', 'Local Asset Library')}</strong>
               <button type="button" className="secondary-button !py-1.5" onClick={() => { setWorkspaceModal(null); setWorkspaceSidebarOpen(false); }}>
-                <X size={14} /> 返回项目
+                <X size={14} /> {t('返回项目', 'Back to Project')}
               </button>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -6209,9 +6318,10 @@ export default function App() {
         />
       )}
       {desktop && currentProjectId && (canvasOpened || activePage === 'output') && <DesktopCanvas
-        key={currentProjectId} projectId={currentProjectId} name={currentProjectName || '未命名项目'}
+        key={currentProjectId} projectId={currentProjectId} name={currentProjectName || t('未命名项目', 'Untitled Project')}
         visible={activePage === 'output'} doc={webCanvasDocument} focusId={canvasFocus?.nodeId}
-        preferences={desktopPreferences} extraProfiles={cloudProfiles} cloudTextModel={cloudAgentModels[0]?.name} status={saveStatus === 'failed' ? '保存失败' : saveStatus === 'saving' ? '保存中' : '本地已保存'}
+        preferences={desktopPreferences} extraProfiles={cloudProfiles} cloudTextModel={cloudAgentModels[0]?.name}
+        status={saveStatus === 'failed' ? t('保存失败', 'Save failed') : saveStatus === 'saving' ? t('保存中', 'Saving…') : t('本地已保存', 'Saved locally')}
         onChange={changeWebCanvas} onFocused={clearCanvasFocus} onSettings={setDesktopSettingsSection}
         onBack={() => setActivePage('config')} onSelect={setSelectedCanvasImageId}
         onSubmitting={setWebCanvasSubmitting} onUseStyleReference={useDesktopCanvasStyle}

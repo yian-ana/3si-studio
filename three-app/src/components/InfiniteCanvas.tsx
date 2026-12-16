@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { downloadImageSource } from '../lib/imageTools';
 import { formatImageTaskTime } from '../lib/imageServices';
+import { tGlobal, useI18n } from '../lib/i18n';
 import { CanvasEdge, CanvasNode, CanvasView, CanvasWorkflow } from '../types';
 
 const DEFAULT_NODE_WIDTH = 260;
@@ -85,20 +86,24 @@ function edgePath(source: CanvasNode, target: CanvasNode) {
   return `M ${sourceX} ${sourceY} C ${sourceX + controlOffset} ${sourceY}, ${targetX - controlOffset} ${targetY}, ${targetX} ${targetY}`;
 }
 
-const workflowEdgeLabels: Partial<Record<CanvasEdge['kind'], string>> = {
-  'prompt-input': '提示词', 'image-input': '参考图', 'first-frame': '首帧', 'workflow-output': '输出',
-};
+function getWorkflowEdgeLabel(kind: CanvasEdge['kind']) {
+  if (kind === 'prompt-input') return tGlobal('提示词', 'Prompt');
+  if (kind === 'image-input') return tGlobal('参考图', 'Reference');
+  if (kind === 'first-frame') return tGlobal('首帧', 'First Frame');
+  if (kind === 'workflow-output') return tGlobal('输出', 'Output');
+  return undefined;
+}
 
 function nodeTypeLabel(node: CanvasNode) {
-  if (node.nodeType === 'video') return '视频';
+  if (node.nodeType === 'video') return tGlobal('视频', 'Video');
   if (node.nodeType === 'workflow') return '';
-  if (node.nodeType === 'text') return '文本';
-  if (node.source === 'canvas') return '画布结果';
-  if (node.source === 'import') return '参考图';
-  if (node.kind === 'result') return 'AI 结果图';
-  if (node.kind === 'reference') return '构图图';
-  if (node.kind === 'color-blocks') return '材质色块图';
-  return '结构图';
+  if (node.nodeType === 'text') return tGlobal('文本', 'Text');
+  if (node.source === 'canvas') return tGlobal('画布结果', 'Canvas Result');
+  if (node.source === 'import') return tGlobal('参考图', 'Reference');
+  if (node.kind === 'result') return tGlobal('AI 结果图', 'AI Render');
+  if (node.kind === 'reference') return tGlobal('构图图', 'Composition');
+  if (node.kind === 'color-blocks') return tGlobal('材质色块图', 'Material ID');
+  return tGlobal('结构图', 'Structure Guide');
 }
 
 function downloadName(node: CanvasNode) {
@@ -108,6 +113,7 @@ function downloadName(node: CanvasNode) {
 }
 
 function PreviewDialog({ node, onClose }: { node: CanvasNode; onClose: () => void }) {
+  const { t } = useI18n();
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const drag = useRef<{ pointerId: number; x: number; y: number; pan: Point } | null>(null);
@@ -118,12 +124,12 @@ function PreviewDialog({ node, onClose }: { node: CanvasNode; onClose: () => voi
       <div className="canvas-preview-dialog workbench-float" onClick={(event) => event.stopPropagation()}>
         <div className="canvas-dialog-toolbar">
           <strong>{node.title}</strong>
-          <button type="button" onClick={() => adjustZoom(zoom / 1.2)} title="缩小"><Minus size={15} /></button>
+          <button type="button" onClick={() => adjustZoom(zoom / 1.2)} title={t('缩小', 'Zoom Out')}><Minus size={15} /></button>
           <span>{Math.round(zoom * 100)}%</span>
-          <button type="button" onClick={() => adjustZoom(zoom * 1.2)} title="放大"><Plus size={15} /></button>
-          <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} title="重置"><RotateCcw size={15} /></button>
-          <button type="button" onClick={() => void downloadImageSource(node.image!, downloadName(node))} title="保存"><Download size={15} /></button>
-          <button type="button" onClick={onClose} title="关闭"><X size={16} /></button>
+          <button type="button" onClick={() => adjustZoom(zoom * 1.2)} title={t('放大', 'Zoom In')}><Plus size={15} /></button>
+          <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} title={t('重置', 'Reset')}><RotateCcw size={15} /></button>
+          <button type="button" onClick={() => void downloadImageSource(node.image!, downloadName(node))} title={t('保存', 'Save')}><Download size={15} /></button>
+          <button type="button" onClick={onClose} title={t('关闭', 'Close')}><X size={16} /></button>
         </div>
         <div
           className="canvas-preview-stage"
@@ -173,6 +179,7 @@ function CanvasImageNode({
   onStopTask: (node: CanvasNode) => void;
   onRetryTask: (node: CanvasNode) => void;
 }) {
+  const { t, tr } = useI18n();
   const moveDrag = useRef<{ pointerId: number; startX: number; startY: number; nodeX: number; nodeY: number } | null>(null);
   const resizeDrag = useRef<{ pointerId: number; startX: number; startY: number; width: number; height: number } | null>(null);
   const size = nodeSize(node);
@@ -183,14 +190,14 @@ function CanvasImageNode({
       onContextMenu={node.image ? event => onImageContextMenu(node, event) : undefined}>
       {selected && node.image && (
         <div className="canvas-image-toolbar workbench-float">
-          <button type="button" title="预览" onClick={() => onPreview(node)}><Eye size={13} /></button>
-          <button type="button" title="保存" onClick={() => void downloadImageSource(node.image!, downloadName(node))}><Download size={13} /></button>
+          <button type="button" title={t('预览', 'Preview')} onClick={() => onPreview(node)}><Eye size={13} /></button>
+          <button type="button" title={t('保存', 'Save')} onClick={() => void downloadImageSource(node.image!, downloadName(node))}><Download size={13} /></button>
           {onImageWorkflow && <>
-            <button type="button" onClick={() => onImageWorkflow('edit', node)}>图生图</button>
-            <button type="button" onClick={() => onImageWorkflow('video', node)}>图生视频</button>
+            <button type="button" onClick={() => onImageWorkflow('edit', node)}>{t('图生图', 'Img2Img')}</button>
+            <button type="button" onClick={() => onImageWorkflow('video', node)}>{t('图生视频', 'Img2Video')}</button>
           </>}
-          <button type="button" title="更多图片操作" onClick={event => onImageContextMenu(node, event)}><Ellipsis size={15} /></button>
-          <button type="button" title="删除" onClick={() => onDelete(node.id)}><Trash2 size={13} /></button>
+          <button type="button" title={t('更多图片操作', 'More Actions')} onClick={event => onImageContextMenu(node, event)}><Ellipsis size={15} /></button>
+          <button type="button" title={t('删除', 'Delete')} onClick={() => onDelete(node.id)}><Trash2 size={13} /></button>
         </div>
       )}
       <div
@@ -215,14 +222,14 @@ function CanvasImageNode({
       >
         <span className="truncate">{node.title}</span>
         <span>{nodeTypeLabel(node)}</span>
-        <button type="button" className="canvas-node-delete" title="删除节点" disabled={task?.status === 'running'} onClick={() => onDelete(node.id)}><Trash2 size={12} /></button>
+        <button type="button" className="canvas-node-delete" title={t('删除节点', 'Delete Node')} disabled={task?.status === 'running'} onClick={() => onDelete(node.id)}><Trash2 size={12} /></button>
       </div>
       {node.nodeType === 'workflow' ? renderWorkflow?.(node)
         : node.nodeType === 'text' ? <div className="flex min-h-0 flex-1 flex-col gap-1 p-2">
-        <textarea aria-label="节点文本" className="field-control min-h-0 w-full flex-1 resize-none break-words p-1 text-xs"
-          value={node.text ?? ''} placeholder="输入生图提示词" maxLength={12000}
+        <textarea aria-label={t('节点文本', 'Node Text')} className="field-control min-h-0 w-full flex-1 resize-none break-words p-1 text-xs"
+          value={node.text ?? ''} placeholder={t('输入生图提示词', 'Enter image prompt…')} maxLength={12000}
           onChange={event => onUpdate(node.id, { text: event.target.value })} />
-        {onTextPrompt && <button type="button" className="secondary-button shrink-0" onClick={() => onTextPrompt(node)}>用此文本生图</button>}
+        {onTextPrompt && <button type="button" className="secondary-button shrink-0" onClick={() => onTextPrompt(node)}>{t('用此文本生图', 'Generate Image')}</button>}
       </div> : node.image ? (
         <button type="button" className="canvas-node-image-button" onClick={onSelect} onDoubleClick={() => onPreview(node)}>
           <img
@@ -240,20 +247,20 @@ function CanvasImageNode({
       ) : node.videoUrl ? <video className="min-h-0 w-full flex-1 bg-black" controls preload="metadata" src={node.videoUrl} />
       : task ? (
         <div className="canvas-node-placeholder flex-1 flex-col gap-2 p-3 text-center">
-          <span role="status">{task.status === 'running' ? (node.nodeType === 'video' ? '正在生成视频…' : '正在生成图片…')
-            : task.error ?? '任务未完成'}</span>
+          <span role="status">{task.status === 'running' ? (node.nodeType === 'video' ? t('正在生成视频…', 'Generating video…') : t('正在生成图片…', 'Generating image…'))
+            : (task.error ? tr(task.error) : t('任务未完成', 'Task incomplete'))}</span>
           {task.status === 'running' ? <button type="button" className="secondary-button"
             disabled={node.nodeType === 'video' && !task.providerJobId} onClick={() => onStopTask(node)}>
-            {node.nodeType === 'video' ? '暂停查询' : '取消生成'}</button>
+            {node.nodeType === 'video' ? t('暂停查询', 'Pause Polling') : t('取消生成', 'Cancel')}</button>
             : <button type="button" className="secondary-button" onClick={() => onRetryTask(node)}>
-              {task.providerJobId ? '继续查询' : '重试'}</button>}
+              {task.providerJobId ? t('继续查询', 'Resume Polling') : t('重试', 'Retry')}</button>}
         </div>
       ) : (
-        <div className="canvas-node-placeholder"><ImageIcon size={25} />暂无图片</div>
+        <div className="canvas-node-placeholder"><ImageIcon size={25} />{t('暂无图片', 'No Image')}</div>
       )}
       {node.videoUrl && <div className="canvas-node-footer">
         <span className="truncate" title={task?.serviceName}>{task?.serviceChoice?.model}</span>
-        <button type="button" onClick={() => void downloadImageSource(node.videoUrl!, '生成视频.mp4')}>下载</button>
+        <button type="button" onClick={() => void downloadImageSource(node.videoUrl!, t('生成视频.mp4', 'video.mp4'))}>{t('下载', 'Download')}</button>
       </div>}
       {node.generation && <div className="canvas-node-footer" title={`${node.generation.serviceName} · ${node.generation.serviceChoice.model}\n${node.generation.prompt}`}>
         <strong className="truncate">{node.generation.serviceChoice.model}</strong><span>{formatImageTaskTime(node.generation.elapsedMs) || node.generation.aspectRatio}</span>
@@ -261,7 +268,7 @@ function CanvasImageNode({
       <button
         type="button"
         className="canvas-node-resize"
-        title="调整节点尺寸"
+        title={t('调整节点尺寸', 'Resize Node')}
         onPointerDown={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -290,6 +297,7 @@ export function InfiniteCanvas({
   onImport, onLink, onLatest, onHistory,
   onAddText, onCreateWorkflow, renderWorkflow, onStopTask, onRetryTask, onSelectedImage, onUseStyleReference, onBindMaterial, canBindMaterial,
 }: Props) {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const panning = useRef<{ pointerId: number; startX: number; startY: number; view: CanvasView } | null>(null);
@@ -374,7 +382,7 @@ export function InfiniteCanvas({
   };
 
   return (
-    <section aria-label="出图画布" className="relative flex h-full flex-col overflow-hidden"
+    <section aria-label={t('出图画布', 'Render Canvas')} className="relative flex h-full flex-col overflow-hidden"
       onKeyDown={(event) => { if (event.key === 'Escape') { setLinking(false); setLinkSource(null); setImageMenu(null); setAddMenu(null); } }}>
       <div className="workbench-float z-30 flex shrink-0 flex-wrap items-center gap-1.5 border-b p-1.5">
         <input ref={picker} type="file" className="hidden" accept=".png,.jpg,.jpeg,.webp" multiple
@@ -382,19 +390,19 @@ export function InfiniteCanvas({
             void importImages(event.currentTarget.files);
             event.currentTarget.value = '';
           }} />
-        <button type="button" className="secondary-button" disabled={importing} onClick={() => picker.current?.click()}><Upload size={14} />导入参考图</button>
-        <button type="button" className="secondary-button" onClick={() => onAddText(worldPoint())}>添加文本</button>
-        {onCreateWorkflow && <button type="button" className="primary-button" onClick={() => onCreateWorkflow('generate', worldPoint())}><Plus size={14} />画布生图</button>}
+        <button type="button" className="secondary-button" disabled={importing} onClick={() => picker.current?.click()}><Upload size={14} />{t('导入参考图', 'Import Image')}</button>
+        <button type="button" className="secondary-button" onClick={() => onAddText(worldPoint())}>{t('添加文本', 'Add Text')}</button>
+        {onCreateWorkflow && <button type="button" className="primary-button" onClick={() => onCreateWorkflow('generate', worldPoint())}><Plus size={14} />{t('画布生图', 'Generate Image')}</button>}
         <button type="button" aria-pressed={linking} className={linking ? 'primary-button' : 'secondary-button'}
           disabled={nodes.length < 2} onClick={() => { setLinkSource(linking ? null : selectedNodeId); setLinking(!linking); }}>
-          <Link2 size={14} />连线
+          <Link2 size={14} />{t('连线', 'Connect')}
         </button>
-        <button type="button" className="secondary-button" disabled={!onLatest} onClick={onLatest}><ImageIcon size={14} />最近出图</button>
-        <button type="button" className="secondary-button" onClick={onHistory}><History size={14} />历史记录</button>
-        <button type="button" className="secondary-button" onClick={fitAll} disabled={!nodes.length}><Maximize2 size={14} />适配全部</button>
-        <button type="button" className="secondary-button" onClick={() => onViewChange(DEFAULT_VIEW)}><RotateCcw size={14} />重置视图</button>
-        <button type="button" className="secondary-button canvas-zoom-button" onClick={() => adjustViewZoom(1 / 1.15)} title="缩小画布"><Minus size={14} /></button>
-        <button type="button" className="secondary-button canvas-zoom-button" onClick={() => adjustViewZoom(1.15)} title="放大画布"><Plus size={14} /></button>
+        <button type="button" className="secondary-button" disabled={!onLatest} onClick={onLatest}><ImageIcon size={14} />{t('最近出图', 'Latest Render')}</button>
+        <button type="button" className="secondary-button" onClick={onHistory}><History size={14} />{t('历史记录', 'History')}</button>
+        <button type="button" className="secondary-button" onClick={fitAll} disabled={!nodes.length}><Maximize2 size={14} />{t('适配全部', 'Fit All')}</button>
+        <button type="button" className="secondary-button" onClick={() => onViewChange(DEFAULT_VIEW)}><RotateCcw size={14} />{t('重置视图', 'Reset View')}</button>
+        <button type="button" className="secondary-button canvas-zoom-button" onClick={() => adjustViewZoom(1 / 1.15)} title={t('缩小画布', 'Zoom Out')}><Minus size={14} /></button>
+        <button type="button" className="secondary-button canvas-zoom-button" onClick={() => adjustViewZoom(1.15)} title={t('放大画布', 'Zoom In')}><Plus size={14} /></button>
         <span className="workbench-muted px-1 text-xs">{Math.round(view.zoom * 100)}%</span>
       </div>
       <div
@@ -455,13 +463,13 @@ export function InfiniteCanvas({
           }
         }}
       >
-        {!nodes.length && <div className="pointer-events-none flex h-full flex-col items-center justify-center gap-3 px-4 text-center text-zinc-400"><ImageIcon size={36} strokeWidth={1.3} /><span className="text-sm font-semibold">暂无图片</span><span className="text-xs">可以拖入参考图。渲染结果会自动加入画布。</span></div>}
+        {!nodes.length && <div className="pointer-events-none flex h-full flex-col items-center justify-center gap-3 px-4 text-center text-zinc-400"><ImageIcon size={36} strokeWidth={1.3} /><span className="text-sm font-semibold">{t('暂无图片', 'Canvas is Empty')}</span><span className="text-xs">{t('可以拖入参考图。渲染结果会自动加入画布。', 'Drop reference images here. Render outputs are added to the canvas automatically.')}</span></div>}
         <svg className="canvas-edge-layer" width={WORLD_WIDTH} height={WORLD_HEIGHT} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
           {edges.map((edge) => {
             const source = nodeMap.get(edge.source);
             const target = nodeMap.get(edge.target);
             if (!source || !target) return null;
-            const label = workflowEdgeLabels[edge.kind];
+            const label = getWorkflowEdgeLabel(edge.kind);
             return <g key={edge.id}>
               <path className={`canvas-edge canvas-edge-${edge.kind}`} d={edgePath(source, target)} />
               {label && <text className="canvas-edge-label" textAnchor="middle"
@@ -497,32 +505,36 @@ export function InfiniteCanvas({
         </div>
       </div>
       {(linking || importing || importMessage) && <div className="workbench-float absolute bottom-2 left-2 z-30 max-w-[calc(100%-1rem)] rounded-md border px-2.5 py-1.5 text-xs" role="status">
-        {importing ? '正在导入参考图…' : linking ? (linkSource ? '选择目标图片。再次连接同一对图片可移除连线。' : '先选一张起点图片。') : importMessage}
+        {importing
+          ? t('正在导入参考图…', 'Importing reference image…')
+          : linking
+            ? (linkSource ? t('选择目标图片。再次连接同一对图片可移除连线。', 'Click target node. Connecting the same pair again removes the link.') : t('先选一张起点图片。', 'Select a starting node first.'))
+            : importMessage}
       </div>}
       {imageMenuNode?.image && imageMenu && createPortal(<div className="canvas-node-menu" style={{
         left: Math.min(imageMenu.clientX, window.innerWidth - 180),
         top: Math.min(imageMenu.clientY, window.innerHeight - 268),
       }}>
         {onCreateWorkflow && <>
-          <button type="button" onClick={() => { onCreateWorkflow('edit', imageMenuNode, imageMenuNode); setImageMenu(null); }}>图生图</button>
-          <button type="button" onClick={() => { onCreateWorkflow('video', imageMenuNode, imageMenuNode); setImageMenu(null); }}>图生视频</button>
+          <button type="button" onClick={() => { onCreateWorkflow('edit', imageMenuNode, imageMenuNode); setImageMenu(null); }}>{t('图生图', 'Img2Img')}</button>
+          <button type="button" onClick={() => { onCreateWorkflow('video', imageMenuNode, imageMenuNode); setImageMenu(null); }}>{t('图生视频', 'Img2Video')}</button>
         </>}
-        <button type="button" onClick={() => { onUseStyleReference(imageMenuNode); setImageMenu(null); }}>用作风格参考</button>
-        <button type="button" disabled={!canBindMaterial} title={canBindMaterial ? undefined : '请先在 3D 视口选中材质区域'}
-          onClick={() => { onBindMaterial(imageMenuNode); setImageMenu(null); }}>绑定到已选材质</button>
+        <button type="button" onClick={() => { onUseStyleReference(imageMenuNode); setImageMenu(null); }}>{t('用作风格参考', 'Use as Style Reference')}</button>
+        <button type="button" disabled={!canBindMaterial} title={canBindMaterial ? undefined : t('请先在 3D 视口选中材质区域', 'Select a material region in the 3D viewport first')}
+          onClick={() => { onBindMaterial(imageMenuNode); setImageMenu(null); }}>{t('绑定到已选材质', 'Bind to Selected Material')}</button>
         {imageMenuNode.generation?.sourceNodeId && nodeMap.has(imageMenuNode.generation.sourceNodeId) &&
           <button type="button" onClick={() => {
             focusNodes([nodeMap.get(imageMenuNode.generation!.sourceNodeId!)!, imageMenuNode]);
             setImageMenu(null);
-          }}>与原图一起查看</button>}
-        <button type="button" onClick={() => { setPreviewNode(imageMenuNode); setImageMenu(null); }}><Eye size={14} />预览图片</button>
-        <button type="button" onClick={() => { void downloadImageSource(imageMenuNode.image!, downloadName(imageMenuNode)); setImageMenu(null); }}><Download size={14} />保存图片</button>
-        <button type="button" onClick={() => { onDeleteNode(imageMenuNode.id); setImageMenu(null); }}><Trash2 size={14} />删除节点</button>
+          }}>{t('与原图一起查看', 'Compare with Source')}</button>}
+        <button type="button" onClick={() => { setPreviewNode(imageMenuNode); setImageMenu(null); }}><Eye size={14} />{t('预览图片', 'Preview Image')}</button>
+        <button type="button" onClick={() => { void downloadImageSource(imageMenuNode.image!, downloadName(imageMenuNode)); setImageMenu(null); }}><Download size={14} />{t('保存图片', 'Save Image')}</button>
+        <button type="button" onClick={() => { onDeleteNode(imageMenuNode.id); setImageMenu(null); }}><Trash2 size={14} />{t('删除节点', 'Delete Node')}</button>
       </div>, document.body)}
       {addMenu && createPortal(<div className="canvas-node-menu" style={{ left: Math.min(addMenu.x, window.innerWidth - 180), top: Math.min(addMenu.y, window.innerHeight - 145) }}>
-        <button type="button" onClick={() => { onAddText(worldPoint(addMenu)); setAddMenu(null); }}>添加文本</button>
-        {onCreateWorkflow && <button type="button" onClick={() => { onCreateWorkflow('generate', worldPoint(addMenu)); setAddMenu(null); }}>生成图片</button>}
-        <button type="button" onClick={() => { picker.current?.click(); setAddMenu(null); }}>上传图片</button>
+        <button type="button" onClick={() => { onAddText(worldPoint(addMenu)); setAddMenu(null); }}>{t('添加文本', 'Add Text')}</button>
+        {onCreateWorkflow && <button type="button" onClick={() => { onCreateWorkflow('generate', worldPoint(addMenu)); setAddMenu(null); }}>{t('生成图片', 'Generate Image')}</button>}
+        <button type="button" onClick={() => { picker.current?.click(); setAddMenu(null); }}>{t('上传图片', 'Upload Image')}</button>
       </div>, document.body)}
       {previewNode?.image && createPortal(<PreviewDialog node={previewNode} onClose={() => setPreviewNode(null)} />, document.body)}
     </section>

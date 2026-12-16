@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import type { GLTFParser } from 'three-stdlib';
 import { dedupeMaterialRegions, groupSlotsByMesh, pairLegacySkpMaterials, regionKey } from '../lib/materialRegions';
 import { easeInOutCubic, sampleCameraMotionPose, type CameraMotionConfig } from '../lib/cameraMotion';
+import { tGlobal, useI18n } from '../lib/i18n';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CameraFrame, CameraState, MaterialRegion, RenderCamera, RenderInputImages, SceneObject, StructureGuideOptions, Vector3Tuple, ViewportAnnotations, ViewportAnnotationMode, ViewportBrushStroke, ViewportTextAnnotation } from '../types';
 
@@ -61,15 +62,6 @@ interface SceneFit {
   materialGroups: Map<string, MaterialRegion[]>;
 }
 
-export interface MobileCameraDelta {
-  dx: number;
-  dy: number;
-  dz: number;
-  yaw: number;
-  pitch: number;
-  focalLength?: number | null;
-}
-
 export type MotionVideoStyle = 'textured' | 'clay' | 'depth';
 
 export interface ViewportHandle {
@@ -85,8 +77,6 @@ export interface ViewportHandle {
     onProgress?: (t: number) => void,
   ) => Promise<{ blob: Blob; aspectRatio: number }>;
   captureMaterialMask: (regions: MaterialRegion[]) => string;
-  applyMobileCameraDelta: (delta: MobileCameraDelta) => void;
-  captureMobilePreviewDataUrl: () => string | null;
   resetCamera: () => void;
 }
 
@@ -143,7 +133,7 @@ class ModelLoadErrorBoundary extends React.Component<{
   }
 
   componentDidCatch(error: unknown) {
-    const message = error instanceof Error ? error.message : '模型加载失败。';
+    const message = error instanceof Error ? error.message : tGlobal('模型加载失败。', 'Failed to load 3D model.');
     this.props.onError(message);
   }
 
@@ -171,7 +161,7 @@ function materialRegionForMesh(mesh: THREE.Mesh, materialIndex = 0): MaterialReg
   return {
     meshPath,
     materialIndex: Array.isArray(mesh.material) ? materialIndex : 0,
-    label: mesh.name || `区域 ${meshPath}`,
+    label: mesh.name || tGlobal(`区域 ${meshPath}`, `Region ${meshPath}`),
   };
 }
 
@@ -440,7 +430,7 @@ function cropRenderTargetPixels(
   sourceCanvas.width = sourceWidth;
   sourceCanvas.height = sourceHeight;
   const sourceContext = sourceCanvas.getContext('2d');
-  if (!sourceContext) throw new Error('无法读取结构通道画布。');
+  if (!sourceContext) throw new Error(tGlobal('无法读取结构通道画布。', 'Unable to read structure pass canvas.'));
 
   const flippedPixels = new Uint8ClampedArray(pixels.length);
   const rowSize = sourceWidth * 4;
@@ -454,7 +444,7 @@ function cropRenderTargetPixels(
   outputCanvas.width = outputSize.width;
   outputCanvas.height = outputSize.height;
   const outputContext = outputCanvas.getContext('2d');
-  if (!outputContext) throw new Error('无法创建结构通道画布。');
+  if (!outputContext) throw new Error(tGlobal('无法创建结构通道画布。', 'Unable to create structure pass canvas.'));
   outputContext.imageSmoothingEnabled = false;
   outputContext.drawImage(
     sourceCanvas,
@@ -610,7 +600,7 @@ function perspectiveDepthToDistance(depth: number, near: number, far: number) {
 
 function processDepthCanvas(canvas: HTMLCanvasElement, camera: ViewCamera): ProcessedDepth {
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('无法处理深度图。');
+  if (!context) throw new Error(tGlobal('无法处理深度图。', 'Unable to process depth map.'));
   const packed = context.getImageData(0, 0, canvas.width, canvas.height);
   const output = context.createImageData(canvas.width, canvas.height);
   const mask = new Uint8Array(canvas.width * canvas.height);
@@ -653,7 +643,7 @@ function processDepthCanvas(canvas: HTMLCanvasElement, camera: ViewCamera): Proc
 
 function processNormalCanvas(canvas: HTMLCanvasElement): ProcessedNormal {
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('无法处理法线图。');
+  if (!context) throw new Error(tGlobal('无法处理法线图。', 'Unable to process normal map.'));
   const image = context.getImageData(0, 0, canvas.width, canvas.height);
   const mask = new Uint8Array(canvas.width * canvas.height);
 
@@ -676,7 +666,7 @@ function createLineartImage(depth: ProcessedDepth, normal: ProcessedNormal, widt
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('无法创建线稿图。');
+  if (!context) throw new Error(tGlobal('无法创建线稿图。', 'Unable to create lineart map.'));
   const output = context.createImageData(width, height);
   const depthThreshold = 0.035;
   const normalThresholdSquared = 2900;
@@ -1778,6 +1768,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   annotationFontSize,
   onAnnotationsChange,
 }, ref) => {
+  const { t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const edgeOverlay = useMemo(() => new THREE.Scene(), [modelEdgesUrl]);
@@ -1895,7 +1886,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     if (!point) return;
     const text: ViewportTextAnnotation = {
       id: crypto.randomUUID(),
-      text: '标注',
+      text: tGlobal('标注', 'Note'),
       x: Math.min(0.88, Math.max(0.02, point.x - 0.04)),
       y: Math.max(0.03, point.y - 0.09),
       targetX: point.x,
@@ -1944,13 +1935,13 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   const captureReferenceImage = useCallback((longEdge = REFERENCE_IMAGE_LONG_EDGE) => {
     const glCanvas = canvasRef.current;
     const runtime = captureRuntimeRef.current;
-    if (!glCanvas || !runtime) throw new Error('渲染视口还未就绪，请稍后重试。');
+    if (!glCanvas || !runtime) throw new Error(tGlobal('渲染视口还未就绪，请稍后重试。', '3D viewport is not ready yet. Please try again in a moment.'));
     if (includeModelEdges && !edgeOverlay.children.length) {
-      throw new Error('模型边线还未就绪。请等视口显示边线后重试，或关闭边线继续。');
+      throw new Error(tGlobal('模型边线还未就绪。请等视口显示边线后重试，或关闭边线继续。', 'Model edges are still loading. Wait for edges to appear or disable edges to continue.'));
     }
     const displayWidth = containerRef.current?.clientWidth ?? glCanvas.clientWidth;
     const displayHeight = containerRef.current?.clientHeight ?? glCanvas.clientHeight;
-    if (!displayWidth || !displayHeight) throw new Error('无法读取渲染视口尺寸，请稍后重试。');
+    if (!displayWidth || !displayHeight) throw new Error(tGlobal('无法读取渲染视口尺寸，请稍后重试。', 'Unable to read viewport dimensions. Please try again.'));
     const frameRect = getFrameRect(displayWidth, displayHeight, activeCamera?.frame ?? null);
     const baseSize = getOutputSize(displayWidth, displayHeight, activeCamera?.frame ?? null);
     const scale = longEdge / Math.max(baseSize.width, baseSize.height);
@@ -1960,7 +1951,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     tempCanvas.width = width;
     tempCanvas.height = height;
     const ctx = tempCanvas.getContext('2d');
-    if (!ctx) throw new Error('无法创建构图参考画布。');
+    if (!ctx) throw new Error(tGlobal('无法创建构图参考画布。', 'Unable to create composition reference canvas.'));
 
     const { renderer, scene, camera } = runtime;
     const captureCamera = camera.clone();
@@ -1984,7 +1975,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       renderer.setDrawingBufferSize(width, height, 1);
       const gl = renderer.getContext();
       if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) {
-        throw new Error(`当前图形环境无法生成 ${width} × ${height} 的构图参考。`);
+        throw new Error(tGlobal(`当前图形环境无法生成 ${width} × ${height} 的构图参考。`, `Your GPU cannot allocate a ${width} × ${height} framebuffer.`));
       }
       renderer.render(scene, captureCamera);
       if (includeModelEdges) renderModelEdgeOverlay(renderer, edgeOverlay, captureCamera);
@@ -2004,7 +1995,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     const runtime = captureRuntimeRef.current;
     const camera = runtime?.camera;
     const glCanvas = canvasRef.current;
-    if (!runtime || !camera || !glCanvas) throw new Error('结构通道渲染器尚未准备完成。');
+    if (!runtime || !camera || !glCanvas) throw new Error(tGlobal('结构通道渲染器尚未准备完成。', 'Structure pass renderer is not ready yet.'));
     const displayWidth = containerRef.current?.clientWidth ?? glCanvas.clientWidth;
     const displayHeight = containerRef.current?.clientHeight ?? glCanvas.clientHeight;
     const frameRect = getFrameRect(displayWidth, displayHeight, activeCamera?.frame ?? null);
@@ -2068,7 +2059,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     const runtime = captureRuntimeRef.current;
     const camera = runtime?.camera;
     const glCanvas = canvasRef.current;
-    if (!runtime || !camera || !glCanvas) throw new Error('材质 Mask 渲染器尚未准备完成。');
+    if (!runtime || !camera || !glCanvas) throw new Error(tGlobal('材质 Mask 渲染器尚未准备完成。', 'Material mask renderer is not ready yet.'));
     const displayWidth = containerRef.current?.clientWidth ?? glCanvas.clientWidth;
     const displayHeight = containerRef.current?.clientHeight ?? glCanvas.clientHeight;
     const frameRect = getFrameRect(displayWidth, displayHeight, activeCamera?.frame ?? null);
@@ -2202,11 +2193,11 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const camera = cameraRef.current;
       const runtime = captureRuntimeRef.current;
       if (!camera || !runtime) {
-        reject(new Error('3D 视口尚未就绪，无法录制运镜视频。'));
+        reject(new Error(tGlobal('3D 视口尚未就绪，无法录制运镜视频。', '3D viewport is not ready to record camera motion video.')));
         return;
       }
       if (typeof MediaRecorder === 'undefined') {
-        reject(new Error('当前环境不支持本地视频录制。'));
+        reject(new Error(tGlobal('当前环境不支持本地视频录制。', 'Local video recording is not supported in this environment.')));
         return;
       }
       if (motionRafRef.current !== null) {
@@ -2230,7 +2221,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       offCanvas.height = outH;
       const offCtx = offCanvas.getContext('2d');
       if (!offCtx) {
-        reject(new Error('无法创建离屏录制画布。'));
+        reject(new Error(tGlobal('无法创建离屏录制画布。', 'Unable to create offscreen recording canvas.')));
         return;
       }
 
@@ -2248,7 +2239,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
           ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 5_000_000 })
           : new MediaRecorder(stream, { videoBitsPerSecond: 5_000_000 });
       } catch (err) {
-        reject(err instanceof Error ? err : new Error('初始化视频录制器失败。'));
+        reject(err instanceof Error ? err : new Error(tGlobal('初始化视频录制器失败。', 'Failed to initialize video recorder.')));
         return;
       }
 
@@ -2317,14 +2308,14 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       };
       recorder.onerror = () => {
         cleanup();
-        reject(new Error('录制运镜视频时发生错误。'));
+        reject(new Error(tGlobal('录制运镜视频时发生错误。', 'An error occurred while recording camera motion video.')));
       };
       recorder.onstop = () => {
         cleanup();
         const blobType = chosenMime.startsWith('video/mp4') ? 'video/mp4' : 'video/webm';
         const blob = new Blob(chunks, { type: blobType });
         if (!blob.size) {
-          reject(new Error('录制的运镜视频为空，请重试。'));
+          reject(new Error(tGlobal('录制的运镜视频为空，请重试。', 'Recorded camera motion video was empty. Please try again.')));
           return;
         }
         resolve({ blob, aspectRatio });
@@ -2357,75 +2348,6 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       motionRafRef.current = window.requestAnimationFrame(tick);
     }),
     captureMaterialMask,
-    applyMobileCameraDelta: ({ dx, dy, dz, yaw, pitch, focalLength }) => {
-      const camera = cameraRef.current;
-      if (!camera) return;
-      const controls = controlsRef.current;
-      const sceneScale = Math.max(0.25, Math.min(8, (fit?.radius ?? 5) * 0.14));
-
-      // Compute horizontal forward & right vectors from current camera orientation
-      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-      const flatForward = new THREE.Vector3(forward.x, 0, forward.z);
-      if (flatForward.lengthSq() < 1e-6) flatForward.set(0, 0, -1);
-      flatForward.normalize();
-      const right = new THREE.Vector3().crossVectors(flatForward, THREE.Object3D.DEFAULT_UP).normalize();
-
-      const move = new THREE.Vector3()
-        .addScaledVector(right, dx * sceneScale)
-        .addScaledVector(flatForward, dz * sceneScale)
-        .addScaledVector(THREE.Object3D.DEFAULT_UP, dy * sceneScale);
-
-      camera.position.add(move);
-
-      const targetDist = controls ? Math.max(0.5, camera.position.distanceTo(controls.target)) : 5;
-      if (yaw || pitch) {
-        const euler = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
-        euler.y += yaw;
-        euler.x = THREE.MathUtils.clamp(euler.x + pitch, -1.42, 1.42);
-        euler.z = 0;
-        camera.quaternion.setFromEuler(euler);
-      }
-
-      if (controls) {
-        const nextDir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
-        controls.target.copy(camera.position).addScaledVector(nextDir, targetDist);
-        controls.update();
-      } else {
-        camera.updateMatrixWorld();
-      }
-
-      if (focalLength && camera instanceof THREE.PerspectiveCamera) {
-        camera.setFocalLength(THREE.MathUtils.clamp(focalLength, 14, 200));
-        camera.updateProjectionMatrix();
-      }
-      if (activeCamera) {
-        onCameraChange({
-          ...activeCamera,
-          ...readCameraState(camera, activeCamera),
-          ...(controls ? { target: [controls.target.x, controls.target.y, controls.target.z] as Vector3Tuple } : {}),
-        });
-      }
-    },
-    captureMobilePreviewDataUrl: () => {
-      const runtime = captureRuntimeRef.current;
-      if (!runtime) return null;
-      try {
-        runtime.renderer.render(runtime.scene, runtime.camera);
-        const src = runtime.renderer.domElement;
-        if (!src.width || !src.height) return null;
-        const maxW = 480;
-        const scale = Math.min(1, maxW / Math.max(src.width, src.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(src.width * scale));
-        canvas.height = Math.max(1, Math.round(src.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return null;
-        ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL('image/jpeg', 0.62);
-      } catch {
-        return null;
-      }
-    },
     resetCamera: () => {
       if (!cameraRef.current) return;
       if (activeCamera) {
@@ -2499,7 +2421,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       }}
       onPointerCancelCapture={() => { placementPress.current = null; }}>
       {modelUrl?.endsWith('/scene.gltf') && fit?.modelUrl !== modelUrl && !modelLoadError &&
-        <div role="status" className="pointer-events-none absolute inset-x-0 top-12 z-30 text-center text-xs"><span className="rounded bg-black/70 px-3 py-2 text-white">正在载入模型和贴图…</span></div>}
+        <div role="status" className="pointer-events-none absolute inset-x-0 top-12 z-30 text-center text-xs"><span className="rounded bg-black/70 px-3 py-2 text-white">{t('正在载入模型和贴图…', 'Loading 3D model & textures…')}</span></div>}
       {backgroundUrl && (
         <div className="absolute inset-0 z-0 bg-cover bg-center transition-opacity duration-700" style={{ backgroundImage: `url(${backgroundUrl})` }} />
       )}
@@ -2619,7 +2541,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
                   <button
                     type="button"
                     className="grid h-4 w-4 shrink-0 cursor-move place-items-center rounded bg-black/20 text-[10px] text-white/90 hover:bg-black/40"
-                    title="拖动标签位置（虚线引线自动跟随）"
+                    title={t('拖动标签位置（虚线引线自动跟随）', 'Drag label position (dashed leader follows)')}
                     onPointerDown={(event) => handleTextDragStart(event, item)}
                     onPointerMove={handleTextDragMove}
                     onPointerUp={handleTextDragEnd}
@@ -2641,7 +2563,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
                   <button
                     type="button"
                     className="absolute -right-2 -top-2 grid h-4 w-4 place-items-center rounded-full bg-zinc-900/90 text-[10px] text-white shadow hover:bg-red-500"
-                    title="删除标注"
+                    title={t('删除标注', 'Delete Callout')}
                     onClick={() => onAnnotationsChange({ ...annotations, texts: annotations.texts.filter((text) => text.id !== item.id) })}
                   >
                     ×
@@ -2664,7 +2586,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       </div>
       {modelLoadError && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-[32] w-[min(520px,calc(100%-32px))] -translate-x-1/2 -translate-y-1/2 rounded-md border border-red-400/30 bg-zinc-950/90 p-3 text-xs leading-relaxed text-red-200 shadow-2xl backdrop-blur-md">
-          <div className="font-semibold text-red-100">模型加载失败</div>
+          <div className="font-semibold text-red-100">{t('模型加载失败', 'Failed to Load 3D Model')}</div>
           <div className="mt-1 break-words text-red-200/80">{modelLoadError}</div>
         </div>
       )}

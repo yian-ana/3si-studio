@@ -473,7 +473,6 @@ function generationPrompt(body) {
       ? expertPrompts.generationMode.injectText.replace('以局部 Mask 模块精准控制材质', '以构图参考图中的编号箭头与深度图远近方位精准控制局部材质')
       : expertPrompts.generationMode.injectText}`,
     supplementalPrompt ? `用户渲染提示词：${supplementalPrompt}` : '',
-    '灯带和色温标注仅局部生效，保持全局白平衡、曝光和色调不变。',
     structureGuides.length
       ? `后续附带 ${structureGuides.join('、')} 结构参考图。它们只用于辅助理解空间结构，禁止将结构图颜色或线条画进最终图像。`
       : '',

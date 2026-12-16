@@ -7,6 +7,7 @@ import type { DesktopSkill, ProjectSummary } from '../types';
 import type { TrialStatus } from './TrialAccount';
 import { CommunityView } from './CommunityView';
 import { ResourceLibraryView } from './ResourceLibraryView';
+import { LanguageToggleButton, useI18n } from '../lib/i18n';
 
 export type HomeTab = 'projects' | 'community' | 'library';
 
@@ -48,6 +49,7 @@ export function DesktopProjects({
   skills, activeSkillId, onSelectActiveSkill, onRefreshSkills,
   activeTab: controlledTab, onTabChange,
 }: Props) {
+  const { t, tr } = useI18n();
   const picker = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [internalTab, setInternalTab] = useState<HomeTab>('projects');
@@ -102,14 +104,14 @@ export function DesktopProjects({
   }).threesiDesktop;
   const cloudActive = trialStatus?.license?.state === 'active';
   const accountDisplayName = cloudActive
-    ? (trialStatus?.license?.username || trialStatus?.license?.email || '3SI 用户')
-    : '登录 3SI 账号';
+    ? (trialStatus?.license?.username || trialStatus?.license?.email || t('3SI 用户', '3SI User'))
+    : t('登录 3SI 账号', 'Sign in to 3SI');
   const accountAvatarChar = cloudActive
     ? (trialStatus?.license?.username || trialStatus?.license?.email || '3')[0].toUpperCase()
     : '3';
   const accountSubtext = cloudActive
-    ? (trialStatus?.license?.email || `余额 ${trialStatus?.license?.balancePoints ?? 0} 积分`)
-    : '点击登录或联系反馈';
+    ? (trialStatus?.license?.email || t(`余额 ${trialStatus?.license?.balancePoints ?? 0} 积分`, `Balance: ${trialStatus?.license?.balancePoints ?? 0} pts`))
+    : t('点击登录或联系反馈', 'Sign in or send feedback');
 
   useEffect(() => {
     if (!contactOpen) return;
@@ -157,15 +159,18 @@ export function DesktopProjects({
 
   async function handleSubmitFeedback() {
     if (!fbContent.trim()) {
-      setFbMessage('请先填写反馈内容。');
+      setFbMessage(t('请先填写反馈内容。', 'Please enter your feedback first.'));
       return;
     }
     setFbBusy(true);
     setFbMessage('');
     try {
+      const authorLabel = cloudActive
+        ? (trialStatus?.license?.email || trialStatus?.license?.username || '3SI User')
+        : 'Desktop Guest';
       if (desktopApi?.submitFeedback) {
         await desktopApi.submitFeedback({
-          authorLabel: cloudActive ? (trialStatus?.license?.email || trialStatus?.license?.username || '3SI 用户') : '桌面端访客',
+          authorLabel,
           category: fbCategory,
           content: fbContent.trim(),
           contact: fbContact.trim(),
@@ -175,18 +180,18 @@ export function DesktopProjects({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            authorLabel: cloudActive ? (trialStatus?.license?.email || trialStatus?.license?.username || '3SI 用户') : '桌面端访客',
+            authorLabel,
             category: fbCategory,
             content: fbContent.trim(),
             contact: fbContact.trim(),
           }),
         });
-        if (!res.ok) throw new Error('提交失败，请稍后重试。');
+        if (!res.ok) throw new Error(t('提交失败，请稍后重试。', 'Submission failed. Please try again later.'));
       }
       setFbContent('');
-      setFbMessage('已提交！感谢你的反馈，我们会在后台第一时间查看。');
+      setFbMessage(t('已提交！感谢你的反馈，我们会在后台第一时间查看。', 'Submitted! Thank you for your feedback.'));
     } catch (err) {
-      setFbMessage(err instanceof Error ? err.message : '提交失败，请检查网络连接。');
+      setFbMessage(err instanceof Error ? tr(err.message) : t('提交失败，请检查网络连接。', 'Submission failed. Please check your network.'));
     } finally {
       setFbBusy(false);
     }
@@ -209,14 +214,14 @@ export function DesktopProjects({
     setBusy(true);
     setActionError('');
     try { await operation(); }
-    catch (err) { setActionError(err instanceof Error ? err.message : '项目操作失败。'); }
+    catch (err) { setActionError(err instanceof Error ? tr(err.message) : t('项目操作失败。', 'Project action failed.')); }
     finally { setBusy(false); }
   }
 
   function prepareImport(files: FileList) {
     const file = files[0];
     if (files.length !== 1 || !/\.skp$/i.test(file?.name ?? '')) {
-      setActionError('请一次选择一个 .skp 文件。');
+      setActionError(t('请一次选择一个 .skp 文件。', 'Please select one .skp file at a time.'));
       return;
     }
     setActiveTab('projects');
@@ -239,22 +244,22 @@ export function DesktopProjects({
 
   const folderControl = (
     <div className="min-w-0 flex-1">
-      <div className="mb-1.5 text-xs text-zinc-400">保存位置</div>
+      <div className="mb-1.5 text-xs text-zinc-400">{t('保存位置', 'Save Location')}</div>
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm text-zinc-200" title={location?.folder ?? defaultFolder}>{location?.folder ?? defaultFolder ?? '默认项目保存位置'}</span>
+        <span className="min-w-0 flex-1 truncate text-sm text-zinc-200" title={location?.folder ?? defaultFolder}>{location?.folder ?? defaultFolder ?? t('默认项目保存位置', 'Default project folder')}</span>
         <button type="button" className="secondary-button shrink-0" disabled={busy} onClick={() => void perform(async () => {
           const selected = await onChooseParent();
           if (selected) setLocation(selected);
-        })}>更改位置</button>
-        {location && <button type="button" className="secondary-button shrink-0" disabled={busy} onClick={() => setLocation(null)}>使用默认</button>}
+        })}>{t('更改位置', 'Change')}</button>
+        {location && <button type="button" className="secondary-button shrink-0" disabled={busy} onClick={() => setLocation(null)}>{t('使用默认', 'Use Default')}</button>}
       </div>
     </div>
   );
 
   const navItems: ReadonlyArray<{ id: HomeTab; label: string; Icon: typeof Folder; badge?: number }> = [
-    { id: 'projects', label: '项目', Icon: Folder, badge: projects.length || undefined },
-    { id: 'community', label: '公社', Icon: Users },
-    { id: 'library', label: '资源库', Icon: BookOpen },
+    { id: 'projects', label: t('项目', 'Projects'), Icon: Folder, badge: projects.length || undefined },
+    { id: 'community', label: t('公社', 'Community'), Icon: Users },
+    { id: 'library', label: t('资源库', 'Library'), Icon: BookOpen },
   ];
 
   return (
@@ -268,7 +273,7 @@ export function DesktopProjects({
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            aria-label={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
+            aria-label={sidebarOpen ? t('收起侧边栏', 'Collapse sidebar') : t('展开侧边栏', 'Expand sidebar')}
             className="icon-button-small"
             onClick={() => setSidebarOpen((open) => !open)}
           >
@@ -280,12 +285,13 @@ export function DesktopProjects({
           </strong>
         </div>
         <div className="flex items-center gap-2">
+          <LanguageToggleButton />
           {accountButton}
           <button type="button" className="secondary-button" onClick={onAgent} disabled={busy || loading} aria-expanded={agentOpen}>
             <Bot size={15} /> Ask 3SI
           </button>
           <button type="button" className="secondary-button" onClick={onSettings}>
-            <Settings size={15} /> 设置
+            <Settings size={15} /> {t('设置', 'Settings')}
           </button>
         </div>
       </header>
@@ -299,8 +305,8 @@ export function DesktopProjects({
                 ref={searchInputRef}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索…"
-                aria-label="全局搜索"
+                placeholder={t('搜索…', 'Search…')}
+                aria-label={t('全局搜索', 'Global search')}
                 className="w-full rounded-lg border border-white/[0.1] bg-white/[0.03] py-2 pl-9 pr-14 text-[13px] text-zinc-100 placeholder:text-zinc-500 focus:border-white/30 focus:outline-none"
               />
               <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-zinc-500">
@@ -308,7 +314,7 @@ export function DesktopProjects({
               </kbd>
             </div>
 
-            <nav aria-label="主导航" className="grid gap-1">
+            <nav aria-label={t('主导航', 'Main Navigation')} className="grid gap-1">
               {navItems.map(({ id, label, Icon, badge }) => {
                 const active = activeTab === id;
                 return (
@@ -330,10 +336,10 @@ export function DesktopProjects({
               })}
             </nav>
 
-            <div className="mb-2 mt-7 px-3 text-xs font-medium tracking-wide text-zinc-500">我的项目</div>
+            <div className="mb-2 mt-7 px-3 text-xs font-medium tracking-wide text-zinc-500">{t('我的项目', 'MY PROJECTS')}</div>
             <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
               {projects.length === 0 ? (
-                <p className="px-3 text-[13px] text-zinc-600">暂无项目</p>
+                <p className="px-3 text-[13px] text-zinc-600">{t('暂无项目', 'No projects yet')}</p>
               ) : (
                 <div className="grid gap-0.5">
                   {projects.slice(0, 20).map((project) => (
@@ -388,7 +394,7 @@ export function DesktopProjects({
                         }
                       }}
                     >
-                      {cloudActive ? '个人主页 / 积分中心' : '登录 3SI 账号'}
+                      {cloudActive ? t('个人主页 / 积分中心', 'Account & Credits Console') : t('登录 3SI 账号', 'Sign in to 3SI')}
                     </button>
                   </div>
                   <div className="space-y-0.5 text-[13px]">
@@ -399,7 +405,7 @@ export function DesktopProjects({
                       onClick={() => { setAccountMenuOpen(false); onSettings(); }}
                     >
                       <Settings size={15} style={{ color: 'var(--desktop-muted)' }} />
-                      <span>设置</span>
+                      <span>{t('设置', 'Settings')}</span>
                     </button>
                     <button
                       type="button"
@@ -408,7 +414,7 @@ export function DesktopProjects({
                       onClick={() => { setAccountMenuOpen(false); setContactOpen(true); }}
                     >
                       <Users size={15} style={{ color: 'var(--desktop-muted)' }} />
-                      <span>加入社群 / 联系我们</span>
+                      <span>{t('加入社群 / 联系我们', 'Community & Contact')}</span>
                     </button>
                     <button
                       type="button"
@@ -417,7 +423,7 @@ export function DesktopProjects({
                       onClick={() => { setAccountMenuOpen(false); setFbMessage(''); setFeedbackOpen(true); }}
                     >
                       <MessageSquare size={15} style={{ color: 'var(--desktop-muted)' }} />
-                      <span>反馈</span>
+                      <span>{t('反馈', 'Feedback')}</span>
                     </button>
                     {cloudActive && onDisconnectCloudAccount && (
                       <>
@@ -429,7 +435,7 @@ export function DesktopProjects({
                           onClick={() => { setAccountMenuOpen(false); void onDisconnectCloudAccount(); }}
                         >
                           <LogOut size={15} />
-                          <span>退出登录</span>
+                          <span>{t('退出登录', 'Sign Out')}</span>
                         </button>
                       </>
                     )}
@@ -455,7 +461,7 @@ export function DesktopProjects({
                 </button>
                 <button
                   type="button"
-                  aria-label="设置"
+                  aria-label={t('设置', 'Settings')}
                   onClick={onSettings}
                   className="icon-button-small shrink-0"
                 >
@@ -484,23 +490,23 @@ export function DesktopProjects({
             <div className="mx-auto max-w-6xl px-10 py-10">
               <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
                 <div>
-                  <h1 className="text-[26px] font-semibold tracking-tight text-white">项目</h1>
-                  <p className="mt-1 text-sm text-zinc-400">拖入 .skp 模型即可直接新建并打开渲染工作台</p>
+                  <h1 className="text-[26px] font-semibold tracking-tight text-white">{t('项目', 'Projects')}</h1>
+                  <p className="mt-1 text-sm text-zinc-400">{t('拖入 .skp 模型即可直接新建并打开渲染工作台', 'Drop a .skp model anywhere to create a project and launch the workspace')}</p>
                 </div>
                 <div className="flex gap-2.5">
-                  <button type="button" className="secondary-button" disabled={busy || loading} onClick={() => void perform(onOpenFromDisk)}>打开项目文件</button>
+                  <button type="button" className="secondary-button" disabled={busy || loading} onClick={() => void perform(onOpenFromDisk)}>{t('打开项目文件', 'Open Project File')}</button>
                   {onImportSkp && (
                     <>
                       <input ref={picker} type="file" accept=".skp" hidden onChange={(event) => {
                         if (event.target.files?.length) prepareImport(event.target.files);
                         event.target.value = '';
                       }} />
-                      <button type="button" className="secondary-button" disabled={busy || loading} title="也可以将一个 SKP 文件拖入项目库" onClick={() => picker.current?.click()}>导入 SKP</button>
+                      <button type="button" className="secondary-button" disabled={busy || loading} title={t('也可以将一个 SKP 文件拖入项目库', 'You can also drag & drop a .skp file here')} onClick={() => picker.current?.click()}>{t('导入 SKP', 'Import SKP')}</button>
                     </>
                   )}
                   <button type="button" className="primary-button" disabled={busy || loading} onClick={() => {
                     setName(''); setLocation(null); setImportFile(null); setEditor('new');
-                  }}><Plus size={16} /> 新建项目</button>
+                  }}><Plus size={16} /> {t('新建项目', 'New Project')}</button>
                 </div>
               </div>
               {editor && (
@@ -513,12 +519,12 @@ export function DesktopProjects({
                     setEditor(null);
                   });
                 }}>
-                  <label className="field-label max-w-sm flex-1"><span>{editor === 'new' ? '项目名称' : '新名称'}</span>
-                    <input key={editor === 'new' ? 'new' : editor.id} className="field-control" autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={100} placeholder="例如：客厅方案" required />
+                  <label className="field-label max-w-sm flex-1"><span>{editor === 'new' ? t('项目名称', 'Project Name') : t('新名称', 'New Name')}</span>
+                    <input key={editor === 'new' ? 'new' : editor.id} className="field-control" autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={100} placeholder={t('例如：客厅方案', 'e.g. Living Room Concept')} required />
                   </label>
                   {editor === 'new' && folderControl}
-                  <button type="submit" className="primary-button" disabled={busy}>{editor === 'new' ? '创建并打开' : '保存名称'}</button>
-                  <button type="button" className="secondary-button" disabled={busy} onClick={() => setEditor(null)}>取消</button>
+                  <button type="submit" className="primary-button" disabled={busy}>{editor === 'new' ? t('创建并打开', 'Create & Open') : t('保存名称', 'Save Name')}</button>
+                  <button type="button" className="secondary-button" disabled={busy} onClick={() => setEditor(null)}>{t('取消', 'Cancel')}</button>
                 </form>
               )}
               {importFile && (
@@ -532,22 +538,24 @@ export function DesktopProjects({
                 }}>
                   <div className="max-w-xs self-center truncate text-sm font-medium text-white" title={importFile.name}>{importFile.name}</div>
                   {folderControl}
-                  <button type="submit" className="primary-button" disabled={busy}>导入并打开</button>
-                  <button type="button" className="secondary-button" disabled={busy} onClick={() => setImportFile(null)}>取消</button>
+                  <button type="submit" className="primary-button" disabled={busy}>{t('导入并打开', 'Import & Open')}</button>
+                  <button type="button" className="secondary-button" disabled={busy} onClick={() => setImportFile(null)}>{t('取消', 'Cancel')}</button>
                 </form>
               )}
               {actionError && <p role="alert" className="mb-5 rounded-xl border border-red-400/25 bg-red-400/5 p-3.5 text-sm text-red-200">{actionError}</p>}
               {error && (
                 <div role="alert" className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-red-400/25 bg-red-400/5 p-3.5 text-sm text-red-200">
-                  <span>{error}</span><button type="button" className="secondary-button" disabled={loading || busy} onClick={onRetry}>重新加载</button>
+                  <span>{tr(error)}</span><button type="button" className="secondary-button" disabled={loading || busy} onClick={onRetry}>{t('重新加载', 'Reload')}</button>
                 </div>
               )}
-              {loading && <p className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 size={16} className="animate-spin" /> 正在加载项目…</p>}
+              {loading && <p className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 size={16} className="animate-spin" /> {t('正在加载项目…', 'Loading projects…')}</p>}
               {!loading && !error && !filteredProjects.length && !editor && (
                 <p className="rounded-xl border border-dashed border-white/15 p-12 text-center text-sm text-zinc-400">
                   {searchQuery.trim()
-                    ? '没有匹配的项目，请尝试其他关键词。'
-                    : onImportSkp ? '项目库为空。将一个 .skp 文件拖到这里，或点击右上角「导入 SKP」。' : '项目库为空。点击右上角「新建项目」开始。'}
+                    ? t('没有匹配的项目，请尝试其他关键词。', 'No matching projects found.')
+                    : onImportSkp
+                      ? t('项目库为空。将一个 .skp 文件拖到这里，或点击右上角「导入 SKP」。', 'No projects yet. Drop a .skp file here or click "Import SKP" above.')
+                      : t('项目库为空。点击右上角「新建项目」开始。', 'No projects yet. Click "New Project" above to get started.')}
                 </p>
               )}
               <div className="grid grid-cols-3 gap-5">
@@ -556,25 +564,27 @@ export function DesktopProjects({
                     <button type="button" disabled={busy || project.storageMissing} onClick={() => void perform(() => onOpen(project.id))} className="flex w-full items-center gap-2.5 text-left text-[15px] font-semibold text-white hover:opacity-85">
                       <Box size={17} className="shrink-0 text-zinc-500" /><span className="truncate" title={project.name}>{project.name}</span>
                     </button>
-                    <p className="mt-2.5 text-[13px] text-zinc-400">{project.cameraCount} 台相机 · {project.taskCount} 个结果</p>
+                    <p className="mt-2.5 text-[13px] text-zinc-400">{t(`${project.cameraCount} 台相机 · ${project.taskCount} 个结果`, `${project.cameraCount} cameras · ${project.taskCount} renders`)}</p>
                     {project.storageFolder && (
                       <p className="mt-1.5 truncate text-xs text-zinc-500" title={project.storageFolder}>
-                        {project.storageMissing ? '项目文件夹不可用' : project.storageFolder}
+                        {project.storageMissing ? t('项目文件夹不可用', 'Project folder missing') : project.storageFolder}
                       </p>
                     )}
                     <div className="mt-auto flex flex-wrap gap-2 pt-5">
                       {project.storageMissing
-                        ? <button type="button" className="secondary-button" disabled={busy} onClick={() => void perform(onOpenFromDisk)}>重新定位</button>
+                        ? <button type="button" className="secondary-button" disabled={busy} onClick={() => void perform(onOpenFromDisk)}>{t('重新定位', 'Relocate')}</button>
                         : (
                           <>
-                            <button type="button" className="primary-button !py-1.5" disabled={busy} onClick={() => void perform(() => onOpen(project.id))}>打开</button>
-                            <button type="button" className="secondary-button !py-1.5" disabled={busy} onClick={() => { setName(project.name); setImportFile(null); setEditor(project); }}>重命名</button>
-                            {project.storageFolder && <button type="button" className="secondary-button !py-1.5" disabled={busy} onClick={() => void perform(() => onOpenFolder(project.id))}>文件夹</button>}
+                            <button type="button" className="primary-button !py-1.5" disabled={busy} onClick={() => void perform(() => onOpen(project.id))}>{t('打开', 'Open')}</button>
+                            <button type="button" className="secondary-button !py-1.5" disabled={busy} onClick={() => { setName(project.name); setImportFile(null); setEditor(project); }}>{t('重命名', 'Rename')}</button>
+                            {project.storageFolder && <button type="button" className="secondary-button !py-1.5" disabled={busy} onClick={() => void perform(() => onOpenFolder(project.id))}>{t('文件夹', 'Folder')}</button>}
                           </>
                         )}
                       <button type="button" className="secondary-button !py-1.5" disabled={busy} onClick={() => {
-                        if (window.confirm(project.storageFolder ? `确定删除项目「${project.name}」？本地项目文件夹将移入回收站。` : `删除项目「${project.name}」？`)) void perform(() => onDelete(project));
-                      }}>{project.storageFolder ? '移出' : '删除'}</button>
+                        if (window.confirm(project.storageFolder
+                          ? t(`确定删除项目「${project.name}」？本地项目文件夹将移入回收站。`, `Delete project "${project.name}"? Its local folder will be moved to the Recycle Bin.`)
+                          : t(`删除项目「${project.name}」？`, `Delete project "${project.name}"?`))) void perform(() => onDelete(project));
+                      }}>{project.storageFolder ? t('移出', 'Remove') : t('删除', 'Delete')}</button>
                     </div>
                   </article>
                 ))}
@@ -591,11 +601,14 @@ export function DesktopProjects({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold" style={{ color: 'var(--desktop-text)' }}>加入 3SI 社群 / 联系我们</h3>
+              <h3 className="text-base font-semibold" style={{ color: 'var(--desktop-text)' }}>{t('加入 3SI 社群 / 联系我们', 'Join 3SI Community & Contact')}</h3>
               <button type="button" className="icon-button-small" onClick={() => setContactOpen(false)}><X size={16} /></button>
             </div>
             <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--desktop-muted)' }}>
-              欢迎加入 3SI 设计师交流群，获取最新模型玩法、建筑室内提示词配方、建模联动教程与内测优先体验。
+              {t(
+                '欢迎加入 3SI 设计师交流群，获取最新模型玩法、建筑室内提示词配方、建模联动教程与内测优先体验。',
+                'Join the 3SI designer community for workflows, architectural prompt recipes, live-sync tutorials, and early access.',
+              )}
             </p>
             <div
               className="mt-3 overflow-hidden rounded-xl py-1"
@@ -614,7 +627,7 @@ export function DesktopProjects({
                       <rect x="3" y="6.5" width="18" height="13.5" rx="3.2" />
                       <path d="M9 11.5v2.5M15 11.5v2.5" />
                     </svg>
-                    <span>B站</span>
+                    <span>{t('B站', 'Bilibili')}</span>
                   </span>
                   <ExternalLink size={13} style={{ color: 'var(--desktop-muted)' }} />
                 </button>
@@ -662,7 +675,7 @@ export function DesktopProjects({
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style={{ color: 'var(--desktop-muted)' }} aria-hidden="true">
                       <path d="M12 .5A12 12 0 0 0 8.2 23.9c.6.1.8-.3.8-.6v-2.1c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.7-2.8 5.7-5.5 6 .4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z" />
                     </svg>
-                    <span>GitHub 讨论区</span>
+                    <span>{t('GitHub 讨论区', 'GitHub Discussions')}</span>
                   </span>
                   <ExternalLink size={13} style={{ color: 'var(--desktop-muted)' }} />
                 </button>
@@ -679,10 +692,10 @@ export function DesktopProjects({
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style={{ color: 'var(--desktop-muted)' }} aria-hidden="true">
                       <path d="M8.7 4C4.4 4 1 6.9 1 10.5c0 2 1.1 3.9 2.9 5.1l-.7 2.2 2.5-1.3c.9.3 2 .5 3 .5h.6c-.2-.6-.3-1.3-.3-2 0-3.3 3.1-6 7-6h.6C15.9 6.1 12.6 4 8.7 4Zm-2.5 4.9a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm5 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2ZM16 10.2c-3.4 0-6.2 2.3-6.2 5.2s2.8 5.2 6.2 5.2c.8 0 1.6-.1 2.3-.4l2 .9-.5-1.8c1.4-1 2.4-2.4 2.4-3.9 0-2.9-2.8-5.2-6.2-5.2Zm-2.1 4.1a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Zm4.2 0a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Z" />
                     </svg>
-                    <span>微信</span>
+                    <span>{t('微信', 'WeChat')}</span>
                   </span>
                   <span className="inline-flex items-center gap-1 text-xs" style={{ color: 'var(--desktop-muted)' }}>
-                    {copiedContact === 'wechat' ? <><Check size={13} /><span>已复制</span></> : <><Copy size={12} /><span>复制</span></>}
+                    {copiedContact === 'wechat' ? <><Check size={13} /><span>{t('已复制', 'Copied')}</span></> : <><Copy size={12} /><span>{t('复制', 'Copy')}</span></>}
                   </span>
                 </button>
               )}
@@ -699,10 +712,10 @@ export function DesktopProjects({
                       <rect x="2" y="4" width="20" height="16" rx="2" />
                       <path d="m22 7-10 6L2 7" />
                     </svg>
-                    <span>邮箱</span>
+                    <span>{t('邮箱', 'Email')}</span>
                   </span>
                   <span className="inline-flex items-center gap-1 text-xs" style={{ color: 'var(--desktop-muted)' }}>
-                    {copiedContact === 'email' ? <><Check size={13} /><span>已复制</span></> : <><Copy size={12} /><span>复制</span></>}
+                    {copiedContact === 'email' ? <><Check size={13} /><span>{t('已复制', 'Copied')}</span></> : <><Copy size={12} /><span>{t('复制', 'Copy')}</span></>}
                   </span>
                 </button>
               )}
@@ -717,14 +730,14 @@ export function DesktopProjects({
                     <circle cx="12" cy="12" r="10" />
                     <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z" />
                   </svg>
-                  <span>官网</span>
+                  <span>{t('官网', 'Website')}</span>
                 </span>
                 <ExternalLink size={13} style={{ color: 'var(--desktop-muted)' }} />
               </button>
             </div>
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="secondary-button" onClick={() => { setContactOpen(false); setFeedbackOpen(true); }}>去留言反馈</button>
-              <button type="button" className="primary-button" onClick={() => setContactOpen(false)}>知道了</button>
+              <button type="button" className="secondary-button" onClick={() => { setContactOpen(false); setFeedbackOpen(true); }}>{t('去留言反馈', 'Send Feedback')}</button>
+              <button type="button" className="primary-button" onClick={() => setContactOpen(false)}>{t('知道了', 'Done')}</button>
             </div>
           </div>
         </div>
@@ -738,17 +751,17 @@ export function DesktopProjects({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold" style={{ color: 'var(--desktop-text)' }}>提交反馈</h3>
+              <h3 className="text-base font-semibold" style={{ color: 'var(--desktop-text)' }}>{t('提交反馈', 'Send Feedback')}</h3>
               <button type="button" className="icon-button-small" onClick={() => setFeedbackOpen(false)}><X size={16} /></button>
             </div>
-            <p className="mt-1.5 text-xs" style={{ color: 'var(--desktop-muted)' }}>遇到问题、想要新模型或功能建议，直接发给 3SI 团队。</p>
+            <p className="mt-1.5 text-xs" style={{ color: 'var(--desktop-muted)' }}>{t('遇到问题、想要新模型或功能建议，直接发给 3SI 团队。', 'Report bugs, request models, or share feature ideas directly with the 3SI team.')}</p>
             <div className="mt-3 space-y-3 text-xs">
               <div className="flex flex-wrap gap-1.5">
                 {([
-                  ['suggestion', '功能建议'],
-                  ['bug', '问题反馈'],
-                  ['billing', '账号/积分'],
-                  ['other', '其他'],
+                  ['suggestion', t('功能建议', 'Feature Idea')],
+                  ['bug', t('问题反馈', 'Bug Report')],
+                  ['billing', t('账号/积分', 'Account / Credits')],
+                  ['other', t('其他', 'Other')],
                 ] as const).map(([key, label]) => (
                   <button
                     key={key}
@@ -764,7 +777,7 @@ export function DesktopProjects({
                 rows={4}
                 value={fbContent}
                 onChange={(e) => setFbContent(e.target.value)}
-                placeholder="请尽量描述清楚操作步骤或期望效果…"
+                placeholder={t('请尽量描述清楚操作步骤或期望效果…', 'Describe the steps or what you would like to see…')}
                 className="w-full resize-none rounded-lg p-2.5 text-xs outline-none"
                 style={{
                   background: 'var(--desktop-control)',
@@ -775,7 +788,7 @@ export function DesktopProjects({
               <input
                 value={fbContact}
                 onChange={(e) => setFbContact(e.target.value)}
-                placeholder="联系方式（选填，微信 / 邮箱，方便回复你）"
+                placeholder={t('联系方式（选填，微信 / 邮箱，方便回复你）', 'Contact info (optional, Email / Discord / WeChat)')}
                 className="w-full rounded-lg px-2.5 py-2 text-xs outline-none"
                 style={{
                   background: 'var(--desktop-control)',
@@ -786,9 +799,9 @@ export function DesktopProjects({
               {fbMessage && <p className="text-xs" style={{ color: 'var(--desktop-text)' }}>{fbMessage}</p>}
             </div>
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="secondary-button" disabled={fbBusy} onClick={() => setFeedbackOpen(false)}>关闭</button>
+              <button type="button" className="secondary-button" disabled={fbBusy} onClick={() => setFeedbackOpen(false)}>{t('关闭', 'Close')}</button>
               <button type="button" className="primary-button" disabled={fbBusy} onClick={() => void handleSubmitFeedback()}>
-                {fbBusy ? '提交中…' : '提交反馈'}
+                {fbBusy ? t('提交中…', 'Sending…') : t('提交反馈', 'Submit')}
               </button>
             </div>
           </div>

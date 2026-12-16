@@ -2,21 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Plus, RefreshCw, Search, Sparkles, Upload, X } from 'lucide-react';
 import type { CommunityCategory, CommunityPost, DesktopSkill } from '../types';
 import { SkillsView } from './SkillsView';
-
-const CATEGORIES: ReadonlyArray<{ id: 'all' | CommunityCategory; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'skill', label: '技能包' },
-  { id: 'comfyui', label: 'ComfyUI 工作流' },
-  { id: 'render_recipe', label: '效果图配方' },
-];
-
-const CAT_LABEL: Record<string, string> = {
-  skill: '技能包',
-  prompt: '技能包',
-  comfyui: 'ComfyUI 工作流',
-  render_recipe: '效果图配方',
-  asset_pack: '效果图配方',
-};
+import { useI18n } from '../lib/i18n';
 
 interface Props {
   searchQuery?: string;
@@ -35,6 +21,7 @@ export function CommunityView({
   onRefreshSkills,
   onSkillSaved,
 }: Props) {
+  const { t, tr } = useI18n();
   const [section, setSection] = useState<'packs' | 'discover'>('packs');
   const [category, setCategory] = useState<'all' | CommunityCategory>('all');
   const [q, setQ] = useState(searchQuery);
@@ -53,6 +40,21 @@ export function CommunityView({
   const [coverDataUrl, setCoverDataUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const categories: ReadonlyArray<{ id: 'all' | CommunityCategory; label: string }> = [
+    { id: 'all', label: t('全部', 'All') },
+    { id: 'skill', label: t('技能包', 'Skills') },
+    { id: 'comfyui', label: t('ComfyUI 工作流', 'ComfyUI Workflows') },
+    { id: 'render_recipe', label: t('效果图配方', 'Render Recipes') },
+  ];
+
+  const catLabel: Record<string, string> = {
+    skill: t('技能包', 'Skill'),
+    prompt: t('技能包', 'Skill'),
+    comfyui: t('ComfyUI 工作流', 'ComfyUI Workflow'),
+    render_recipe: t('效果图配方', 'Render Recipe'),
+    asset_pack: t('效果图配方', 'Render Recipe'),
+  };
+
   useEffect(() => { setQ(searchQuery); }, [searchQuery]);
 
   const loadPosts = useCallback(async () => {
@@ -64,15 +66,15 @@ export function CommunityView({
       if (q.trim()) qs.set('q', q.trim());
       const res = await fetch('/api/community/posts' + (qs.toString() ? `?${qs.toString()}` : ''));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '读取公社内容失败。');
+      if (!res.ok) throw new Error(data.error || t('读取公社内容失败。', 'Failed to load community posts.'));
       setPosts(Array.isArray(data.posts) ? data.posts : []);
       setCloudConnected(data.cloudConnected !== false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取公社内容失败。');
+      setError(err instanceof Error ? tr(err.message) : t('读取公社内容失败。', 'Failed to load community posts.'));
     } finally {
       setLoading(false);
     }
-  }, [category, q]);
+  }, [category, q, t, tr]);
 
   useEffect(() => { void loadPosts(); }, [loadPosts]);
 
@@ -91,7 +93,7 @@ export function CommunityView({
       const wfData = post.payload?.comfyWorkflow
         ?? (() => { try { return JSON.parse(post.payload?.prompt || ''); } catch { return null; } })();
       if (!wfData || typeof wfData !== 'object') {
-        flash('该投稿暂不包含有效的 ComfyUI 工作流 JSON。');
+        flash(t('该投稿暂不包含有效的 ComfyUI 工作流 JSON。', 'This post does not contain a valid ComfyUI workflow JSON.'));
         return;
       }
       const res = await fetch('/api/desktop/workflows', {
@@ -101,24 +103,24 @@ export function CommunityView({
       });
       if (res.ok) {
         void markUsed(post.id);
-        flash(`已在软件中启用工作流「${post.title}」，打开画布即可直接使用！`);
+        flash(t(`已在软件中启用工作流「${post.title}」，打开画布即可直接使用！`, `Enabled workflow "${post.title}" — ready on the Infinite Canvas!`));
       } else {
         const data = await res.json().catch(() => ({}));
-        setError(data.error || '启用工作流失败。');
+        setError(tr(data.error) || t('启用工作流失败。', 'Failed to enable workflow.'));
       }
       return;
     }
     const instructions = post.payload?.skill?.instructions
       || post.payload?.prompt
       || post.description;
-    if (!instructions) { flash('该内容暂不包含可启用的指令或配方。'); return; }
+    if (!instructions) { flash(t('该内容暂不包含可启用的指令或配方。', 'This post does not include usable skill instructions.')); return; }
     const res = await fetch('/api/desktop/skills', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: post.payload?.skill?.name || post.title,
-        description: post.description || `来自公社 · ${post.authorLabel}`,
-        category: CAT_LABEL[post.category] || '公社精选',
+        description: post.description || t(`来自公社 · ${post.authorLabel}`, `From Community · ${post.authorLabel}`),
+        category: catLabel[post.category] || t('公社精选', 'Community Pick'),
         kind: post.payload?.skill?.kind || 'prompt',
         instructions,
         tags: post.payload?.tags || [],
@@ -129,10 +131,10 @@ export function CommunityView({
       void markUsed(post.id);
       onSkillSaved?.();
       await onRefreshSkills?.();
-      flash(`已在软件中启用「${post.title}」，可在公社 → 技能包或 3SI Agent 中 @ 调用！`);
+      flash(t(`已在软件中启用「${post.title}」，可在公社 → 技能包或 3SI Agent 中 @ 调用！`, `Enabled "${post.title}" — invoke it with @ inside 3SI Agent!`));
     } else {
       const data = await res.json().catch(() => ({}));
-      setError(data.error || '启用失败。');
+      setError(tr(data.error) || t('启用失败。', 'Failed to enable skill.'));
     }
   }
 
@@ -164,12 +166,12 @@ export function CommunityView({
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || '投稿失败，请先登录 3SI Cloud 账号。');
+      if (!res.ok) throw new Error(data.error || t('投稿失败，请先登录 3SI Cloud 账号。', 'Submission failed. Please sign in to 3SI Cloud first.'));
       setSubmitOpen(false);
       setTitle(''); setDescription(''); setContentText(''); setTagsText(''); setCoverDataUrl('');
-      flash(data.message || '投稿已提交，审核通过后将在公社展示！');
+      flash(tr(data.message) || t('投稿已提交，审核通过后将在公社展示！', 'Submitted! Your post will appear once reviewed.'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '投稿失败。');
+      setError(err instanceof Error ? tr(err.message) : t('投稿失败。', 'Submission failed.'));
     } finally {
       setSubmitting(false);
     }
@@ -178,7 +180,7 @@ export function CommunityView({
   function handleCoverChange(file: File | undefined) {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-      setError('封面图大小不能超过 2 MB。');
+      setError(t('封面图大小不能超过 2 MB。', 'Cover image must not exceed 2 MB.'));
       return;
     }
     const reader = new FileReader();
@@ -190,8 +192,8 @@ export function CommunityView({
     <div className="mx-auto max-w-6xl px-10 py-10 text-zinc-100">
       <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-tight text-white">公社</h1>
-          <p className="mt-1 text-sm text-zinc-400">技能包与云端配方均限在 3SI 软件内直接使用，无需下载导出</p>
+          <h1 className="text-[26px] font-semibold tracking-tight text-white">{t('公社', 'Community')}</h1>
+          <p className="mt-1 text-sm text-zinc-400">{t('技能包与云端配方均限在 3SI 软件内直接使用，无需下载导出', 'Discover & enable skills, render recipes, and workflows directly inside 3SI Studio')}</p>
         </div>
         <div className="inline-flex rounded-xl border border-white/[0.1] bg-[var(--desktop-card)] p-1">
           <button
@@ -201,7 +203,7 @@ export function CommunityView({
               section === 'packs' ? 'bg-white font-medium text-zinc-950' : 'text-zinc-400 hover:text-white'
             }`}
           >
-            技能包 ({skills.length})
+            {t('技能包', 'My Skills')} ({skills.length})
           </button>
           <button
             type="button"
@@ -210,7 +212,7 @@ export function CommunityView({
               section === 'discover' ? 'bg-white font-medium text-zinc-950' : 'text-zinc-400 hover:text-white'
             }`}
           >
-            云端广场
+            {t('云端广场', 'Discover')}
           </button>
         </div>
       </div>
@@ -228,7 +230,7 @@ export function CommunityView({
         <>
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
-              {CATEGORIES.map((cat) => (
+              {categories.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
@@ -249,124 +251,124 @@ export function CommunityView({
                 <input
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
-                  placeholder="搜索技能包、工作流、配方…"
+                  placeholder={t('搜索技能包、工作流、配方…', 'Search skills, workflows, recipes…')}
                   className="field-control !w-56 !pl-9 !py-2 text-[13px]"
                 />
               </div>
               <button type="button" className="secondary-button" onClick={() => void loadPosts()} disabled={loading}>
-                <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> 刷新
+                <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> {t('刷新', 'Refresh')}
               </button>
               <button type="button" className="primary-button" onClick={() => setSubmitOpen(true)}>
-                <Plus size={15} /> 投稿分享
+                <Plus size={15} /> {t('投稿分享', 'Share Post')}
               </button>
             </div>
           </div>
 
-      {notice && <p className="mb-5 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-3 text-sm text-zinc-100">{notice}</p>}
-      {error && <p role="alert" className="mb-5 rounded-xl border border-red-400/25 bg-red-400/5 px-4 py-3 text-sm text-red-200">{error}</p>}
-      {!cloudConnected && (
-        <div className="mb-6 rounded-xl border border-white/[0.1] bg-[var(--desktop-card)] p-4 text-sm text-zinc-400">
-          当前为本机离线调试模式（未连接 3SI Cloud 线上公社）。正式版登录 3SI Cloud 后将自动同步云端技能与工作流。
-        </div>
-      )}
+          {notice && <p className="mb-5 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-3 text-sm text-zinc-100">{notice}</p>}
+          {error && <p role="alert" className="mb-5 rounded-xl border border-red-400/25 bg-red-400/5 px-4 py-3 text-sm text-red-200">{error}</p>}
+          {!cloudConnected && (
+            <div className="mb-6 rounded-xl border border-white/[0.1] bg-[var(--desktop-card)] p-4 text-sm text-zinc-400">
+              {t('当前为本机离线调试模式（未连接 3SI Cloud 线上公社）。登录 3SI Cloud 后将自动同步云端技能与工作流。', 'Offline mode — sign in to 3SI Cloud to browse and sync community skills & workflows.')}
+            </div>
+          )}
 
-      {loading ? (
-        <p className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 size={16} className="animate-spin" /> 正在加载公社内容…</p>
-      ) : !posts.length ? (
-        <div className="rounded-xl border border-dashed border-white/15 p-12 text-center text-sm text-zinc-400">
-          暂无匹配的公社内容。点击右上角「投稿分享」发布第一个技能或工作流，或在云端管理后台发布官方精选。
-        </div>
-      ) : (
-        <div className="grid grid-cols-3 gap-5">
-          {posts.map((post) => (
-            <article key={post.id} className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[var(--desktop-card)] transition hover:border-white/[0.18]">
-              {post.coverUrl ? (
-                <img src={post.coverUrl} alt={post.title} className="h-44 w-full object-cover" />
-              ) : (
-                <div className="flex h-32 items-center justify-center border-b border-white/[0.06] bg-white/[0.02] text-xs tracking-wider text-zinc-500">
-                  {CAT_LABEL[post.category] || post.category}
-                </div>
-              )}
-              <div className="flex flex-1 flex-col p-5">
-                <div className="mb-2 flex items-center justify-between gap-2 text-xs text-zinc-500">
-                  <span className="rounded-md border border-white/10 px-2 py-0.5 text-zinc-300">{CAT_LABEL[post.category] || post.category}</span>
-                  <span>{post.authorLabel} · {post.downloadsCount} 次使用</span>
-                </div>
-                <h3 className="text-[15px] font-semibold text-white">{post.title}</h3>
-                {post.description && <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-zinc-400">{post.description}</p>}
-                {post.payload?.tags && post.payload.tags.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {post.payload.tags.slice(0, 4).map((tag) => (
-                      <span key={tag} className="rounded-md bg-white/[0.05] px-2 py-0.5 text-xs text-zinc-400">#{tag}</span>
-                    ))}
+          {loading ? (
+            <p className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 size={16} className="animate-spin" /> {t('正在加载公社内容…', 'Loading community posts…')}</p>
+          ) : !posts.length ? (
+            <div className="rounded-xl border border-dashed border-white/15 p-12 text-center text-sm text-zinc-400">
+              {t('暂无匹配的公社内容。点击右上角「投稿分享」发布第一个技能或工作流。', 'No matching community posts yet. Click "Share Post" to publish the first skill or recipe.')}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-5">
+              {posts.map((post) => (
+                <article key={post.id} className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[var(--desktop-card)] transition hover:border-white/[0.18]">
+                  {post.coverUrl ? (
+                    <img src={post.coverUrl} alt={post.title} className="h-44 w-full object-cover" />
+                  ) : (
+                    <div className="flex h-32 items-center justify-center border-b border-white/[0.06] bg-white/[0.02] text-xs tracking-wider text-zinc-500">
+                      {catLabel[post.category] || post.category}
+                    </div>
+                  )}
+                  <div className="flex flex-1 flex-col p-5">
+                    <div className="mb-2 flex items-center justify-between gap-2 text-xs text-zinc-500">
+                      <span className="rounded-md border border-white/10 px-2 py-0.5 text-zinc-300">{catLabel[post.category] || post.category}</span>
+                      <span>{post.authorLabel} · {t(`${post.downloadsCount} 次使用`, `${post.downloadsCount} uses`)}</span>
+                    </div>
+                    <h3 className="text-[15px] font-semibold text-white">{post.title}</h3>
+                    {post.description && <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-zinc-400">{post.description}</p>}
+                    {post.payload?.tags && post.payload.tags.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        {post.payload.tags.slice(0, 4).map((tag) => (
+                          <span key={tag} className="rounded-md bg-white/[0.05] px-2 py-0.5 text-xs text-zinc-400">#{tag}</span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-auto flex flex-wrap gap-2 pt-5">
+                      <button type="button" className="primary-button !py-1.5" onClick={() => void saveToLocal(post)}>
+                        <Sparkles size={14} /> {t('在软件中使用', 'Enable in Studio')}
+                      </button>
+                    </div>
                   </div>
-                )}
-                <div className="mt-auto flex flex-wrap gap-2 pt-5">
-                  <button type="button" className="primary-button !py-1.5" onClick={() => void saveToLocal(post)}>
-                    <Sparkles size={14} /> 在软件中使用
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
+                </article>
+              ))}
+            </div>
+          )}
 
-      {submitOpen && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm">
-          <form onSubmit={(e) => void handleSubmit(e)} className="w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[var(--desktop-card)] p-6 shadow-2xl">
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-white">投稿到 3SI 公社</h2>
-              <button type="button" className="icon-button-small" onClick={() => setSubmitOpen(false)}><X size={16} /></button>
-            </div>
-            <div className="grid gap-3.5">
-              <label className="field-label">
-                <span>标题</span>
-                <input className="field-control" required maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="例如：现代简约客厅·取消勾线写实技能" />
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <label className="field-label">
-                  <span>分类</span>
-                  <select className="field-control" value={subCategory} onChange={(e) => setSubCategory(e.target.value as CommunityCategory)}>
-                    {CATEGORIES.filter((c) => c.id !== 'all').map((c) => (
-                      <option key={c.id} value={c.id}>{c.label}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field-label">
-                  <span>标签（逗号分隔）</span>
-                  <input className="field-control" value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="奶油风, 客厅, 取消勾线" />
-                </label>
-              </div>
-              <label className="field-label">
-                <span>封面效果图（可选，≤ 2 MB）</span>
-                <div className="flex items-center gap-2.5">
-                  <label className="secondary-button cursor-pointer">
-                    <Upload size={14} /> 选择图片
-                    <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => handleCoverChange(e.target.files?.[0])} />
-                  </label>
-                  {coverDataUrl && <span className="text-xs text-zinc-300">已选择封面图</span>}
+          {submitOpen && (
+            <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4 backdrop-blur-sm">
+              <form onSubmit={(e) => void handleSubmit(e)} className="w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[var(--desktop-card)] p-6 shadow-2xl">
+                <div className="mb-5 flex items-center justify-between">
+                  <h2 className="text-lg font-semibold text-white">{t('投稿到 3SI 公社', 'Share to 3SI Community')}</h2>
+                  <button type="button" className="icon-button-small" onClick={() => setSubmitOpen(false)}><X size={16} /></button>
                 </div>
-              </label>
-              <label className="field-label">
-                <span>简介说明</span>
-                <textarea className="field-control" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="简述适用场景、灯光或参数说明" />
-              </label>
-              <label className="field-label">
-                <span>{subCategory === 'comfyui' ? 'ComfyUI 工作流 JSON' : subCategory === 'skill' ? '技能指令内容' : '效果图配方 / 提示词'}</span>
-                <textarea className="field-control" rows={4} required value={contentText} onChange={(e) => setContentText(e.target.value)} placeholder="粘贴完整技能指令、提示词或 ComfyUI 工作流 JSON" />
-              </label>
+                <div className="grid gap-3.5">
+                  <label className="field-label">
+                    <span>{t('标题', 'Title')}</span>
+                    <input className="field-control" required maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('例如：现代简约客厅·取消勾线写实技能', 'e.g. Modern Minimalist Living Room Photoreal Recipe')} />
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="field-label">
+                      <span>{t('分类', 'Category')}</span>
+                      <select className="field-control" value={subCategory} onChange={(e) => setSubCategory(e.target.value as CommunityCategory)}>
+                        {categories.filter((c) => c.id !== 'all').map((c) => (
+                          <option key={c.id} value={c.id}>{c.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field-label">
+                      <span>{t('标签（逗号分隔）', 'Tags (comma-separated)')}</span>
+                      <input className="field-control" value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder={t('奶油风, 客厅, 取消勾线', 'minimalist, living room, daylight')} />
+                    </label>
+                  </div>
+                  <label className="field-label">
+                    <span>{t('封面效果图（可选，≤ 2 MB）', 'Cover Image (optional, ≤ 2 MB)')}</span>
+                    <div className="flex items-center gap-2.5">
+                      <label className="secondary-button cursor-pointer">
+                        <Upload size={14} /> {t('选择图片', 'Choose Image')}
+                        <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => handleCoverChange(e.target.files?.[0])} />
+                      </label>
+                      {coverDataUrl && <span className="text-xs text-zinc-300">{t('已选择封面图', 'Cover selected')}</span>}
+                    </div>
+                  </label>
+                  <label className="field-label">
+                    <span>{t('简介说明', 'Summary')}</span>
+                    <textarea className="field-control" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('简述适用场景、灯光或参数说明', 'Briefly describe best use cases, lighting, or settings')} />
+                  </label>
+                  <label className="field-label">
+                    <span>{subCategory === 'comfyui' ? t('ComfyUI 工作流 JSON', 'ComfyUI Workflow JSON') : subCategory === 'skill' ? t('技能指令内容', 'Skill Instructions') : t('效果图配方 / 提示词', 'Render Recipe / Prompt')}</span>
+                    <textarea className="field-control" rows={4} required value={contentText} onChange={(e) => setContentText(e.target.value)} placeholder={t('粘贴完整技能指令、提示词或 ComfyUI 工作流 JSON', 'Paste full skill instructions, prompt, or ComfyUI workflow JSON')} />
+                  </label>
+                </div>
+                <div className="mt-6 flex items-center justify-between">
+                  <span className="text-xs text-zinc-500">{t('投稿需经管理员审核通过后公开展示', 'Posts appear publicly after moderation approval')}</span>
+                  <div className="flex gap-2">
+                    <button type="button" className="secondary-button" onClick={() => setSubmitOpen(false)}>{t('取消', 'Cancel')}</button>
+                    <button type="submit" className="primary-button" disabled={submitting}>{submitting ? t('提交中…', 'Submitting…') : t('提交审核', 'Submit')}</button>
+                  </div>
+                </div>
+              </form>
             </div>
-            <div className="mt-6 flex items-center justify-between">
-              <span className="text-xs text-zinc-500">投稿需经管理员审核通过后公开展示</span>
-              <div className="flex gap-2">
-                <button type="button" className="secondary-button" onClick={() => setSubmitOpen(false)}>取消</button>
-                <button type="submit" className="primary-button" disabled={submitting}>{submitting ? '提交中…' : '提交审核'}</button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
+          )}
         </>
       )}
     </div>

@@ -1,3 +1,5 @@
+import { tGlobal } from './i18n';
+
 export interface ImageDimensions {
   width: number;
   height: number;
@@ -22,14 +24,14 @@ export function blobAsDataUrl(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('无法读取图片。'));
+    reader.onerror = () => reject(new Error(tGlobal('无法读取图片。', 'Failed to read image.')));
     reader.readAsDataURL(blob);
   });
 }
 
 async function sourceAsBlob(source: string) {
   const response = await fetch(source);
-  if (!response.ok) throw new Error(`无法读取图片（HTTP ${response.status}）。`);
+  if (!response.ok) throw new Error(tGlobal(`无法读取图片（HTTP ${response.status}）。`, `Failed to load image (HTTP ${response.status}).`));
   return response.blob();
 }
 
@@ -50,7 +52,7 @@ function canvasAsPng(canvas: HTMLCanvasElement) {
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
-      else reject(new Error('无法导出裁切图片。'));
+      else reject(new Error(tGlobal('无法导出裁切图片。', 'Failed to export cropped image.')));
     }, 'image/png');
   });
 }
@@ -117,7 +119,7 @@ export async function cropImageSource(
       canvas.width = sourceWidth;
       canvas.height = sourceHeight;
       const context = canvas.getContext('2d');
-      if (!context) throw new Error('当前浏览器不支持图片裁切。');
+      if (!context) throw new Error(tGlobal('当前浏览器不支持图片裁切。', 'Image cropping is not supported in this browser.'));
       context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, sourceWidth, sourceHeight);
       results.push({
         image: await blobAsDataUrl(await canvasAsPng(canvas)),

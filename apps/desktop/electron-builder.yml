@@ -6,7 +6,7 @@ asar: true
 asarUnpack:
   - apps/desktop/assets/**
 extraMetadata:
-  version: 0.5.12
+  version: 0.5.13
   main: apps/desktop/main.cjs
   description: 3SI Studio
 directories:
@@ -18,6 +18,7 @@ files:
   - three-app/dist/**
   - public/canvas.html
   - public/styles.css
+  - public/canvas-i18n.js
   - public/app.js
   - public/image-metadata.js
   - server/project-store.js

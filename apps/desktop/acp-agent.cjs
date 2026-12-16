@@ -167,14 +167,20 @@ function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, la
             ? peer.request('session/set_config_option', { sessionId, configId, value: model })
             : peer.request('session/set_model', { sessionId, modelId: model }));
         }
+        const isEn = body?.locale === 'en';
+        const skillNote = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
+          ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}`
+          : '';
         const prompt = [{ type: 'text', text: structuredInstructions + [
-          '\n回复必须为纯 JSON 对象（不要加多余解释），格式：{"content":"简短中文回复","actions":[...]}。',
+          isEn
+            ? '\nReply MUST be a pure JSON object (no extra commentary) in format: {"content":"brief English reply","actions":[...]}. Always write "content" and any pin objectName/instruction in English.'
+            : '\n回复必须为纯 JSON 对象（不要加多余解释），格式：{"content":"简短中文回复","actions":[...]}。',
           '可用 action 格式（参数直接平铺在 action 对象内，不要嵌套在 arguments 里）：',
           '- 查本地资源库：{"name":"search_library","query":"关键词(可选)","category":"texture"}',
           '- 实时画面打点：{"name":"annotate_live_viewport","pins":[{"objectName":"木柜","category":"hard","x":0.32,"y":0.48,"instruction":"材质描述(可选)","solidColor":"#E6DDD1(可选)","libraryItemId":"资源ID(可选)"}]}',
           '- 改提示词/出图：{"name":"set_prompt","prompt":"..."} 或 {"name":"render_image"}',
           '- 纯文字回答时 actions 为空数组 []。',
-        ].join('\n') }];
+        ].join('\n') + skillNote }];
         const acceptsImages = hello.agentCapabilities?.promptCapabilities?.image === true;
         for (const block of visual) {
           if (block.type === 'text') prompt.push(block);

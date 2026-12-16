@@ -14,6 +14,7 @@ import {
 } from '../lib/cameraMotion';
 import type { Vector3Tuple } from '../types';
 import type { MotionVideoStyle } from './ThreeViewport';
+import { useI18n } from '../lib/i18n';
 
 interface CameraMotionModalProps {
   isPreviewing: boolean;
@@ -46,6 +47,7 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
   onRecordVideo,
   onClose,
 }) => {
+  const { isEn, t } = useI18n();
   const [presetId, setPresetId] = useState<CameraMotionPresetId>('orbit');
   const [intensity, setIntensity] = useState<CameraMotionIntensity>('medium');
   const [direction, setDirection] = useState<CameraMotionDirection>('right');
@@ -93,6 +95,12 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
     } catch {}
   };
 
+  const activePillStyle = {
+    background: 'var(--desktop-text, #fafafa)',
+    color: 'var(--desktop-surface, #09090b)',
+  };
+  const idlePillStyle = { color: 'var(--desktop-muted, #8e9099)' };
+
   return (
     <div
       className="workbench-float absolute right-3 top-3 z-50 w-80 overflow-hidden rounded-xl border shadow-2xl"
@@ -108,12 +116,12 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
       >
         <div className="flex items-center gap-2 text-xs font-semibold">
           <Clapperboard size={14} />
-          <span>自动运镜与关键帧</span>
+          <span>{t('自动运镜与关键帧', 'Auto Camera Motion')}</span>
         </div>
         <button
           type="button"
           className="icon-button-small"
-          title="关闭"
+          title={t('关闭', 'Close')}
           onClick={() => {
             if (isPreviewing) onStopPreview();
             onClose();
@@ -124,10 +132,9 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
       </div>
 
       <div className="max-h-[78vh] space-y-3 overflow-y-auto p-3.5 text-xs">
-        {/* 6 Presets Grid */}
         <div>
           <div className="mb-1.5 text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-            选择电影运镜预设（以当前视口为起点）
+            {t('选择电影运镜预设（以当前视口为起点）', 'Select cinematic motion preset (starts from current view)')}
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             {CAMERA_MOTION_PRESETS.map((item) => {
@@ -149,27 +156,25 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                     color: 'var(--desktop-text, #fafafa)',
                   }}
                 >
-                  <div className="text-xs font-semibold">{item.label}</div>
-                  <div className="text-[9px] opacity-70">{item.enLabel}</div>
+                  <div className="text-xs font-semibold">{isEn ? item.enLabel : item.label}</div>
+                  {!isEn && <div className="text-[9px] opacity-70">{item.enLabel}</div>}
                 </button>
               );
             })}
           </div>
           <p className="mt-1.5 text-[11px] leading-relaxed" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-            {preset.summary}
+            {isEn ? preset.enSummary : preset.summary}
           </p>
         </div>
 
-        {/* Pro Orbit Controls */}
         {isOrbit ? (
           <div className="space-y-2.5 rounded-lg border p-2.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.09))', background: 'var(--desktop-control, rgba(255,255,255,0.025))' }}>
-            {/* 1. Pick Orbit Center */}
             <div>
               <div className="mb-1 flex items-center justify-between text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                <span>1. 环绕圆心（锁定家具或建筑主体）</span>
+                <span>{t('1. 环绕圆心（锁定家具或建筑主体）', '1. Orbit Pivot (lock onto focal object)')}</span>
                 {orbitCenter && (
                   <button type="button" className="text-red-400 hover:underline" onClick={onClearOrbitCenter}>
-                    清除中心
+                    {t('清除中心', 'Clear')}
                   </button>
                 )}
               </div>
@@ -190,16 +195,15 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
               >
                 <Crosshair size={13} />
                 {isPickingOrbitCenter
-                  ? '请在 3D 模型上点击目标物体…'
+                  ? t('请在 3D 模型上点击目标物体…', 'Click target object in 3D viewport…')
                   : orbitCenter
-                    ? '已锁定 3D 环绕中心（点击重新拾取）'
-                    : '拾取环绕中心（默认绕当前画面中心）'}
+                    ? t('已锁定 3D 环绕中心（点击重新拾取）', '3D Pivot Locked (click to re-pick)')
+                    : t('拾取环绕中心（默认绕当前画面中心）', 'Pick 3D Orbit Pivot (default: view center)')}
               </button>
             </div>
 
-            {/* 2. Exact Angle */}
             <div>
-              <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>2. 环绕角度（自动匹配推荐关键帧数）</div>
+              <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('2. 环绕角度（自动匹配推荐关键帧数）', '2. Orbit Angle (auto-matches keyframes)')}</div>
               <div className="grid grid-cols-5 gap-1 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
                 {([30, 60, 90, 180, 360] as const).map((deg) => (
                   <button
@@ -208,10 +212,7 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                     disabled={isPreviewing}
                     onClick={() => handleSelectOrbitAngle(deg)}
                     className="rounded-md py-1 text-[11px] font-medium transition"
-                    style={orbitAngle === deg ? {
-                      background: 'var(--desktop-text, #fafafa)',
-                      color: 'var(--desktop-surface, #09090b)',
-                    } : { color: 'var(--desktop-muted, #8e9099)' }}
+                    style={orbitAngle === deg ? activePillStyle : idlePillStyle}
                   >
                     {deg}°
                   </button>
@@ -219,22 +220,18 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
               </div>
             </div>
 
-            {/* 3. Direction + Spiral Elevation */}
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>3. 旋转方向</div>
+                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('3. 旋转方向', '3. Direction')}</div>
                 <div className="grid grid-cols-2 gap-1 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
-                  {([['left', '向左'], ['right', '向右']] as const).map(([val, lbl]) => (
+                  {([['left', t('向左', 'Left')], ['right', t('向右', 'Right')]] as const).map(([val, lbl]) => (
                     <button
                       key={val}
                       type="button"
                       disabled={isPreviewing}
                       onClick={() => setDirection(val)}
                       className="rounded-md py-1 text-[11px] font-medium transition"
-                      style={direction === val ? {
-                        background: 'var(--desktop-text, #fafafa)',
-                        color: 'var(--desktop-surface, #09090b)',
-                      } : { color: 'var(--desktop-muted, #8e9099)' }}
+                      style={direction === val ? activePillStyle : idlePillStyle}
                     >
                       {lbl}
                     </button>
@@ -242,19 +239,16 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                 </div>
               </div>
               <div>
-                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>螺旋升降</div>
+                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('螺旋升降', 'Elevation')}</div>
                 <div className="grid grid-cols-3 gap-0.5 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
-                  {([['level', '平飞'], ['rise', '缓升'], ['descend', '缓降']] as const).map(([val, lbl]) => (
+                  {([['level', t('平飞', 'Level')], ['rise', t('缓升', 'Rise')], ['descend', t('缓降', 'Drop')]] as const).map(([val, lbl]) => (
                     <button
                       key={val}
                       type="button"
                       disabled={isPreviewing}
                       onClick={() => setOrbitElevation(val)}
                       className="rounded-md py-1 text-[10px] font-medium transition"
-                      style={orbitElevation === val ? {
-                        background: 'var(--desktop-text, #fafafa)',
-                        color: 'var(--desktop-surface, #09090b)',
-                      } : { color: 'var(--desktop-muted, #8e9099)' }}
+                      style={orbitElevation === val ? activePillStyle : idlePillStyle}
                     >
                       {lbl}
                     </button>
@@ -263,9 +257,8 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
               </div>
             </div>
 
-            {/* Keyframe count override */}
             <div>
-              <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>关键帧数量</div>
+              <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('关键帧数量', 'Keyframes')}</div>
               <div className="grid grid-cols-4 gap-1 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
                 {([2, 3, 4, 6] as const).map((cnt) => (
                   <button
@@ -274,35 +267,28 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                     disabled={isPreviewing}
                     onClick={() => setKeyframeCount(cnt)}
                     className="rounded-md py-1 text-[11px] font-medium transition"
-                    style={keyframeCount === cnt ? {
-                      background: 'var(--desktop-text, #fafafa)',
-                      color: 'var(--desktop-surface, #09090b)',
-                    } : { color: 'var(--desktop-muted, #8e9099)' }}
+                    style={keyframeCount === cnt ? activePillStyle : idlePillStyle}
                   >
-                    {cnt} 帧
+                    {t(`${cnt} 帧`, `${cnt} KF`)}
                   </button>
                 ))}
               </div>
             </div>
           </div>
         ) : (
-          /* Standard Non-Orbit Controls */
           <>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>运镜幅度</div>
+                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('运镜幅度', 'Distance')}</div>
                 <div className="grid grid-cols-3 gap-1 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
-                  {([['light', '轻'], ['medium', '中'], ['strong', '大']] as const).map(([val, lbl]) => (
+                  {([['light', t('轻', 'Light')], ['medium', t('中', 'Med')], ['strong', t('大', 'Wide')]] as const).map(([val, lbl]) => (
                     <button
                       key={val}
                       type="button"
                       disabled={isPreviewing}
                       onClick={() => setIntensity(val)}
                       className="rounded-md py-1 text-[11px] font-medium transition"
-                      style={intensity === val ? {
-                        background: 'var(--desktop-text, #fafafa)',
-                        color: 'var(--desktop-surface, #09090b)',
-                      } : { color: 'var(--desktop-muted, #8e9099)' }}
+                      style={intensity === val ? activePillStyle : idlePillStyle}
                     >
                       {lbl}
                     </button>
@@ -312,21 +298,18 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
 
               <div>
                 <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                  {preset.supportsDirection ? '运镜方向' : '关键帧数量'}
+                  {preset.supportsDirection ? t('运镜方向', 'Direction') : t('关键帧数量', 'Keyframes')}
                 </div>
                 {preset.supportsDirection ? (
                   <div className="grid grid-cols-2 gap-1 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
-                    {([['left', '向左'], ['right', '向右']] as const).map(([val, lbl]) => (
+                    {([['left', t('向左', 'Left')], ['right', t('向右', 'Right')]] as const).map(([val, lbl]) => (
                       <button
                         key={val}
                         type="button"
                         disabled={isPreviewing}
                         onClick={() => setDirection(val)}
                         className="rounded-md py-1 text-[11px] font-medium transition"
-                        style={direction === val ? {
-                          background: 'var(--desktop-accent, #fafafa)',
-                          color: 'var(--desktop-accent-text, #09090b)',
-                        } : { color: 'var(--desktop-muted, #8e9099)' }}
+                        style={direction === val ? activePillStyle : idlePillStyle}
                       >
                         {lbl}
                       </button>
@@ -341,12 +324,9 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                         disabled={isPreviewing}
                         onClick={() => setKeyframeCount(cnt)}
                         className="rounded-md py-1 text-[11px] font-medium transition"
-                        style={keyframeCount === cnt ? {
-                          background: 'var(--desktop-accent, #fafafa)',
-                          color: 'var(--desktop-accent-text, #09090b)',
-                        } : { color: 'var(--desktop-muted, #8e9099)' }}
+                        style={keyframeCount === cnt ? activePillStyle : idlePillStyle}
                       >
-                        {cnt === 2 ? '首尾 2 帧' : '三段 3 帧'}
+                        {cnt === 2 ? t('首尾 2 帧', '2 Keyframes') : t('三段 3 帧', '3 Keyframes')}
                       </button>
                     ))}
                   </div>
@@ -356,7 +336,7 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
 
             {preset.supportsDirection && (
               <div>
-                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>关键帧数量</div>
+                <div className="mb-1 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>{t('关键帧数量', 'Keyframes')}</div>
                 <div className="grid grid-cols-2 gap-1 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
                   {([2, 3] as const).map((cnt) => (
                     <button
@@ -365,12 +345,9 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                       disabled={isPreviewing}
                       onClick={() => setKeyframeCount(cnt)}
                       className="rounded-md py-1 text-[11px] font-medium transition"
-                      style={keyframeCount === cnt ? {
-                        background: 'var(--desktop-text, #fafafa)',
-                        color: 'var(--desktop-surface, #09090b)',
-                      } : { color: 'var(--desktop-muted, #8e9099)' }}
+                      style={keyframeCount === cnt ? activePillStyle : idlePillStyle}
                     >
-                      {cnt === 2 ? '首尾 2 帧（5s 一段）' : '三段 3 帧（连续两段）'}
+                      {cnt === 2 ? t('首尾 2 帧（5s 一段）', '2 Keyframes (5s clip)') : t('三段 3 帧（连续两段）', '3 Keyframes (2 clips)')}
                     </button>
                   ))}
                 </div>
@@ -379,11 +356,10 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
           </>
         )}
 
-        {/* Preview / Recording progress bar */}
         {(isPreviewing || isRecording) && (
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-              <span>{isRecording ? '正在本地录制 3D 运镜视频…' : '正在实时预览运镜…'}</span>
+              <span>{isRecording ? t('正在本地录制 3D 运镜视频…', 'Recording 3D motion guide locally…') : t('正在实时预览运镜…', 'Previewing camera motion…')}</span>
               <span>{Math.round(previewProgress * 100)}%</span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
@@ -395,7 +371,6 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
           </div>
         )}
 
-        {/* Preview & Keyframes */}
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -403,7 +378,7 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
             disabled={isRecording}
             onClick={() => (isPreviewing ? onStopPreview() : onPreview(config))}
           >
-            {isPreviewing ? <><Square size={12} />停止预览</> : <><Play size={12} />实时预览运镜</>}
+            {isPreviewing ? <><Square size={12} />{t('停止预览', 'Stop Preview')}</> : <><Play size={12} />{t('实时预览运镜', 'Preview Motion')}</>}
           </button>
           <button
             type="button"
@@ -411,29 +386,25 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
             disabled={busy}
             onClick={() => onGenerateKeyframes(config, videoPrompt)}
           >
-            记录 {keyframeCount} 个关键帧
+            {t(`记录 ${keyframeCount} 个关键帧`, `Save ${keyframeCount} Keyframes`)}
           </button>
         </div>
 
-        {/* Record 3D Reference Video directly to Infinite Canvas */}
         <div className="space-y-2 rounded-lg border p-2.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))', background: 'var(--desktop-control, rgba(255,255,255,0.03))' }}>
           <div className="flex items-center justify-between text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-            <span>导出 3D 运镜参考视频到画布</span>
-            <span>{exportPoints > 0 ? `30fps · 预览免费 · 导入 ${exportPoints} 积分` : '30fps · 预览免费 · 导入免费'}</span>
+            <span>{t('导出 3D 运镜参考视频到画布', 'Export 3D Motion Guide to Canvas')}</span>
+            <span>{exportPoints > 0 ? t(`30fps · 预览免费 · 导入 ${exportPoints} 积分`, `30fps · ${exportPoints} pts`) : t('30fps · 预览免费 · 导入免费', '30fps · Free')}</span>
           </div>
           <div className="grid grid-cols-[1fr_auto] gap-1.5">
             <div className="grid grid-cols-3 gap-0.5 rounded-lg border p-0.5" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.1))' }}>
-              {([['clay', '纯白模'], ['textured', '带材质'], ['depth', '深度视频']] as const).map(([val, lbl]) => (
+              {([['clay', t('纯白模', 'Clay')], ['textured', t('带材质', 'Textured')], ['depth', t('深度视频', 'Depth')]] as const).map(([val, lbl]) => (
                 <button
                   key={val}
                   type="button"
                   disabled={busy}
                   onClick={() => setVideoStyle(val)}
                   className="rounded-md py-1 text-[10px] font-medium transition"
-                  style={videoStyle === val ? {
-                    background: 'var(--desktop-accent, #fafafa)',
-                    color: 'var(--desktop-accent-text, #09090b)',
-                  } : { color: 'var(--desktop-muted, #8e9099)' }}
+                  style={videoStyle === val ? activePillStyle : idlePillStyle}
                 >
                   {lbl}
                 </button>
@@ -447,10 +418,7 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
                   disabled={busy}
                   onClick={() => setDurationSec(sec)}
                   className="rounded-md px-2 py-1 text-[10px] font-medium transition"
-                  style={durationSec === sec ? {
-                    background: 'var(--desktop-accent, #fafafa)',
-                    color: 'var(--desktop-accent-text, #09090b)',
-                  } : { color: 'var(--desktop-muted, #8e9099)' }}
+                  style={durationSec === sec ? activePillStyle : idlePillStyle}
                 >
                   {sec}s
                 </button>
@@ -465,18 +433,17 @@ export const CameraMotionModal: React.FC<CameraMotionModalProps> = ({
           >
             <Video size={13} />
             {isRecording
-              ? '正在录制并保存到画布…'
-              : `录制 ${durationSec}s 运镜视频到画布${exportPoints > 0 ? ` · ${exportPoints} 积分` : ''}`}
+              ? t('正在录制并保存到画布…', 'Recording & saving to Canvas…')
+              : t(`录制 ${durationSec}s 运镜视频到画布${exportPoints > 0 ? ` · ${exportPoints} 积分` : ''}`, `Record ${durationSec}s Guide to Canvas${exportPoints > 0 ? ` · ${exportPoints} pts` : ''}`)}
           </button>
         </div>
 
-        {/* Auto-matched video motion prompt */}
         <div className="rounded-lg border p-2" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.08))', background: 'var(--desktop-control, rgba(255,255,255,0.03))' }}>
           <div className="mb-1 flex items-center justify-between text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-            <span>配套视频运镜词（{displayName}）</span>
+            <span>{t(`配套视频运镜词（${displayName}）`, `Matched Motion Prompt (${displayName})`)}</span>
             <button type="button" className="inline-flex items-center gap-1 hover:opacity-80" onClick={() => void copyPrompt()}>
               {copied ? <Check size={10} /> : <Copy size={10} />}
-              {copied ? '已复制' : '复制'}
+              {copied ? t('已复制', 'Copied') : t('复制', 'Copy')}
             </button>
           </div>
           <div className="text-[11px] leading-relaxed" style={{ color: 'var(--desktop-text, #fafafa)' }}>

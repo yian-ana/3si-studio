@@ -18,7 +18,7 @@ const contentTypes = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ttf': 'font/ttf', '.woff2': 'font/woff2',
 };
 const contentSecurity = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
-const canvasFiles = new Map([['', 'canvas.html'], ['styles.css', 'styles.css'], ['app.js', 'app.js'], ['image-metadata.js', 'image-metadata.js']]);
+const canvasFiles = new Map([['', 'canvas.html'], ['styles.css', 'styles.css'], ['app.js', 'app.js'], ['canvas-i18n.js', 'canvas-i18n.js'], ['image-metadata.js', 'image-metadata.js']]);
 const trialActions = new Set([
   'POST /api/agent/chat', 'POST /api/sketchup/import-path', 'POST /api/sketchup/import', 'POST /api/3ds-max/import', 'POST /api/blender/import',
   'POST /api/3d/style-reference-analysis', 'POST /api/3d/dcc/auto-annotate', 'POST /api/3d/canvas/images', 'POST /api/3d/canvas/videos/create',
@@ -61,7 +61,7 @@ function openLibrary(folder, getDefaultProjectParent) {
   return { ...openProjectLibrary(folder, getDefaultProjectParent ?? (() => folder)), pending: new Map(), recent: new Map() };
 }
 
-function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, getService, resolveImageService = async () => null, fetchImpl = fetch, sketchup, maxInbox, blenderInbox, dccBridge, mobileCameraBridge, nativeWorker, runSketchUpPath, getCodex = () => null, getClaude = () => null, getCodeBuddy = () => null, getAntigravity = () => null, trial, commercialMode = false, requireLoginGate = false }) {
+function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, getService, resolveImageService = async () => null, fetchImpl = fetch, sketchup, maxInbox, blenderInbox, dccBridge, nativeWorker, runSketchUpPath, getCodex = () => null, getClaude = () => null, getCodeBuddy = () => null, getAntigravity = () => null, trial, commercialMode = false, requireLoginGate = false }) {
   const library = openLibrary(folder, getDefaultProjectParent);
   const engine = () => import('../../server/three-render.mjs');
   const sketchUpImports = new Set();
@@ -754,24 +754,6 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const result = await dccBridge.enqueueCommand(body.provider, body.action, body.params, body.timeoutMs);
         return json(res, result);
       }
-      case 'POST /api/mobile-camera/start': {
-        if (!mobileCameraBridge) throw httpError(503, '手机虚拟摄像机服务未启用。');
-        return json(res, await mobileCameraBridge.start());
-      }
-      case 'POST /api/mobile-camera/stop': {
-        if (!mobileCameraBridge) return json(res, { running: false });
-        return json(res, await mobileCameraBridge.stop());
-      }
-      case 'GET /api/mobile-camera/poll': {
-        if (!mobileCameraBridge) return json(res, { running: false, connected: false, delta: { dx: 0, dy: 0, dz: 0, yaw: 0, pitch: 0, focalLength: null }, records: 0 });
-        return json(res, mobileCameraBridge.poll());
-      }
-      case 'POST /api/mobile-camera/preview': {
-        if (!mobileCameraBridge) return json(res, { ok: false });
-        const body = await readJson(req, 3 * 1024 * 1024);
-        if (typeof body.image === 'string') mobileCameraBridge.setPreviewDataUrl(body.image);
-        return json(res, { ok: true });
-      }
       case 'GET /api/3d/prompt-presets':
         return json(res, getThreePromptUiCatalog());
       case 'POST /api/3d/prompt-preview': {
@@ -862,7 +844,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
               model: cloudAgentModel.id,
               messages: [{
                 role: 'user',
-                content: '请润色以下图片或视频生成提示词，保留原意和关键约束，不要调用任何工具，直接输出润色后的纯文本提示词：\n\n' + prompt,
+                content: '请润色以下图片或视频生成提示词，保留原意和关键约束，保持与原提示词相同的语言（若输入为英文则输出英文，若输入为中文则输出中文），不要调用任何工具，直接输出润色后的纯文本提示词：\n\n' + prompt,
               }],
               context: {},
             }, AbortSignal.timeout(90_000));
@@ -881,7 +863,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
             method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + service.apiKey },
             body: JSON.stringify({ model: service.model, messages: [
-              { role: 'system', content: '润色图片或视频生成提示词，保留原意和关键约束，直接输出润色后的提示词。' },
+              { role: 'system', content: '润色图片或视频生成提示词，保留原意和关键约束，保持与原提示词相同的语言（若输入为英文则输出英文，若输入为中文则输出中文），直接输出润色后的提示词。' },
               { role: 'user', content: prompt },
             ] }),
           });

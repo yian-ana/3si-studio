@@ -86,11 +86,14 @@ function claudeBridge(folder, { locate = findClaudeExecutables, run = invoke, on
     if (account.state !== 'connected') {
       throw Object.assign(new Error('请在官方 Claude Code 登录，再到 3SI 设置重新检测。'), { status: 409 });
     }
+    const sysPrompt = body?.locale === 'en'
+      ? structuredInstructions + '\nAlways write the "content" reply and any pin labels/instructions in clear, natural English.' + (typeof body?.skillPrompt === 'string' && body.skillPrompt.trim() ? `\n\n${body.skillPrompt.trim()}` : '')
+      : structuredInstructions + (typeof body?.skillPrompt === 'string' && body.skillPrompt.trim() ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}` : '');
     const args = [
       '-p', '--safe-mode', '--no-chrome', '--no-session-persistence', '--tools', '',
       '--settings', '{"disableAllHooks":true}', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--disallowed-tools', 'mcp__*', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--system-prompt', structuredInstructions,
+      '--system-prompt', sysPrompt,
       '--json-schema', JSON.stringify(schema),
     ];
     const result = await run(account.executable, args, folder, signal, input);

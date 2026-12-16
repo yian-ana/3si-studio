@@ -1,4 +1,5 @@
 import type { CameraFramePreset, DccColorPaletteEntry, ViewportAnnotations } from '../types';
+import { tGlobal } from './i18n';
 
 export interface NormalizedCropRect {
   x: number;
@@ -16,7 +17,7 @@ export function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('无法解码实时视口图像。'));
+    img.onerror = () => reject(new Error(tGlobal('无法解码实时视口图像。', 'Failed to decode live viewport image.')));
     img.src = src;
   });
 }
@@ -152,7 +153,7 @@ export async function processLiveImageForRender(
   canvas.width = outW;
   canvas.height = outH;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('浏览器画布初始化失败。');
+  if (!ctx) throw new Error(tGlobal('浏览器画布初始化失败。', 'Failed to initialize browser canvas.'));
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
@@ -187,8 +188,8 @@ export async function describeSpatialAnchor(
   normY: number,
   depthDataUrl?: string,
 ): Promise<string> {
-  const horiz = normX < 0.33 ? '画面左侧' : normX > 0.67 ? '画面右侧' : '画面中央';
-  const vert = normY < 0.28 ? '顶部区域' : normY > 0.72 ? '底部区域' : '中部区域';
+  const horiz = normX < 0.33 ? tGlobal('画面左侧', 'Left') : normX > 0.67 ? tGlobal('画面右侧', 'Right') : tGlobal('画面中央', 'Center');
+  const vert = normY < 0.28 ? tGlobal('顶部区域', 'Top') : normY > 0.72 ? tGlobal('底部区域', 'Bottom') : tGlobal('中部区域', 'Mid');
   let depthTier = '';
   if (depthDataUrl) {
     try {
@@ -207,11 +208,15 @@ export async function describeSpatialAnchor(
         let sum = 0;
         for (let i = 0; i < patch.length; i += 4) sum += patch[i];
         const avg = sum / (patch.length / 4);
-        depthTier = avg >= 170 ? '近景（靠镜头较近）' : avg >= 90 ? '中景' : '远景（纵深背景处）';
+        depthTier = avg >= 170
+          ? tGlobal('近景（靠镜头较近）', 'Foreground')
+          : avg >= 90
+            ? tGlobal('中景', 'Midground')
+            : tGlobal('远景（纵深背景处）', 'Background');
       }
     } catch {}
   }
-  return [horiz, vert, depthTier].filter(Boolean).join('·');
+  return [horiz, vert, depthTier].filter(Boolean).join(tGlobal('·', ' · '));
 }
 
 /**
@@ -722,7 +727,7 @@ export async function pickColorIdAtPoint(
     }
   }
   const hex = rgbToHex(r, g, b);
-  return { hex, name: `色块 ${hex}` };
+  return { hex, name: tGlobal(`色块 ${hex}`, `Swatch ${hex}`) };
 }
 
 export async function drawSelectedIdHighlight(

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CameraState, Vector3Tuple } from '../types';
+import { isEnLocale } from './i18n';
 
 export type CameraMotionPresetId =
   | 'dolly_in'
@@ -20,6 +21,7 @@ export interface CameraMotionPreset {
   label: string;
   enLabel: string;
   summary: string;
+  enSummary: string;
   supportsDirection?: boolean;
   videoPrompt: (config: CameraMotionConfig) => string;
 }
@@ -37,31 +39,46 @@ export const CAMERA_MOTION_PRESETS: ReadonlyArray<CameraMotionPreset> = [
     label: '缓推',
     enLabel: 'Dolly In',
     summary: '沿视线平稳向前推进，突出空间纵深与主体细节',
-    videoPrompt: () => '电影级滑轨镜头平稳缓慢向前推进，保持空间结构、家具位置与光影严格稳定连续，自然光学景深过渡。',
+    enSummary: 'Smooth forward slider push along view axis, highlighting spatial depth and focal details',
+    videoPrompt: () => isEnLocale()
+      ? 'Cinematic slider camera smoothly dollying forward, keeping architectural geometry, furniture placement, and lighting rock-steady with natural optical depth of field.'
+      : '电影级滑轨镜头平稳缓慢向前推进，保持空间结构、家具位置与光影严格稳定连续，自然光学景深过渡。',
   },
   {
     id: 'dolly_out',
     label: '缓拉',
     enLabel: 'Dolly Out',
     summary: '沿视线平稳向后拉远，从局部展开至空间全景',
-    videoPrompt: () => '电影级滑轨镜头平稳缓慢向后拉远展现完整空间全景，保持空间结构、材质与光影严格稳定连续。',
+    enSummary: 'Smooth backward slider pull revealing the full architectural volume from a focal detail',
+    videoPrompt: () => isEnLocale()
+      ? 'Cinematic slider camera smoothly dollying backward to reveal the complete room panorama, keeping architectural geometry, materials, and lighting strictly consistent.'
+      : '电影级滑轨镜头平稳缓慢向后拉远展现完整空间全景，保持空间结构、材质与光影严格稳定连续。',
   },
   {
     id: 'truck',
     label: '横移',
     enLabel: 'Truck',
     summary: '水平滑轨平移，前景与背景产生高级视差层次',
+    enSummary: 'Horizontal lateral slider tracking for rich foreground-to-background architectural parallax',
     supportsDirection: true,
-    videoPrompt: (cfg) => `电影级水平滑轨镜头平稳向${cfg.direction === 'left' ? '左' : '右'}匀速横移，前景与背景形成自然视差层次，空间结构与家具严格稳定不变。`,
+    videoPrompt: (cfg) => isEnLocale()
+      ? `Cinematic lateral slider camera smoothly trucking ${cfg.direction === 'left' ? 'left' : 'right'} with natural foreground/background parallax and rock-steady architectural structure.`
+      : `电影级水平滑轨镜头平稳向${cfg.direction === 'left' ? '左' : '右'}匀速横移，前景与背景形成自然视差层次，空间结构与家具严格稳定不变。`,
   },
   {
     id: 'orbit',
     label: '环绕',
     enLabel: 'Orbit',
     summary: '精准锁定主体中心做弧线/整圈环绕，支持螺旋升降',
+    enSummary: 'Arc or 360° orbit locked around a 3D focal point, with optional spiral elevation',
     supportsDirection: true,
     videoPrompt: (cfg) => {
       const deg = cfg.orbitAngle ?? 60;
+      if (isEnLocale()) {
+        const dirEn = cfg.direction === 'left' ? 'left' : 'right';
+        const elevEn = cfg.orbitElevation === 'rise' ? ' while gently rising' : cfg.orbitElevation === 'descend' ? ' while gently descending' : '';
+        return `Cinematic camera orbiting ${deg}° ${dirEn}${elevEn} around the central focal subject, preserving proportions, material textures, and ambient lighting.`;
+      }
       const dir = cfg.direction === 'left' ? '左' : '右';
       const elev = cfg.orbitElevation === 'rise' ? '并螺旋缓升' : cfg.orbitElevation === 'descend' ? '并螺旋缓降' : '水平';
       return `电影级镜头围绕画面中心主体平稳向${dir}${elev}环绕 ${deg}°，主体比例、材质细节与环境光影严格稳定连续。`;
@@ -72,15 +89,21 @@ export const CAMERA_MOTION_PRESETS: ReadonlyArray<CameraMotionPreset> = [
     label: '缓升',
     enLabel: 'Crane Up',
     summary: '摇臂缓慢垂直上升并微压俯角，展现挑高与格局',
-    videoPrompt: () => '电影级摇臂镜头平稳缓慢垂直上升并微微俯视空间，保持建筑结构、光影与材质严格稳定连续。',
+    enSummary: 'Gentle vertical crane rise with subtle downward tilt, showcasing ceiling height and layout',
+    videoPrompt: () => isEnLocale()
+      ? 'Cinematic jib crane camera smoothly rising vertically with a subtle downward tilt over the space, keeping architecture, lighting, and textures strictly stable.'
+      : '电影级摇臂镜头平稳缓慢垂直上升并微微俯视空间，保持建筑结构、光影与材质严格稳定连续。',
   },
   {
     id: 'pan',
     label: '慢摇',
     enLabel: 'Pan',
     summary: '机位固定原地缓慢摇镜，小空间 100% 防穿墙',
+    enSummary: 'Tripod-locked smooth horizontal pan — 100% wall-clip-safe in compact rooms',
     supportsDirection: true,
-    videoPrompt: (cfg) => `三脚架固定机位平稳缓慢向${cfg.direction === 'left' ? '左' : '右'}水平摇镜扫视空间，画面稳定无抖动，材质与光影连续真实。`,
+    videoPrompt: (cfg) => isEnLocale()
+      ? `Tripod-locked camera smoothly panning ${cfg.direction === 'left' ? 'left' : 'right'} across the interior space, rock-steady with continuous natural lighting and textures.`
+      : `三脚架固定机位平稳缓慢向${cfg.direction === 'left' ? '左' : '右'}水平摇镜扫视空间，画面稳定无抖动，材质与光影连续真实。`,
   },
 ];
 
@@ -111,9 +134,6 @@ function intensityFactor(intensity: CameraMotionIntensity): number {
   return 1.0;
 }
 
-/**
- * Evaluates a smooth camera pose along a cinematic motion path at progress t in [0, 1].
- */
 export function sampleCameraMotionPose(
   baseState: CameraState,
   baseTarget: Vector3Tuple,
@@ -136,9 +156,7 @@ export function sampleCameraMotionPose(
   flatForward.normalize();
   const right = new THREE.Vector3().crossVectors(flatForward, THREE.Object3D.DEFAULT_UP).normalize();
 
-  // Adaptive indoor-safe translation distance based on scene size & target distance
   const baseMove = Math.max(0.6, Math.min(sceneRadius * 0.28, distToTarget * 0.35)) * scale;
-  // Optical-axis anchor guaranteed to sit dead-center along current camera view (zero jump at t=0)
   const forwardAnchor = basePos.clone().addScaledVector(forward, distToTarget);
 
   const pos = basePos.clone();
@@ -213,6 +231,10 @@ export function sampleCameraMotionPose(
 }
 
 export function motionLabelWithDirection(preset: CameraMotionPreset, dir: CameraMotionDirection): string {
+  if (isEnLocale()) {
+    if (!preset.supportsDirection) return preset.enLabel;
+    return `${preset.enLabel} ${dir === 'left' ? 'Left' : 'Right'}`;
+  }
   if (!preset.supportsDirection) return preset.label;
   return `${dir === 'left' ? '左' : '右'}${preset.label}`;
 }

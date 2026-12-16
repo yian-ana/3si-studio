@@ -1,4 +1,5 @@
 import { ProjectRecord, ProjectRepository, ProjectSummary, ProjectWorkspace } from '../types';
+import { tGlobal, trGlobal } from './i18n';
 
 const ASSET_REFERENCE_PREFIX = 'asset-ref:';
 const PROJECT_KIND = '3d';
@@ -54,8 +55,8 @@ async function readApiResponse<T>(response: Response): Promise<T> {
   const contentType = response.headers.get('Content-Type') ?? '';
   const data = contentType.includes('application/json') ? await response.json() : await response.text();
   if (!response.ok) {
-    const message = typeof data === 'object' && data && 'error' in data ? String(data.error) : String(data || '请求失败');
-    throw new Error(message);
+    const raw = typeof data === 'object' && data && 'error' in data ? String(data.error) : String(data || tGlobal('请求失败', 'Request failed'));
+    throw new Error(trGlobal(raw));
   }
   return data as T;
 }
@@ -79,7 +80,7 @@ async function loadAssetBlob(assetId: string | null | undefined) {
   const response = await fetch(`/api/project-assets/${encodeURIComponent(assetId)}`);
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || '项目资源缺失。');
+    throw new Error(data.error ? trGlobal(String(data.error)) : tGlobal('项目资源缺失。', 'Project asset missing.'));
   }
   return response.blob();
 }
@@ -114,7 +115,7 @@ export class ServerProjectRepository implements ProjectRepository {
     if (response.status === 404) return null;
     const project = await readApiResponse<StoredProjectPayload>(response);
     const workspace = project.workspace;
-    if (!workspace) throw new Error('项目数据为空。');
+    if (!workspace) throw new Error(tGlobal('项目数据为空。', 'Project workspace data is empty.'));
 
     const loadedAssets = new Map<string, Promise<string>>();
     const hydrate = async (value: unknown): Promise<unknown> => {
@@ -123,7 +124,7 @@ export class ServerProjectRepository implements ProjectRepository {
         let asset = loadedAssets.get(assetId);
         if (!asset) {
           asset = loadAssetBlob(assetId).then(async blob => {
-            if (!blob) throw new Error(`项目资源缺失：${assetId}`);
+            if (!blob) throw new Error(tGlobal(`项目资源缺失：${assetId}`, `Missing project asset: ${assetId}`));
             const dataUrl = await blobToDataUrl(blob);
             this.dataUrlAssetIds.set(id + '\0' + dataUrl, assetId);
             return dataUrl;

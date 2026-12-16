@@ -1,4 +1,5 @@
 import type { ImageServiceProfile, ModelCapabilities, ServiceModelChoice, ServicePurpose } from '../types';
+import { isEnLocale, tGlobal, trGlobal } from './i18n';
 
 export const purposeLabels: Record<ServicePurpose, string> = {
   render: '三维渲染',
@@ -8,8 +9,20 @@ export const purposeLabels: Record<ServicePurpose, string> = {
   video: '图生视频',
 };
 
+export const purposeLabelsEn: Record<ServicePurpose, string> = {
+  render: '3D Render',
+  analysis: 'Style Analysis',
+  generate: 'Canvas Text-to-Image',
+  edit: 'Canvas Image-to-Image',
+  video: 'Image-to-Video',
+};
+
+export function getPurposeLabel(purpose: ServicePurpose): string {
+  return isEnLocale() ? purposeLabelsEn[purpose] : purposeLabels[purpose];
+}
+
 export function formatImageTaskTime(elapsedMs: number | undefined) {
-  return typeof elapsedMs === 'number' ? `${(elapsedMs / 1000).toFixed(1)} 秒` : '';
+  return typeof elapsedMs === 'number' ? tGlobal(`${(elapsedMs / 1000).toFixed(1)} 秒`, `${(elapsedMs / 1000).toFixed(1)}s`) : '';
 }
 
 export function inferModelCapabilities(modelId: string, protocol = '', purpose: ServicePurpose = 'render'): ModelCapabilities {
@@ -65,8 +78,8 @@ export function modelOptions(profiles: ImageServiceProfile[], purpose: ServicePu
   return profiles.filter(profile => profile.configured && profile.purposes.includes(purpose))
     .flatMap(profile => profile.models.map(model => ({
       choice: { serviceId: profile.id, model },
-      label: `${profile.name} · ${profile.modelLabels?.[model] || model}`,
-      serviceName: profile.name,
+      label: `${trGlobal(profile.name)} · ${trGlobal(profile.modelLabels?.[model] || model)}`,
+      serviceName: trGlobal(profile.name),
       protocol: profile.protocol,
       capabilities: profile.modelCapabilities?.[model] ?? inferModelCapabilities(model, profile.protocol, purpose),
       pricing: profile.modelPricing?.[model] ?? null,

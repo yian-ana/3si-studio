@@ -1,4 +1,24 @@
-const pathHelp = '请发送一个本机 .skp 的完整路径，或将文件夹路径和文件名分两行发送。';
+function tSkp(zh: string, en: string): string {
+  try {
+    const saved = (globalThis as { localStorage?: Storage }).localStorage?.getItem('3si_locale');
+    if (saved === 'en') return en;
+    if (saved === 'zh') return zh;
+    if (typeof window !== 'undefined') {
+      const lang = (globalThis.navigator?.language || '').toLowerCase();
+      if (lang && !lang.startsWith('zh')) return en;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return zh;
+}
+
+function getPathHelp() {
+  return tSkp(
+    '请发送一个本机 .skp 的完整路径，或将文件夹路径和文件名分两行发送。',
+    'Please enter a full local .skp file path, or send the folder path and filename on two lines.',
+  );
+}
 
 export type PendingSketchUpPart = { folder: string } | { filename: string };
 
@@ -9,7 +29,7 @@ export function collectSketchUpPath(text: string, pending: PendingSketchUpPart |
   const folder = /^(?:(?:导入[，, ]*)?(?:文件夹(?:路径)?|目录|路径)\s*[:：]\s*)?["“]?([a-z]:[\\/][^<>:"|?*\r\n，；]*?)["”]?$/i.exec(text)?.[1]?.trim();
   if (folder && !/\.(?:skp|skb|max|fbx|glb|gltf|blend|exe)$/i.test(folder)) {
     if (pending && 'filename' in pending) return { model: parseSketchUpPath(folder.replace(/[\\/]+$/, '') + '\\' + pending.filename) };
-    return { pending: { folder }, prompt: '已记下文件夹，请发送 SKP 文件名。' };
+    return { pending: { folder }, prompt: tSkp('已记下文件夹，请发送 SKP 文件名。', 'Folder saved — now send the SKP filename.') };
   }
   const declaredName = /^(?:导入\s*|(?:文件名|模型名(?:字)?)\s*[:：]\s*)?["“]?([^<>:"|?*\\/\r\n”]+?\.skp)["”]?$/i.exec(text)?.[1]
     ?? /^(?:文件名|模型名(?:字)?)\s*[:：]\s*([^<>:"|?*\\/\r\n]+)$/.exec(text)?.[1];
@@ -17,12 +37,13 @@ export function collectSketchUpPath(text: string, pending: PendingSketchUpPart |
   if (filename && !/[. ]$/.test(filename) && !/\.(?:max|glb|fbx|blend)$/i.test(filename)) {
     const name = /\.skp$/i.test(filename) ? filename : filename + '.skp';
     if (pending && 'folder' in pending) return { model: parseSketchUpPath(pending.folder.replace(/[\\/]+$/, '') + '\\' + name) };
-    return { pending: { filename: name }, prompt: '请发送这份 SKP 所在的文件夹路径。' };
+    return { pending: { filename: name }, prompt: tSkp('请发送这份 SKP 所在的文件夹路径。', 'Please send the folder path containing this SKP file.') };
   }
   return { model: parseSketchUpPath(text) };
 }
 
 export function parseSketchUpPath(text: string): { path: string; name: string; message: string } | null {
+  const pathHelp = getPathHelp();
   const drives = [...text.matchAll(/(?<![A-Za-z0-9])[A-Za-z]:[\\/]/g)];
   const namedModel = /(?:文件名|模型名字?|名字|名称)\s*[:：]\s*["'“「『`]?([^\\/.:："'”」』`\r\n]+?)(?=["'”」』`]?\s*$)/;
   if (drives.length === 1) {

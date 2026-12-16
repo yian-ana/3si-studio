@@ -206,10 +206,12 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
           }
         }, reject);
       });
+      const langHint = body?.locale === 'en' ? '\nIMPORTANT: Reply in English in the "reply" field.' : '';
       const input = [{
         type: 'text',
         text: '以下是本次项目资料与对话记录。role 为 tool 的内容是 3SI 已返回的操作结果。\n'
           + visual.filter((part) => part.type === 'text').map((part) => part.text).join('\n')
+          + langHint
           + '\n对话记录 JSON：\n' + JSON.stringify(messages),
         text_elements: [],
       }];

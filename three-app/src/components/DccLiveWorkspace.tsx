@@ -1,10 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Brush, MapPin, Type, X } from 'lucide-react';
 import { formatCircledNumber } from '../lib/dccLiveImage';
+import { useI18n } from '../lib/i18n';
 import type { DccLiveFrame, ViewportAnnotationMode, ViewportAnnotations } from '../types';
 
 export const DCC_KEEP_VIEWPORT_DIRECTIVE =
   '严格保持原视口中的相机角度、透视关系、空间结构、硬装比例与家具位置不变，仅升级真实物理光影、材质质感与照片级写实氛围。';
+
+export const DCC_KEEP_VIEWPORT_DIRECTIVE_EN =
+  'Strictly preserve the exact camera angle, perspective, spatial architecture, proportions, and furniture placement from the live viewport; upgrade only physically accurate lighting, surface materials, and photorealistic atmosphere.';
 
 export interface VisibleLivePin {
   id: string;
@@ -64,6 +68,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
   onOpenLibrary,
   onAnnotationsChange,
 }) => {
+  const { t } = useI18n();
   const providerLabel = frame.provider === '3ds-max' ? '3ds Max' : frame.provider === 'blender' ? 'Blender' : 'SketchUp';
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -128,7 +133,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
           ...prev.texts,
           {
             id,
-            text: '标注',
+            text: t('标注', 'Note'),
             x: Math.min(0.86, Math.max(0.02, pt.x - 0.04)),
             y: Math.max(0.03, pt.y - 0.09),
             targetX: pt.x,
@@ -167,7 +172,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
           <button
             type="button"
             className={`viewport-button ${annotationMode === 'brush' ? 'viewport-button-active' : ''}`}
-            title="画笔标注"
+            title={t('画笔标注', 'Brush Annotation')}
             aria-pressed={annotationMode === 'brush'}
             onClick={onToggleBrush}
           >
@@ -176,7 +181,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
           <button
             type="button"
             className={`viewport-button ${annotationMode === 'text' ? 'viewport-button-active' : ''}`}
-            title="文字标注（虚线引线标签）"
+            title={t('文字标注（虚线引线标签）', 'Text Callout (Dashed Leader)')}
             aria-pressed={annotationMode === 'text'}
             onClick={onToggleText}
           >
@@ -185,7 +190,9 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
           <button
             type="button"
             className={`viewport-button ${isMaterialBindingMode ? 'viewport-button-active' : ''}`}
-            title={isMaterialBindingMode ? '退出编号材质定位' : '编号材质定位（点击画面打 ①②③ 编号）'}
+            title={isMaterialBindingMode
+              ? t('退出编号材质定位', 'Exit Material Pinning')
+              : t('编号材质定位（点击画面打 ①②③ 编号）', 'Material Pinning (Click viewport to place ①②③ pins)')}
             aria-pressed={isMaterialBindingMode}
             onClick={onToggleMaterialBinding}
           >
@@ -197,8 +204,8 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
               <button
                 type="button"
                 className="viewport-button"
-                title="资源库"
-                aria-label="打开资源库"
+                title={t('资源库', 'Asset Library')}
+                aria-label={t('打开资源库', 'Open Asset Library')}
                 onClick={onOpenLibrary}
               >
                 <BookOpen size={15} />
@@ -211,21 +218,21 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
       {/* Camera-changed gentle notice banner */}
       {cameraChangedNotice && materialPins.length > 0 && (
         <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 workbench-float rounded-md border px-3 py-1.5 text-[11px] shadow-lg">
-          <span>镜头已变动，编号点位可能偏移（可拖动红点微调）</span>
+          <span>{t('镜头已变动，编号点位可能偏移（可拖动红点微调）', 'Camera moved — pin positions may have shifted (drag red dots to fine-tune)')}</span>
           {onClearLivePins && (
             <button
               type="button"
               className="secondary-button !h-6 !px-2 text-[11px]"
               onClick={onClearLivePins}
             >
-              清空编号
+              {t('清空编号', 'Clear Pins')}
             </button>
           )}
           {onDismissCameraNotice && (
             <button
               type="button"
               className="viewport-button !h-6 !w-6"
-              title="忽略"
+              title={t('忽略', 'Dismiss')}
               onClick={onDismissCameraNotice}
             >
               <X size={12} />
@@ -244,7 +251,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
         <img
           ref={imgRef}
           src={frame.image}
-          alt={`${providerLabel} 实时视口`}
+          alt={t(`${providerLabel} 实时视口`, `${providerLabel} Live Viewport`)}
           draggable={false}
           onLoad={(event) => {
             const img = event.currentTarget;
@@ -349,7 +356,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
           <button
             key={`pin-target-${pin.id}`}
             type="button"
-            title="拖动箭头尖端以微调指向位置"
+            title={t('拖动箭头尖端以微调指向位置', 'Drag arrowhead tip to fine-tune aim')}
             className="absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-red-500/90 shadow transition hover:scale-125"
             style={{
               left: `${pin.targetX * 100}%`,
@@ -399,7 +406,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
             {isMaterialBindingMode && (
               <button
                 type="button"
-                title="拖动编号位置（箭头保持指向原物体）"
+                title={t('拖动编号位置（箭头保持指向原物体）', 'Drag badge position (arrow stays anchored to surface)')}
                 className="grid h-4 w-4 cursor-move place-items-center rounded bg-white/15 text-[10px] hover:bg-white/25"
                 onPointerDown={(e) => {
                   const pt = normalizedStagePoint(e.clientX, e.clientY);
@@ -449,7 +456,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
                 {annotationMode === 'text' && (
                   <button
                     type="button"
-                    title="拖动标签位置（虚线引线自动跟随）"
+                    title={t('拖动标签位置（虚线引线自动跟随）', 'Drag label position (dashed leader follows)')}
                     className="grid h-4 w-4 shrink-0 cursor-move place-items-center rounded bg-white/15 text-[10px] text-white hover:bg-white/25"
                     onPointerDown={(e) => {
                       const pt = normalizedStagePoint(e.clientX, e.clientY);

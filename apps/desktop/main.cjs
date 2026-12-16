@@ -10,7 +10,6 @@ const { createTrialClient } = require('./trial-client.cjs');
 const trialConfig = require('./trial-config.cjs');
 const { createSketchUpInbox, createSketchUpPathRunner, sketchUpTicket } = require('./sketchup.cjs');
 const { createDccBridge } = require('./dcc-bridge.cjs');
-const { createMobileCameraBridge } = require('./mobile-camera-bridge.cjs');
 const { codexBridge } = require('./codex-agent.cjs');
 const { claudeBridge } = require('./claude-agent.cjs');
 const { findClaudeExecutables } = require('./claude-installation.cjs');
@@ -53,7 +52,6 @@ if (testProfile) {
 let window;
 let backend;
 let dccBridge;
-let mobileCameraBridge;
 let origin;
 let preferences;
 let preferencesFile;
@@ -81,6 +79,16 @@ async function savePreferences(next) {
   await fs.writeFile(pending, JSON.stringify(next), 'utf8');
   await fs.rename(pending, preferencesFile);
   preferences = next;
+}
+
+function isEnUI() {
+  if (preferences?.locale === 'en') return true;
+  if (preferences?.locale === 'zh') return false;
+  try {
+    return !String(app.getLocale() || 'zh').toLowerCase().startsWith('zh');
+  } catch {
+    return false;
+  }
 }
 
 function normalizedUrl(input) {
@@ -356,8 +364,8 @@ function registerSettings() {
     if (reset === true) delete programs[id];
     else {
       const definition = localAgents[id];
-      const choice = await dialog.showOpenDialog(window, { title: `选择 ${definition.binary}`, properties: ['openFile'],
-        filters: [{ name: 'Windows 可执行程序', extensions: ['exe'] }] });
+      const choice = await dialog.showOpenDialog(window, { title: isEnUI() ? `Select ${definition.binary}` : `选择 ${definition.binary}`, properties: ['openFile'],
+        filters: [{ name: isEnUI() ? 'Windows Executable' : 'Windows 可执行程序', extensions: ['exe'] }] });
       if (choice.canceled) return publicSettings();
       const executable = await manualAgentExecutable(id, choice.filePaths[0]);
       if (!executable) throw new Error(`请选择已安装的官方 ${definition.binary}。`);
@@ -400,9 +408,9 @@ function registerSettings() {
   allowRenderer('desktop:choose-sketchup', () => serializeChange(async () => {
     await ensureTrialActive();
     const result = await dialog.showOpenDialog(window, {
-      title: '选择 SketchUp 2025 安装程序中的 SketchUp.exe',
+      title: isEnUI() ? 'Select SketchUp.exe (SketchUp 2025)' : '选择 SketchUp 2025 安装程序中的 SketchUp.exe',
       defaultPath: await findSketchUpExecutable() || undefined,
-      properties: ['openFile'], filters: [{ name: 'SketchUp 程序', extensions: ['exe'] }],
+      properties: ['openFile'], filters: [{ name: isEnUI() ? 'SketchUp Executable' : 'SketchUp 程序', extensions: ['exe'] }],
     });
     if (result.canceled) return publicSettings();
     const executable = await fs.realpath(result.filePaths[0]);
@@ -417,6 +425,13 @@ function registerSettings() {
     await savePreferences({ ...preferences, theme });
     nativeTheme.themeSource = theme;
     return publicSettings();
+  }));
+  allowRenderer('desktop:set-locale', (locale) => serializeChange(async () => {
+    if (locale !== 'zh' && locale !== 'en') return false;
+    if (preferences && preferences.locale !== locale) {
+      await savePreferences({ ...preferences, locale });
+    }
+    return true;
   }));
   allowRenderer('desktop:save-service', (kind, input) => serializeChange(async () => {
     assertNotCommercial();
@@ -809,7 +824,7 @@ function registerSettings() {
   allowRenderer('desktop:choose-folder', () => serializeChange(async () => {
     await ensureTrialActive();
     const result = await dialog.showOpenDialog(window, {
-      title: '选择默认项目保存位置', defaultPath: preferences.projectParent ?? preferences.folder, properties: ['openDirectory', 'createDirectory'],
+      title: isEnUI() ? 'Choose Default Project Save Folder' : '选择默认项目保存位置', defaultPath: preferences.projectParent ?? preferences.folder, properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled) return false;
     return changeProjectFolder(await fs.realpath(result.filePaths[0]));
@@ -826,7 +841,7 @@ function registerSettings() {
   };
   allowRenderer('desktop:select-project-parent', async () => {
     await ensureTrialActive();
-    return backend.rememberProjectParent(await selectProjectParent('选择项目保存位置'));
+    return backend.rememberProjectParent(await selectProjectParent(isEnUI() ? 'Choose Project Save Folder' : '选择项目保存位置'));
   });
   allowRenderer('desktop:skp-parent', async (filePath) => {
     await ensureTrialActive();
@@ -847,7 +862,7 @@ function registerSettings() {
   allowRenderer('desktop:open-project-file', async () => {
     await ensureTrialActive();
     const result = await dialog.showOpenDialog(window, {
-      title: '打开 3SI 项目文件', properties: ['openFile'], filters: [{ name: '3SI 项目', extensions: ['3si'] }],
+      title: isEnUI() ? 'Open 3SI Project File' : '打开 3SI 项目文件', properties: ['openFile'], filters: [{ name: isEnUI() ? '3SI Project' : '3SI 项目', extensions: ['3si'] }],
     });
     return result.canceled ? null : backend.openProjectFile(result.filePaths[0]);
   });
@@ -915,9 +930,8 @@ async function launch() {
     discoveryDir: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge'),
   });
   await dccBridge.start();
-  mobileCameraBridge = createMobileCameraBridge();
   backend = desktopBackend({ folder: preferences.folder, getDefaultProjectParent: () => preferences.projectParent ?? preferences.folder,
-    staticDir, token, getService, resolveImageService, sketchup, maxInbox, blenderInbox, dccBridge, mobileCameraBridge, nativeWorker, trial,
+    staticDir, token, getService, resolveImageService, sketchup, maxInbox, blenderInbox, dccBridge, nativeWorker, trial,
     commercialMode, requireLoginGate: commercialMode && Boolean(trial),
     runSketchUpPath: createSketchUpPathRunner({ folder: sketchUpInbox, getExecutable: findSketchUpExecutable }),
     getCodex: () => !commercialMode && preferences.codex === true ? codex : null,
@@ -1004,7 +1018,7 @@ async function launch() {
       if (new URL(url).origin !== origin) event.preventDefault();
     });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    window.loadURL(`${origin}/3d`).catch((error) => dialog.showErrorBox('无法打开工作台', error.message));
+    window.loadURL(`${origin}/3d`).catch((error) => dialog.showErrorBox(isEnUI() ? 'Unable to Open Workbench' : '无法打开工作台', error.message));
   }
   createWindow();
 }
@@ -1021,13 +1035,12 @@ if (!app.requestSingleInstanceLock()) {
     window.focus();
   });
   app.whenReady().then(launch).catch((error) => {
-    dialog.showErrorBox('无法启动 3SI', error.message);
+    dialog.showErrorBox(isEnUI() ? 'Unable to Launch 3SI' : '无法启动 3SI', error.message);
     app.quit();
   });
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
     void dccBridge?.close();
-  void mobileCameraBridge?.stop();
     backend?.close();
   });
 }

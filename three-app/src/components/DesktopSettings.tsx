@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Download, ExternalLink, FolderOpen, Keyboard, Loader2, Monitor, Moon, Plug, RefreshCw, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
+import { Bot, Download, ExternalLink, FolderOpen, Globe, Keyboard, Loader2, Monitor, Moon, Plug, RefreshCw, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
 import type { AgentProvider, ImageServiceProfile, ServiceModelChoice, ServicePurpose, SketchUpImport } from '../types';
 import { ImageServiceSettings, type ImageServiceInput } from './ImageServiceSettings';
-import { purposeLabels } from '../lib/imageServices';
+import { getPurposeLabel, purposeLabels } from '../lib/imageServices';
 import type { TrialAction, TrialCredentials, TrialStatus, TrialUsageData } from './TrialAccount';
+import { useI18n } from '../lib/i18n';
 
 export type ServiceKind = 'render' | 'gpt' | 'analysis' | 'agent' | 'seedance' | 'openai' | 'google' | 'magi';
 export type SettingsSection = 'general' | 'shortcuts' | 'claude' | 'image-services' | 'agent' | `service-${ServicePurpose}`;
@@ -42,23 +43,25 @@ interface AcpStatus {
   desktopFound?: boolean;
 }
 
-function quotaLabel(minutes: number) {
-  if (minutes === 10080) return '本周';
-  return minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+function quotaLabel(minutes: number, isEn: boolean) {
+  if (minutes === 10080) return isEn ? 'This Week' : '本周';
+  return minutes % 60 === 0
+    ? (isEn ? `${minutes / 60}h` : `${minutes / 60} 小时`)
+    : (isEn ? `${minutes}m` : `${minutes} 分钟`);
 }
 
-const quotaReset = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-
 function AgentQuota({ agent, usage = [], empty }: { agent: string; usage?: AgentUsageWindow[]; empty: string }) {
+  const { isEn, t } = useI18n();
+  const quotaReset = new Intl.DateTimeFormat(isEn ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   const windows = usage.filter(item => item.resetsAt === null || item.resetsAt > Date.now());
   return <div className="desktop-agent-quota">
     {windows.length ? windows.map(({ minutes, usedPercent, resetsAt }, index) => (
       <div className="desktop-agent-quota-row" key={`${minutes}-${index}`}>
-        <span>{quotaLabel(minutes)}</span>
-        <progress max={100} value={usedPercent} aria-label={`${quotaLabel(minutes)} ${agent} 已用额度`} />
+        <span>{quotaLabel(minutes, isEn)}</span>
+        <progress max={100} value={usedPercent} aria-label={`${quotaLabel(minutes, isEn)} ${agent}`} />
         <span className="desktop-agent-quota-info">
-          <strong>已用 {Math.round(usedPercent)}%</strong>
-          {resetsAt !== null && <span>{quotaReset.format(resetsAt)} 重置</span>}
+          <strong>{t(`已用 ${Math.round(usedPercent)}%`, `${Math.round(usedPercent)}% used`)}</strong>
+          {resetsAt !== null && <span>{t(`${quotaReset.format(resetsAt)} 重置`, `Resets ${quotaReset.format(resetsAt)}`)}</span>}
         </span>
       </div>
     )) : <p className="desktop-settings-muted text-xs">{empty}</p>}
@@ -143,59 +146,6 @@ declare global {
 
 export const desktop = window.threesiDesktop;
 
-const claudeLabels: Record<ClaudeState, string> = {
-  unchecked: '尚未检测',
-  missing: '未找到本机组件',
-  unavailable: '检测失败，请检查或更新 Claude Code',
-  'signed-out': '请在官方 Claude Code 登录',
-  connected: '本机 Claude Code 账号',
-};
-
-const themes = [
-  { value: 'system', label: '跟随系统', Icon: Monitor },
-  { value: 'light', label: '浅色', Icon: Sun },
-  { value: 'dark', label: '深色', Icon: Moon },
-] as const;
-
-const navigation = [
-  { section: 'general', label: '通用', Icon: Settings },
-  { section: 'agent', label: '3SI Agent', Icon: Bot },
-  { section: 'image-services', label: '服务', Icon: Sparkles },
-  { section: 'shortcuts', label: '键盘快捷键', Icon: Keyboard },
-] as const;
-
-const searchItems: { section: SettingsSection; id: string; label: string; category: string; keywords: string }[] = [
-  { section: 'general', id: 'settings-theme', label: '主题', category: '通用', keywords: '外观 浅色 深色 跟随系统 颜色' },
-  { section: 'general', id: 'settings-folder', label: '默认项目保存位置', category: '通用', keywords: '存储位置 项目库 文件夹 默认 目录 空间' },
-  { section: 'general', id: 'settings-about', label: '关于', category: '通用', keywords: '版本 3SI 逸安' },
-  { section: 'agent', id: 'settings-codex', label: 'Codex', category: '3SI Agent', keywords: '智能体 助手 连接 账号 登录' },
-  { section: 'claude', id: 'settings-claude', label: 'Claude Code', category: '3SI Agent', keywords: '智能体 助手 连接 账号 登录 安装' },
-  { section: 'agent', id: 'settings-codebuddy', label: 'CodeBuddy Code', category: '3SI Agent', keywords: '腾讯 智能体 助手 连接 登录 安装' },
-  { section: 'agent', id: 'settings-antigravity', label: 'Google Antigravity', category: '3SI Agent', keywords: 'Google 谷歌 智能体 助手 连接 登录 安装' },
-  { section: 'agent', id: 'settings-sketchup', label: 'SketchUp 2025', category: '3SI Agent', keywords: 'SKP 导入 文件 安装 插件' },
-  { section: 'agent', id: 'settings-agent', label: '自有密钥', category: '3SI Agent', keywords: '智能体 助手 模型 服务地址 API Key 密钥' },
-  { section: 'image-services', id: 'settings-image-services', label: '服务商', category: '服务', keywords: '3SI 添加 自定义 服务地址 API Key 密钥 OpenAI Google Gemini 火山方舟 Seedance Sand.ai MAGI-2' },
-  ...(Object.keys(purposeLabels) as ServicePurpose[]).filter(purpose => purpose !== 'analysis').map(purpose => ({
-    section: `service-${purpose}` as const, id: `settings-service-${purpose}`,
-    label: purposeLabels[purpose], category: '服务', keywords: '默认模型 选择模型 风格',
-  })),
-  { section: 'shortcuts', id: 'settings-shortcuts', label: '键盘快捷键', category: '帮助', keywords: 'Enter Shift Esc WASD 相机 操作' },
-];
-
-const shortcuts = [
-  ['顶视图 / 前视图 / 左视图 / 透视图', 'T / F / L / P'],
-  ['进入所选相机视图', 'C'],
-  ['切换线框与材质或着色显示', 'F3'],
-  ['显示或隐藏 SketchUp 模型边线', 'F4'],
-  ['平移 / 推拉 / 转动渲染相机', '中键拖动 / 滚轮 / 右键拖动'],
-  ['微调相机移动', 'Shift + 中键拖动或滚轮'],
-  ['在视口中移动相机', '按住鼠标右键 + W / A / S / D'],
-  ['取消放置相机', 'Esc'],
-  ['发送助手消息', 'Enter'],
-  ['在助手输入框换行', 'Shift + Enter'],
-  ['关闭设置', 'Esc'],
-];
-
 interface Props {
   section: SettingsSection;
   preferences: DesktopPreferences | null;
@@ -211,6 +161,7 @@ interface Props {
 }
 
 export function DesktopSettings({ section, preferences, cloudProfiles = [], trialStatus, onOpenCloudAccount, onSection, onSaved, onReload, onClose, onChooseFolder, onResetFolder }: Props) {
+  const { locale, setLocale, isEn, t, tr } = useI18n();
   const [editing, setEditing] = useState<SettingsSection | null>(section === 'agent' ? null : section);
   const [installAgent, setInstallAgent] = useState<LocalAgent | null>(null);
   const [busy, setBusy] = useState(false);
@@ -224,6 +175,62 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
   const dialogRef = useRef<HTMLDialogElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const focusTarget = useRef<string | null>(null);
+
+  const claudeLabels: Record<ClaudeState, string> = {
+    unchecked: t('尚未检测', 'Not checked yet'),
+    missing: t('未找到本机组件', 'Local CLI not found'),
+    unavailable: t('检测失败，请检查或更新 Claude Code', 'Check failed — verify or update Claude Code'),
+    'signed-out': t('请在官方 Claude Code 登录', 'Sign in inside official Claude Code CLI'),
+    connected: t('本机 Claude Code 账号', 'Local Claude Code Account'),
+  };
+
+  const themes = [
+    { value: 'system', label: t('跟随系统', 'System'), Icon: Monitor },
+    { value: 'light', label: t('浅色', 'Light'), Icon: Sun },
+    { value: 'dark', label: t('深色', 'Dark'), Icon: Moon },
+  ] as const;
+
+  const navigation = [
+    { section: 'general', label: t('通用', 'General'), Icon: Settings },
+    { section: 'agent', label: '3SI Agent', Icon: Bot },
+    { section: 'image-services', label: t('服务', 'Providers'), Icon: Sparkles },
+    { section: 'shortcuts', label: t('键盘快捷键', 'Shortcuts'), Icon: Keyboard },
+  ] as const;
+
+  const searchItems: { section: SettingsSection; id: string; label: string; category: string; keywords: string }[] = [
+    { section: 'general', id: 'settings-language', label: t('语言', 'Language'), category: t('通用', 'General'), keywords: '语言 language english 中文 英文' },
+    { section: 'general', id: 'settings-theme', label: t('主题', 'Theme'), category: t('通用', 'General'), keywords: '外观 浅色 深色 跟随系统 颜色 theme light dark appearance' },
+    { section: 'general', id: 'settings-folder', label: t('默认项目保存位置', 'Default Storage Folder'), category: t('通用', 'General'), keywords: '存储位置 项目库 文件夹 默认 目录 空间 folder storage path' },
+    { section: 'general', id: 'settings-plugins', label: t('建模软件插件', '3D Software Plugins'), category: t('通用', 'General'), keywords: '插件 SketchUp 3ds Max Blender plugin install' },
+    { section: 'general', id: 'settings-about', label: t('关于', 'About & Updates'), category: t('通用', 'General'), keywords: '版本 更新 3SI version update' },
+    { section: 'agent', id: 'settings-codex', label: 'Codex', category: '3SI Agent', keywords: '智能体 助手 连接 账号 登录 agent codex' },
+    { section: 'claude', id: 'settings-claude', label: 'Claude Code', category: '3SI Agent', keywords: '智能体 助手 连接 账号 登录 安装 agent claude' },
+    { section: 'agent', id: 'settings-codebuddy', label: 'CodeBuddy Code', category: '3SI Agent', keywords: '腾讯 智能体 助手 连接 登录 安装 codebuddy' },
+    { section: 'agent', id: 'settings-antigravity', label: 'Google Antigravity', category: '3SI Agent', keywords: 'Google 谷歌 智能体 助手 连接 登录 安装 antigravity' },
+    { section: 'agent', id: 'settings-sketchup', label: 'SketchUp 2025', category: '3SI Agent', keywords: 'SKP 导入 文件 安装 插件' },
+    { section: 'agent', id: 'settings-agent', label: t('自有密钥', 'Custom API Key'), category: '3SI Agent', keywords: '智能体 助手 模型 服务地址 API Key 密钥 byok' },
+    { section: 'image-services', id: 'settings-image-services', label: t('服务商', 'Providers'), category: t('服务', 'Providers'), keywords: '3SI 添加 自定义 服务地址 API Key 密钥 OpenAI Google Gemini Seedance Sand.ai MAGI-2 provider' },
+    ...(Object.keys(purposeLabels) as ServicePurpose[]).filter(purpose => purpose !== 'analysis').map(purpose => ({
+      section: `service-${purpose}` as const, id: `settings-service-${purpose}`,
+      label: getPurposeLabel(purpose), category: t('服务', 'Providers'), keywords: '默认模型 选择模型 风格 default model',
+    })),
+    { section: 'shortcuts', id: 'settings-shortcuts', label: t('键盘快捷键', 'Keyboard Shortcuts'), category: t('帮助', 'Help'), keywords: 'Enter Shift Esc WASD 相机 操作 shortcuts hotkeys' },
+  ];
+
+  const shortcuts = [
+    [t('顶视图 / 前视图 / 左视图 / 透视图', 'Top / Front / Left / Perspective View'), 'T / F / L / P'],
+    [t('进入所选相机视图', 'Enter Selected Camera View'), 'C'],
+    [t('切换线框与材质或着色显示', 'Toggle Wireframe / Shaded Display'), 'F3'],
+    [t('显示或隐藏 SketchUp 模型边线', 'Toggle SketchUp Model Edges'), 'F4'],
+    [t('平移 / 推拉 / 转动渲染相机', 'Pan / Dolly / Orbit Camera'), t('中键拖动 / 滚轮 / 右键拖动', 'Middle-Drag / Wheel / Right-Drag')],
+    [t('微调相机移动', 'Fine Camera Movement'), t('Shift + 中键拖动或滚轮', 'Shift + Middle-Drag or Wheel')],
+    [t('在视口中移动相机', 'Fly Camera in Viewport'), t('按住鼠标右键 + W / A / S / D', 'Hold Right-Click + W / A / S / D')],
+    [t('取消放置相机', 'Cancel Camera Placement'), 'Esc'],
+    [t('发送助手消息', 'Send Agent Message'), 'Enter'],
+    [t('在助手输入框换行', 'New Line in Agent Input'), 'Shift + Enter'],
+    [t('关闭设置', 'Close Settings'), 'Esc'],
+  ];
+
   const query = search.trim().toLowerCase();
   const commercialMode = Boolean(preferences?.commercialMode);
   const showSketchUpSettings = Boolean(preferences && !preferences.nativeSkp);
@@ -232,7 +239,7 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
     if (item.id === 'settings-sketchup' && !showSketchUpSettings) return false;
     if (commercialMode && hiddenCommercialIds.has(item.id)) return false;
     const keywords = commercialMode && item.id === 'settings-image-services'
-      ? '3SI 官方 云端 服务 模型'
+      ? '3SI 官方 云端 服务 模型 cloud models'
       : item.keywords;
     return query.split(/\s+/).every((term) => `${item.label} ${item.category} ${keywords}`.toLowerCase().includes(term));
   }) : [];
@@ -252,9 +259,9 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
   }, []);
 
   useEffect(() => {
-    const desktop = window.threesiDesktop;
-    if (!desktop?.onUpdateProgress) return;
-    return desktop.onUpdateProgress((payload) => setUpdateProgress(payload));
+    const bridge = window.threesiDesktop;
+    if (!bridge?.onUpdateProgress) return;
+    return bridge.onUpdateProgress((payload) => setUpdateProgress(payload));
   }, []);
 
   useEffect(() => {
@@ -298,7 +305,7 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
       return true;
     } catch (error) {
       setFailed(true);
-      setMessage(error instanceof Error ? error.message : '操作失败，请重试。');
+      setMessage(error instanceof Error ? tr(error.message) : t('操作失败，请重试。', 'Operation failed. Please try again.'));
       return false;
     } finally {
       setBusy(false);
@@ -315,36 +322,36 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
     const command = preferences?.agentInstallCommands?.[id];
     const confirmInstall = installAgent === id && Boolean(command);
     return <details className="mt-3 border-t border-[var(--desktop-border)] pt-2">
-      <summary className="cursor-pointer text-xs">连接组件</summary>
+      <summary className="cursor-pointer text-xs">{t('连接组件', 'CLI Bridge')}</summary>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" className="secondary-button" id={`agent-install-button-${id}`} disabled={busy || !command}
           aria-expanded={confirmInstall} aria-controls={`agent-install-confirm-${id}`}
-          onClick={() => confirmInstall ? closeAgentInstall() : setInstallAgent(id)}>安装连接组件</button>
+          onClick={() => confirmInstall ? closeAgentInstall() : setInstallAgent(id)}>{t('安装连接组件', 'Install CLI Bridge')}</button>
         <button type="button" className="secondary-button" disabled={busy}
-          onClick={() => void run(() => desktop!.openAgentLogin(id), '请在终端完成登录，随后返回这里重新检测。')}>在终端登录</button>
+          onClick={() => void run(() => desktop!.openAgentLogin(id), t('请在终端完成登录，随后返回这里重新检测。', 'Complete sign-in in the terminal, then click Re-check here.'))}>{t('在终端登录', 'Sign In via Terminal')}</button>
         <button type="button" className="secondary-button" disabled={busy}
-          onClick={() => void run(async () => onSaved(await desktop!.chooseAgentProgram(id)))}>手动选择程序</button>
+          onClick={() => void run(async () => onSaved(await desktop!.chooseAgentProgram(id)))}>{t('手动选择程序', 'Select Executable')}</button>
         {chosen && <button type="button" className="secondary-button" disabled={busy}
-          onClick={() => void run(async () => onSaved(await desktop!.chooseAgentProgram(id, true)))}>恢复自动检测</button>}
+          onClick={() => void run(async () => onSaved(await desktop!.chooseAgentProgram(id, true)))}>{t('恢复自动检测', 'Reset Auto-Detect')}</button>}
       </div>
-      {confirmInstall && <div id={`agent-install-confirm-${id}`} role="group" aria-label={`确认安装 ${name} 连接组件`}
+      {confirmInstall && <div id={`agent-install-confirm-${id}`} role="group" aria-label={t(`确认安装 ${name} 连接组件`, `Confirm ${name} CLI installation`)}
         className="mt-3 grid gap-3 rounded-md border border-[var(--desktop-border)] bg-[var(--desktop-surface)] p-3">
-        <p className="text-xs">将在 PowerShell 中运行 {name} 的官方安装命令。</p>
+        <p className="text-xs">{t(`将在 PowerShell 中运行 ${name} 的官方安装命令。`, `Run the official ${name} installation command in PowerShell.`)}</p>
         <pre className="m-0 whitespace-pre-wrap break-all rounded-md border border-[var(--desktop-border)] bg-[var(--desktop-control)] px-3 py-2 text-xs"><code>{command}</code></pre>
         <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" autoFocus className="secondary-button" disabled={busy} onClick={closeAgentInstall}>取消</button>
+          <button type="button" autoFocus className="secondary-button" disabled={busy} onClick={closeAgentInstall}>{t('取消', 'Cancel')}</button>
           <button type="button" className="primary-button" disabled={busy} onClick={() => {
-            void run(() => desktop!.runAgentInstall(id), '已打开安装终端。安装完成后，可在终端登录并返回检测。')
+            void run(() => desktop!.runAgentInstall(id), t('已打开安装终端。安装完成后，可在终端登录并返回检测。', 'Installer terminal opened. Sign in once finished and click Re-check.'))
               .then(opened => { if (opened) closeAgentInstall(); });
-          }}>运行安装</button>
+          }}>{t('运行安装', 'Run Install')}</button>
         </div>
       </div>}
-      {chosen && <p className="desktop-settings-muted mt-2 text-xs">已选择 {chosen}，连接后生效。</p>}
+      {chosen && <p className="desktop-settings-muted mt-2 text-xs">{t(`已选择 ${chosen}，连接后生效。`, `Selected ${chosen} — reconnect to apply.`)}</p>}
     </details>;
   }
 
   return (
-    <dialog ref={dialogRef} aria-label="设置" className="desktop-interface desktop-settings"
+    <dialog ref={dialogRef} aria-label={t('设置', 'Settings')} className="desktop-interface desktop-settings"
       onKeyDownCapture={(event) => {
         if (event.key !== 'Escape' || !installAgent) return;
         event.preventDefault();
@@ -358,10 +365,10 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
         else onClose();
       }}>
       <div className="desktop-settings-layout">
-        <nav aria-label="设置分类" className="desktop-settings-nav">
+        <nav aria-label={t('设置分类', 'Settings Categories')} className="desktop-settings-nav">
           <label className="desktop-settings-search">
             <Search size={16} aria-hidden="true" />
-            <input type="search" aria-label="搜索设置" placeholder="搜索设置" value={search} disabled={busy}
+            <input type="search" aria-label={t('搜索设置', 'Search settings')} placeholder={t('搜索设置', 'Search settings…')} value={search} disabled={busy}
               onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.nativeEvent.isComposing && results[0]) selectResult(results[0]);
@@ -371,11 +378,11 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
             <div className="mt-4">
               {results.length ? results.map((item) => <button type="button" disabled={busy} key={item.id} className="desktop-settings-link desktop-search-result"
                 onClick={() => selectResult(item)}><span>{item.label}</span><small>{item.category}</small></button>)
-                : <div role="status" className="desktop-settings-muted px-2 text-sm">未找到相关设置</div>}
+                : <div role="status" className="desktop-settings-muted px-2 text-sm">{t('未找到相关设置', 'No matching settings')}</div>}
             </div>
           ) : navigation.map(({ section: target, label, Icon }, index) => (
             <div key={target}>
-              {(index === 0 || target === 'shortcuts') && <div className="desktop-settings-nav-label">{index === 0 ? '设置' : '帮助'}</div>}
+              {(index === 0 || target === 'shortcuts') && <div className="desktop-settings-nav-label">{index === 0 ? t('设置', 'Settings') : t('帮助', 'Help')}</div>}
               <button type="button" autoFocus={target === 'general'} disabled={busy} onClick={() => onSection(target)}
                 aria-current={page === target ? 'page' : undefined} className="desktop-settings-link"><Icon size={17} />{label}</button>
             </div>
@@ -384,19 +391,19 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
         <div className="desktop-settings-content">
           <header className="desktop-settings-heading">
             <h2 className="text-2xl font-semibold">{heading}</h2>
-            <button type="button" aria-label="关闭设置" className="icon-button-small" disabled={busy} onClick={onClose}><X size={18} /></button>
+            <button type="button" aria-label={t('关闭设置', 'Close settings')} className="icon-button-small" disabled={busy} onClick={onClose}><X size={18} /></button>
           </header>
           <div className="desktop-settings-scroll" ref={contentRef}>
           {!preferences && section !== 'shortcuts' && (
             <div className="flex items-center gap-3 text-sm desktop-settings-muted">
               {busy && <Loader2 size={16} className="animate-spin" />}
-              <span>设置尚未载入</span>
-              <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(onReload)}>重新加载</button>
+              <span>{t('设置尚未载入', 'Settings not loaded yet')}</span>
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(onReload)}>{t('重新加载', 'Reload')}</button>
             </div>
           )}
           {preferences && section === 'general' && (
             <>
-              <h3 className="desktop-setting-group">账号</h3>
+              <h3 className="desktop-setting-group">{t('账号', 'Account')}</h3>
               <div className="desktop-setting-row" id="settings-account" tabIndex={-1}>
                 <div className="flex min-w-0 items-center gap-3">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-sm font-semibold">
@@ -405,13 +412,16 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                   <div className="min-w-0">
                     <div className="truncate font-medium">
                       {trialStatus?.license?.state === 'active'
-                        ? (trialStatus.license.username || trialStatus.license.email || '3SI 用户')
-                        : '未登录 3SI 账号'}
+                        ? (trialStatus.license.username || trialStatus.license.email || t('3SI 用户', '3SI User'))
+                        : t('未登录 3SI 账号', 'Not signed in to 3SI')}
                     </div>
                     <div className="desktop-settings-muted mt-0.5 truncate text-xs">
                       {trialStatus?.license?.state === 'active'
-                        ? `${trialStatus.license.email || '3SI Cloud'} · 余额 ${trialStatus.license.balancePoints ?? 0} 积分`
-                        : '登录后可使用 3SI 官方出图/视频模型与云端智能体'}
+                        ? t(
+                            `${trialStatus.license.email || '3SI Cloud'} · 余额 ${trialStatus.license.balancePoints ?? 0} 积分`,
+                            `${trialStatus.license.email || '3SI Cloud'} · Balance: ${trialStatus.license.balancePoints ?? 0} pts`,
+                          )
+                        : t('登录后可使用 3SI 官方出图/视频模型与云端智能体', 'Sign in to access curated 3SI Cloud rendering, video, and agent models')}
                     </div>
                   </div>
                 </div>
@@ -420,55 +430,75 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                     <>
                       <button type="button" className="secondary-button" disabled={busy}
                         onClick={() => void run(() => desktop!.openExternalUrl!('https://3sicloud.yiandesign.cc/account'))}>
-                        管理账号 <ExternalLink size={13} />
+                        {t('管理账号', 'Manage Account')} <ExternalLink size={13} />
                       </button>
                       {onOpenCloudAccount && <button type="button" className="secondary-button" disabled={busy} onClick={onOpenCloudAccount}>
-                        切换 / 退出
+                        {t('切换 / 退出', 'Switch / Sign Out')}
                       </button>}
                     </>
                   ) : (
                     onOpenCloudAccount && <button type="button" className="primary-button" disabled={busy} onClick={onOpenCloudAccount}>
-                      登录 3SI 账号
+                      {t('登录 3SI 账号', 'Sign in to 3SI')}
                     </button>
                   )}
                 </div>
               </div>
-              <h3 className="desktop-setting-group">外观</h3>
+              <h3 className="desktop-setting-group">{t('外观与语言', 'Appearance & Language')}</h3>
+              <div className="desktop-setting-row" id="settings-language" tabIndex={-1}>
+                <div>
+                  <div className="font-medium">{t('界面语言', 'Language')}</div>
+                  <p className="desktop-settings-muted mt-1">{t('切换 3SI Studio 工作台显示语言。', 'Choose the display language for 3SI Studio.')}</p>
+                </div>
+                <div className="desktop-theme-picker" role="group" aria-label={t('界面语言', 'Language')}>
+                  <button type="button" aria-pressed={locale === 'zh'} disabled={busy} onClick={() => setLocale('zh')}>
+                    <Globe size={15} />简体中文
+                  </button>
+                  <button type="button" aria-pressed={locale === 'en'} disabled={busy} onClick={() => setLocale('en')}>
+                    <Globe size={15} />English
+                  </button>
+                </div>
+              </div>
               <div className="desktop-setting-row" id="settings-theme" tabIndex={-1}>
                 <div>
-                  <div className="font-medium">主题</div>
-                  <p className="desktop-settings-muted mt-1">选择 3SI 的界面配色。</p>
+                  <div className="font-medium">{t('主题', 'Theme')}</div>
+                  <p className="desktop-settings-muted mt-1">{t('选择 3SI 的界面配色。', 'Choose the color theme for 3SI Studio.')}</p>
                 </div>
-                <div className="desktop-theme-picker" role="group" aria-label="主题">
+                <div className="desktop-theme-picker" role="group" aria-label={t('主题', 'Theme')}>
                   {themes.map(({ value, label, Icon }) => <button type="button" key={value} aria-pressed={preferences.theme === value}
                     disabled={busy} onClick={() => void run(async () => onSaved(await desktop!.setTheme(value)))}>
                     <Icon size={15} />{label}
                   </button>)}
                 </div>
               </div>
-              <h3 className="desktop-setting-group">存储位置</h3>
+              <h3 className="desktop-setting-group">{t('存储位置', 'Storage')}</h3>
               <div className="desktop-setting-row" id="settings-folder" tabIndex={-1}>
                 <div className="min-w-0">
-                  <div className="font-medium">全局技能、工作流与资源库位置</div>
+                  <div className="font-medium">{t('全局技能、工作流与资源库位置', 'Global Skills, Workflows & Library Location')}</div>
                   <div className="desktop-settings-muted mt-1 break-all">{preferences.folder}</div>
                   <div className="desktop-settings-muted mt-1 text-xs">
-                    用于存放全局技能（skills/*.md）、工作流（workflows/）、资源库（library/）及未指定路径时的默认项目；各项目产生的模型、效果图与画布资料均独立保存在项目各自的 .3si 文件夹中。
+                    {t(
+                      '用于存放全局技能（skills/*.md）、工作流（workflows/）、资源库（library/）及未指定路径时的默认项目；各项目产生的模型、效果图与画布资料均独立保存在项目各自的 .3si 文件夹中。',
+                      'Stores global skills (skills/*.md), workflows (workflows/), library assets (library/), and default projects. Each project saves its own 3D models, renders, and canvas data inside its dedicated .3si folder.',
+                    )}
                   </div>
-                  {preferences.freeBytes !== null && <div className="desktop-settings-muted mt-1">所在磁盘剩余 {(preferences.freeBytes / 1024 ** 3).toFixed(1)} GB</div>}
+                  {preferences.freeBytes !== null && <div className="desktop-settings-muted mt-1">{t(`所在磁盘剩余 ${(preferences.freeBytes / 1024 ** 3).toFixed(1)} GB`, `${(preferences.freeBytes / 1024 ** 3).toFixed(1)} GB free on disk`)}</div>}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className="secondary-button" disabled={busy || preferences.isDefaultFolder} onClick={() => void run(onResetFolder)}>恢复默认</button>
-                  {desktop?.openSkillsFolder && <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => desktop.openSkillsFolder!())}><FolderOpen size={14} /> 技能目录</button>}
-                  <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => desktop!.openFolder())}><FolderOpen size={14} /> 打开</button>
-                  <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(onChooseFolder)}>更改…</button>
+                  <button type="button" className="secondary-button" disabled={busy || preferences.isDefaultFolder} onClick={() => void run(onResetFolder)}>{t('恢复默认', 'Reset Default')}</button>
+                  {desktop?.openSkillsFolder && <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => desktop.openSkillsFolder!())}><FolderOpen size={14} /> {t('技能目录', 'Skills Folder')}</button>}
+                  <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => desktop!.openFolder())}><FolderOpen size={14} /> {t('打开', 'Open')}</button>
+                  <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(onChooseFolder)}>{t('更改…', 'Change…')}</button>
                 </div>
               </div>
-              <h3 className="desktop-setting-group">建模软件插件</h3>
+              <h3 className="desktop-setting-group">{t('建模软件插件', '3D Software Plugins')}</h3>
               <div className="desktop-setting-row" id="settings-plugins" tabIndex={-1}>
                 <div className="min-w-0">
-                  <div className="font-medium">实时联动与模型导入插件</div>
+                  <div className="font-medium">{t('实时联动与模型导入插件', 'Live Sync & Direct Import Plugins')}</div>
                   <p className="desktop-settings-muted mt-1 text-xs">
-                    自动扫描本机已安装的 SketchUp / 3ds Max / Blender 版本并一键写入最新 3SI 插件（安装后重启建模软件生效）。
+                    {t(
+                      '自动扫描本机已安装的 SketchUp / 3ds Max / Blender 版本并一键写入最新 3SI 插件（安装后重启建模软件生效）。',
+                      'Automatically detects installed SketchUp, 3ds Max, and Blender versions on this PC and installs the latest 3SI plugins in one click (restart your 3D app to apply).',
+                    )}
                   </p>
                   {pluginInstallResult && <p className="mt-1.5 text-xs">{pluginInstallResult}</p>}
                 </div>
@@ -476,42 +506,46 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                   {desktop?.installDccPlugins && <button type="button" className="primary-button" disabled={busy}
                     onClick={() => void run(async () => {
                       const res = await desktop.installDccPlugins!();
-                      const okText = res.installed.length ? `已安装到：${res.installed.join('、')}` : '未检测到已安装的建模软件目录';
-                      const missText = res.notFound.length ? `（未检测到：${res.notFound.join('、')}）` : '';
+                      const okText = res.installed.length
+                        ? t(`已安装到：${res.installed.join('、')}`, `Installed to: ${res.installed.join(', ')}`)
+                        : t('未检测到已安装的建模软件目录', 'No supported 3D software installations detected');
+                      const missText = res.notFound.length
+                        ? t(`（未检测到：${res.notFound.join('、')}）`, ` (Not detected: ${res.notFound.join(', ')})`)
+                        : '';
                       setPluginInstallResult(`${okText}${missText}`);
                     })}>
-                    <Plug size={14} /> 一键安装插件
+                    <Plug size={14} /> {t('一键安装插件', 'Install Plugins')}
                   </button>}
                   {desktop?.uninstallDccPlugins && <button type="button" className="secondary-button" disabled={busy}
                     onClick={() => void run(async () => {
                       const res = await desktop.uninstallDccPlugins!();
                       setPluginInstallResult(res.removed.length
-                        ? `已卸载插件：${res.removed.join('、')}（重启建模软件后生效）`
-                        : '未检测到已安装的 3SI 建模软件插件');
+                        ? t(`已卸载插件：${res.removed.join('、')}（重启建模软件后生效）`, `Uninstalled from: ${res.removed.join(', ')} (restart 3D app to apply)`)
+                        : t('未检测到已安装的 3SI 建模软件插件', 'No installed 3SI plugins found'));
                     })}>
-                    一键卸载插件
+                    {t('一键卸载插件', 'Uninstall Plugins')}
                   </button>}
                   {desktop?.openPluginsFolder && <button type="button" className="secondary-button" disabled={busy}
                     onClick={() => void run(() => desktop.openPluginsFolder!())}>
-                    <FolderOpen size={14} /> 打开插件目录
+                    <FolderOpen size={14} /> {t('打开插件目录', 'Open Plugins Folder')}
                   </button>}
                 </div>
               </div>
-              <h3 className="desktop-setting-group">关于</h3>
+              <h3 className="desktop-setting-group">{t('关于', 'About')}</h3>
               <div className="desktop-setting-row" id="settings-about" tabIndex={-1}>
                 <div className="min-w-0">
                   <div className="font-medium">3SI {preferences.version}</div>
                   <div className="desktop-settings-muted mt-1 text-xs">
                     {updateInfo
                       ? (updateInfo.hasUpdate
-                        ? `发现新版本 ${updateInfo.latestVersion}（当前 ${updateInfo.currentVersion}）`
-                        : `已是最新版本。上次检查：${new Date(updateInfo.checkedAt).toLocaleTimeString()}`)
-                      : '点击右侧按钮检查 3SI 最新版本。'}
+                        ? t(`发现新版本 ${updateInfo.latestVersion}（当前 ${updateInfo.currentVersion}）`, `New version ${updateInfo.latestVersion} available (current: ${updateInfo.currentVersion})`)
+                        : t(`已是最新版本。上次检查：${new Date(updateInfo.checkedAt).toLocaleTimeString()}`, `Up to date. Last checked: ${new Date(updateInfo.checkedAt).toLocaleTimeString()}`))
+                      : t('点击右侧按钮检查 3SI 最新版本。', 'Check for the latest 3SI Studio release.')}
                   </div>
                   {updateProgress && updateProgress.stage !== 'error' && (
                     <div className="mt-2 max-w-xs">
                       <div className="desktop-settings-muted flex items-center justify-between text-xs">
-                        <span>{updateProgress.message || '正在下载更新…'}</span>
+                        <span>{tr(updateProgress.message) || t('正在下载更新…', 'Downloading update…')}</span>
                         <span>
                           {updateProgress.totalBytes > 0
                             ? `${updateProgress.percent}% (${(updateProgress.receivedBytes / 1048576).toFixed(1)}/${(updateProgress.totalBytes / 1048576).toFixed(1)} MB)`
@@ -526,7 +560,7 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                   {updateInfo?.notes && (
                     <button type="button" className="mt-1.5 text-xs underline opacity-80 hover:opacity-100"
                       onClick={() => setShowReleaseNotes(v => !v)}>
-                      {showReleaseNotes ? '收起更新内容' : '查看本次更新内容'}
+                      {showReleaseNotes ? t('收起更新内容', 'Hide Release Notes') : t('查看本次更新内容', 'View Release Notes')}
                     </button>
                   )}
                   {showReleaseNotes && updateInfo?.notes && (
@@ -537,18 +571,18 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                   {updateInfo?.hasUpdate && desktop?.downloadAndInstallUpdate && (
                     <button type="button" className="primary-button" disabled={busy || updateProgress?.stage === 'downloading' || updateProgress?.stage === 'verifying' || updateProgress?.stage === 'installing'}
                       onClick={() => void run(async () => {
-                        setUpdateProgress({ stage: 'downloading', percent: 0, receivedBytes: 0, totalBytes: 0, message: '正在连接更新服务器…' });
+                        setUpdateProgress({ stage: 'downloading', percent: 0, receivedBytes: 0, totalBytes: 0, message: t('正在连接更新服务器…', 'Connecting to update server…') });
                         await desktop.downloadAndInstallUpdate!(updateInfo.downloadUrl);
                       })}>
                       {updateProgress?.stage === 'downloading' || updateProgress?.stage === 'verifying' || updateProgress?.stage === 'installing'
-                        ? <><Loader2 size={13} className="animate-spin" /> 更新中…</>
-                        : <><Download size={13} /> 一键更新</>}
+                        ? <><Loader2 size={13} className="animate-spin" /> {t('更新中…', 'Updating…')}</>
+                        : <><Download size={13} /> {t('一键更新', 'One-Click Update')}</>}
                     </button>
                   )}
                   {updateInfo?.hasUpdate && desktop?.openExternalUrl && (
                     <button type="button" className="secondary-button" disabled={busy}
                       onClick={() => void run(() => desktop.openExternalUrl!(updateInfo.downloadUrl))}>
-                      手动下载 <ExternalLink size={13} />
+                      {t('手动下载', 'Manual Download')} <ExternalLink size={13} />
                     </button>
                   )}
                   {desktop?.checkForUpdates && <button type="button" className="secondary-button" disabled={busy}
@@ -556,7 +590,7 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                       const info = await desktop.checkForUpdates!();
                       setUpdateInfo(info);
                     })}>
-                    <RefreshCw size={13} /> 检查更新
+                    <RefreshCw size={13} /> {t('检查更新', 'Check for Updates')}
                   </button>}
                 </div>
               </div>
@@ -578,9 +612,9 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                     ? await desktop!.saveService(id, { baseUrl: input.baseUrl, model: input.models[0] ?? '', apiKey: input.apiKey })
                     : await desktop!.saveImageService(id, input);
                   onSaved(saved);
-                }, '服务已保存，可在下方选择模型。')}
-                onAssign={(purpose, choice) => void run(async () => onSaved(await desktop!.setServiceAssignment(purpose, choice)), '默认模型已保存。')}
-                onClear={(id) => void run(async () => onSaved(await desktop!.clearService(id)), 'API Key 已清除。')}
+                }, t('服务已保存，可在下方选择模型。', 'Provider saved. Select default models below.'))}
+                onAssign={(purpose, choice) => void run(async () => onSaved(await desktop!.setServiceAssignment(purpose, choice)), t('默认模型已保存。', 'Default model saved.'))}
+                onClear={(id) => void run(async () => onSaved(await desktop!.clearService(id)), t('API Key 已清除。', 'API Key cleared.'))}
               />}
               {page === 'agent' && (() => {
                 const cloudActive = trialStatus?.license?.state === 'active';
@@ -590,20 +624,23 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                     <Sparkles size={18} className="desktop-settings-muted shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <strong className="text-sm font-semibold">3SI 官方智能体</strong>
+                        <strong className="text-sm font-semibold">{t('3SI 官方智能体', '3SI Cloud Agent')}</strong>
                         <span className={cloudActive ? 'desktop-status-good text-xs' : 'desktop-settings-muted text-xs'}>
-                          {cloudActive ? '已连接' : '未登录'}
+                          {cloudActive ? t('已连接', 'Connected') : t('未登录', 'Signed out')}
                         </span>
                       </div>
                       <p className="desktop-settings-muted mt-1 text-xs">
                         {cloudActive
-                          ? `${trialStatus?.license?.email || trialStatus?.license?.username || '3SI 账号'} · 余额 ${trialStatus?.license?.balancePoints ?? 0} 积分${cloudAgentCount > 0 ? ` · 可用 ${cloudAgentCount} 款云端对话模型` : ' · 暂未上架云端对话模型（可在云端后台勾选「云端智能体」模型）'}`
-                          : '登录 3SI 账号即可开箱使用官方云端智能体，无需单独安装本地工具。'}
+                          ? t(
+                              `${trialStatus?.license?.email || trialStatus?.license?.username || '3SI 账号'} · 余额 ${trialStatus?.license?.balancePoints ?? 0} 积分${cloudAgentCount > 0 ? ` · 可用 ${cloudAgentCount} 款云端对话模型` : ' · 暂未上架云端对话模型'}`,
+                              `${trialStatus?.license?.email || trialStatus?.license?.username || '3SI Account'} · Balance: ${trialStatus?.license?.balancePoints ?? 0} pts${cloudAgentCount > 0 ? ` · ${cloudAgentCount} cloud chat models ready` : ' · No cloud chat models active'}`,
+                            )
+                          : t('登录 3SI 账号即可开箱使用官方云端智能体，无需单独安装本地工具。', 'Sign in to 3SI Cloud to use the built-in spatial agent out of the box — no local CLI needed.')}
                       </p>
                     </div>
                     {onOpenCloudAccount && <button type="button" disabled={busy} className={cloudActive ? 'secondary-button' : 'primary-button'}
                       onClick={onOpenCloudAccount}>
-                      {cloudActive ? '管理账号 / 积分' : '登录 3SI 账号'}
+                      {cloudActive ? t('管理账号 / 积分', 'Manage Account / Credits') : t('登录 3SI 账号', 'Sign in to 3SI')}
                     </button>}
                   </div>
                 </section>;
@@ -615,22 +652,22 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                     <strong className="text-sm font-semibold">Codex</strong>
                     <p className="desktop-settings-muted mt-1 text-xs">
                       {preferences.codex?.enabled
-                        ? [preferences.codex.email || '本机 ChatGPT 账号', preferences.codex.plan].filter(Boolean).join(' · ')
-                        : '使用本机 Codex 登录的 ChatGPT 账号'}
+                        ? [preferences.codex.email || t('本机 ChatGPT 账号', 'Local ChatGPT Account'), preferences.codex.plan].filter(Boolean).join(' · ')
+                        : t('使用本机 Codex 登录的 ChatGPT 账号', 'Use your local Codex ChatGPT sign-in')}
                     </p>
                   </div>
                   {preferences.codex?.enabled ? <>
                     <span className={preferences.codex.connected ? 'desktop-status-good text-xs' : 'desktop-settings-muted text-xs'}>
-                      {preferences.codex.connected ? '已连接' : '等待重新检测'}
+                      {preferences.codex.connected ? t('已连接', 'Connected') : t('等待重新检测', 'Pending re-check')}
                     </span>
                     <button type="button" disabled={busy} className="secondary-button"
-                      onClick={() => void run(async () => onSaved(await desktop!.connectCodex()), '已刷新 Codex 账号和额度。')}>刷新额度</button>
+                      onClick={() => void run(async () => onSaved(await desktop!.connectCodex()), t('已刷新 Codex 账号和额度。', 'Refreshed Codex account and quota.'))}>{t('刷新额度', 'Refresh Quota')}</button>
                     <button type="button" disabled={busy} className="secondary-button"
-                      onClick={() => void run(async () => onSaved(await desktop!.disconnectCodex()), '已断开 3SI 中的 Codex 连接。')}>断开连接</button>
+                      onClick={() => void run(async () => onSaved(await desktop!.disconnectCodex()), t('已断开 3SI 中的 Codex 连接。', 'Disconnected Codex from 3SI.'))}>{t('断开连接', 'Disconnect')}</button>
                   </> : <button type="button" disabled={busy} className="primary-button"
-                    onClick={() => void run(async () => onSaved(await desktop!.connectCodex()), '已连接本机 Codex。')}>连接 Codex</button>}
+                    onClick={() => void run(async () => onSaved(await desktop!.connectCodex()), t('已连接本机 Codex。', 'Connected to local Codex.'))}>{t('连接 Codex', 'Connect Codex')}</button>}
                 </div>
-                {preferences.codex?.connected && <AgentQuota agent="Codex" usage={preferences.codex.usage} empty="当前额度暂不可用，可稍后刷新。" />}
+                {preferences.codex?.connected && <AgentQuota agent="Codex" usage={preferences.codex.usage} empty={t('当前额度暂不可用，可稍后刷新。', 'Quota info currently unavailable. Refresh later.')} />}
                 {agentSetup('codex', 'Codex')}
               </section>}
               {page === 'agent' && !commercialMode && <section className="desktop-service-card p-4" id="settings-claude" tabIndex={-1}>
@@ -643,24 +680,24 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                       : claudeLabels[preferences.claude?.state ?? 'unchecked']}</p>
                   </div>
                   {preferences.claude?.state === 'connected' ? <>
-                    <span className="desktop-status-good text-xs">已连接</span>
+                    <span className="desktop-status-good text-xs">{t('已连接', 'Connected')}</span>
                     <button type="button" disabled={busy} className="secondary-button"
-                      onClick={() => void run(() => desktop!.openClaudeUsage())}>查看用量</button>
+                      onClick={() => void run(() => desktop!.openClaudeUsage())}>{t('查看用量', 'View Usage')}</button>
                     <button type="button" disabled={busy} className="secondary-button"
-                      onClick={() => void run(async () => onSaved(await desktop!.detectClaude()))}>重新检测</button>
+                      onClick={() => void run(async () => onSaved(await desktop!.detectClaude()))}>{t('重新检测', 'Re-check')}</button>
                     <button type="button" disabled={busy} className="secondary-button"
-                      onClick={() => void run(async () => onSaved(await desktop!.disconnectClaude()), '已断开 3SI 中的 Claude Code 连接。')}>断开连接</button>
+                      onClick={() => void run(async () => onSaved(await desktop!.disconnectClaude()), t('已断开 3SI 中的 Claude Code 连接。', 'Disconnected Claude Code from 3SI.'))}>{t('断开连接', 'Disconnect')}</button>
                   </> : <>
                     <button type="button" className="primary-button" disabled={busy}
-                      onClick={() => void run(async () => onSaved(await desktop!.detectClaude()))}>连接 Claude Code</button>
+                      onClick={() => void run(async () => onSaved(await desktop!.detectClaude()))}>{t('连接 Claude Code', 'Connect Claude Code')}</button>
                   </>}
                 </div>
                 {preferences.claude?.state === 'connected' && <AgentQuota agent="Claude Code" usage={preferences.claude.usage}
-                  empty="有会话用量数据时会在这里显示，也可打开官方用量页。" />}
+                  empty={t('有会话用量数据时会在这里显示，也可打开官方用量页。', 'Session usage appears here when available, or open the official usage page.')} />}
                 {agentSetup('claude', 'Claude Code')}
               </section>}
               {page === 'agent' && !commercialMode && ([
-                ['codebuddy', '腾讯 CodeBuddy Code', () => desktop!.connectCodeBuddy(), () => desktop!.disconnectCodeBuddy()],
+                ['codebuddy', isEn ? 'Tencent CodeBuddy Code' : '腾讯 CodeBuddy Code', () => desktop!.connectCodeBuddy(), () => desktop!.disconnectCodeBuddy()],
                 ['antigravity', 'Google Antigravity', () => desktop!.connectAntigravity(), () => desktop!.disconnectAntigravity()],
               ] as const).map(([id, name, connect, disconnect]) => {
                 const status = preferences[id];
@@ -668,10 +705,10 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                 const saved = preferences.agentModels?.[id] ?? '';
                 const model = models.some(item => item.id === saved) ? saved : '';
                 const stateLabel = status?.desktopFound && (status.state === 'unchecked' || status.state === 'missing')
-                  ? '已发现 Antigravity 桌面版，需要安装连接组件。'
-                  : status?.state === 'connected' ? [status.version, status.enabled ? '已连接 · ACP' : '已断开连接'].filter(Boolean).join(' · ')
-                    : status?.state === 'unavailable' ? '连接组件未能建立 ACP 会话，请检查版本后重试。'
-                      : status?.state === 'signed-out' ? '已找到连接组件，请在终端登录。'
+                  ? t('已发现 Antigravity 桌面版，需要安装连接组件。', 'Antigravity desktop app detected — install CLI bridge to connect.')
+                  : status?.state === 'connected' ? [status.version, status.enabled ? t('已连接 · ACP', 'Connected · ACP') : t('已断开连接', 'Disconnected')].filter(Boolean).join(' · ')
+                    : status?.state === 'unavailable' ? t('连接组件未能建立 ACP 会话，请检查版本后重试。', 'Failed to start ACP session — check version and retry.')
+                      : status?.state === 'signed-out' ? t('已找到连接组件，请在终端登录。', 'CLI bridge found — please sign in via terminal.')
                         : claudeLabels[status?.state ?? 'unchecked'];
                 return <section className="desktop-service-card p-4" id={`settings-${id}`} tabIndex={-1} key={id}>
                   <div className="flex flex-wrap items-center gap-3">
@@ -681,17 +718,17 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                       <p className="desktop-settings-muted mt-1 text-xs" role="status">{stateLabel}</p>
                     </div>
                     <button type="button" className={status?.enabled ? 'secondary-button' : 'primary-button'} disabled={busy}
-                      onClick={() => void run(async () => onSaved(await connect()))}>{status?.enabled ? '重新检测' : '检测并启用'}</button>
+                      onClick={() => void run(async () => onSaved(await connect()))}>{status?.enabled ? t('重新检测', 'Re-check') : t('检测并启用', 'Detect & Enable')}</button>
                     {status?.enabled && <button type="button" className="secondary-button" disabled={busy}
-                      onClick={() => void run(async () => onSaved(await disconnect()))}>断开连接</button>}
+                      onClick={() => void run(async () => onSaved(await disconnect()))}>{t('断开连接', 'Disconnect')}</button>}
                   </div>
-                  {status?.enabled && models.length > 0 && <label className="field-label mt-3">对话模型
+                  {status?.enabled && models.length > 0 && <label className="field-label mt-3">{t('对话模型', 'Chat Model')}
                     <select className="field-control" value={model} disabled={busy}
                       onChange={event => {
                         const choice = event.currentTarget.value;
                         void run(async () => onSaved(await desktop!.setAgentModel(id, choice)));
                       }}>
-                      <option value="">使用客户端默认模型</option>
+                      <option value="">{t('使用客户端默认模型', 'Use client default model')}</option>
                       {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
                   </label>}
@@ -703,26 +740,26 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                   <FolderOpen size={18} className="desktop-settings-muted shrink-0" />
                   <div className="min-w-0 flex-1">
                     <strong className="text-sm font-semibold">SketchUp 2025</strong>
-                    <p className="desktop-settings-muted mt-1 break-all text-xs">{preferences.sketchUpExecutable || '按路径导入 SKP 所用的安装程序'}</p>
+                    <p className="desktop-settings-muted mt-1 break-all text-xs">{preferences.sketchUpExecutable || t('按路径导入 SKP 所用的安装程序', 'SketchUp executable used for direct .skp import')}</p>
                   </div>
                   <button type="button" className="secondary-button shrink-0" disabled={busy}
-                    onClick={() => void run(async () => onSaved(await desktop!.chooseSketchUp()), '')}>选择程序</button>
+                    onClick={() => void run(async () => onSaved(await desktop!.chooseSketchUp()), '')}>{t('选择程序', 'Select App')}</button>
                 </div>
               </section>}
               {page === 'agent' && !commercialMode && <section className="desktop-service-card">
                 <button type="button" id="settings-agent" disabled={busy} aria-expanded={editing === 'agent'}
                   onClick={() => setEditing(editing === 'agent' ? null : 'agent')} className="desktop-service-trigger">
                   <Bot size={18} className="desktop-settings-muted shrink-0" />
-                  <span className="flex-1"><strong className="block text-sm font-semibold">自有密钥</strong><span className="desktop-settings-muted">OpenAI 兼容助手</span></span>
-                  <span className="desktop-settings-muted">{preferences.services.agent.configured ? '已保存' : '未配置'}</span>
+                  <span className="flex-1"><strong className="block text-sm font-semibold">{t('自有密钥', 'Custom API Key')}</strong><span className="desktop-settings-muted">{t('OpenAI 兼容助手', 'OpenAI-Compatible Agent')}</span></span>
+                  <span className="desktop-settings-muted">{preferences.services.agent.configured ? t('已保存', 'Saved') : t('未配置', 'Not set')}</span>
                 </button>
                 {editing === 'agent' && <ServiceForm saved={preferences.services.agent} busy={busy}
-                  onSave={input => run(async () => onSaved(await desktop!.saveService('agent', input)), '服务设置已保存。')}
-                  onClear={() => void run(async () => onSaved(await desktop!.clearService('agent')), 'API Key 已清除。')} />}
+                  onSave={input => run(async () => onSaved(await desktop!.saveService('agent', input)), t('服务设置已保存。', 'Provider settings saved.'))}
+                  onClear={() => void run(async () => onSaved(await desktop!.clearService('agent')), t('API Key 已清除。', 'API Key cleared.'))} />}
               </section>}
             </div>
           )}
-          <div className={`mt-5 min-h-5 text-xs ${failed ? 'desktop-status-error' : 'desktop-settings-muted'}`} aria-live="polite">{busy ? '正在处理…' : message}</div>
+          <div className={`mt-5 min-h-5 text-xs ${failed ? 'desktop-status-error' : 'desktop-settings-muted'}`} aria-live="polite">{busy ? t('正在处理…', 'Processing…') : message}</div>
           </div>
         </div>
       </div>
@@ -734,20 +771,21 @@ function ServiceForm({ saved, busy, onSave, onClear }: {
   saved: ServiceSettings; busy: boolean;
   onSave(input: { baseUrl: string; model: string; apiKey: string }): Promise<boolean>; onClear(): void;
 }) {
+  const { t } = useI18n();
   const [baseUrl, setBaseUrl] = useState(saved.baseUrl);
   const [model, setModel] = useState(saved.model);
   const [apiKey, setApiKey] = useState('');
   return (
     <form autoComplete="off" className="desktop-service-form" onSubmit={(event) => {
       event.preventDefault();
-      void onSave({ baseUrl, model, apiKey }).then((saved) => { if (saved) setApiKey(''); });
+      void onSave({ baseUrl, model, apiKey }).then((ok) => { if (ok) setApiKey(''); });
     }}>
-      <label className="field-label"><span>服务地址</span><input className="field-control" type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://example.com/v1" required /></label>
-      <label className="field-label"><span>模型</span><input className="field-control" value={model} onChange={(event) => setModel(event.target.value)} required /></label>
-      <label className="field-label"><span>API Key</span><input className="field-control" type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={saved.configured ? `已保存 ····${saved.last4}` : '输入 API Key'} required={!saved.configured} /></label>
+      <label className="field-label"><span>{t('服务地址', 'Base URL')}</span><input className="field-control" type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://example.com/v1" required /></label>
+      <label className="field-label"><span>{t('模型', 'Model ID')}</span><input className="field-control" value={model} onChange={(event) => setModel(event.target.value)} required /></label>
+      <label className="field-label"><span>API Key</span><input className="field-control" type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={saved.configured ? t(`已保存 ····${saved.last4}`, `Saved ····${saved.last4}`) : t('输入 API Key', 'Enter API Key')} required={!saved.configured} /></label>
       <div className="flex justify-end gap-2">
-        {saved.configured && <button type="button" className="secondary-button" disabled={busy} onClick={onClear}>清除 Key</button>}
-        <button type="submit" className="primary-button" disabled={busy}>保存</button>
+        {saved.configured && <button type="button" className="secondary-button" disabled={busy} onClick={onClear}>{t('清除密钥', 'Clear Key')}</button>}
+        <button type="submit" className="primary-button" disabled={busy}>{t('保存', 'Save')}</button>
       </div>
     </form>
   );

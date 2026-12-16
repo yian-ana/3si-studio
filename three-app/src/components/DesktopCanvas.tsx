@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { CanvasEdge, CanvasNode, CanvasView, ImageServiceProfile } from '../types';
 import { choiceKey, modelOptions } from '../lib/imageServices';
+import { tGlobal, useI18n, type Locale } from '../lib/i18n';
 import type { DesktopPreferences, SettingsSection } from './DesktopSettings';
 
 type CanvasType = 'image' | 'text' | 'imageConfig' | 'videoConfig' | 'video' | 'llmConfig' | 'imageCompare';
@@ -10,13 +11,13 @@ type WebWorkflow = { nodes: WebNode[]; edges: WebEdge[]; groups: unknown[]; view
 
 export type DesktopCanvasDocument = { workflow: WebWorkflow; imported: string[] };
 
-const legacyEdges: Record<string, [string, string]> = {
-  'prompt-input': ['promptOrder', '提示词'],
-  'image-input': ['imageOrder', '参考图'],
-  'first-frame': ['imageRole', '首帧'],
-  'workflow-output': ['output', '输出'],
-  'canvas-result': ['default', '连接'],
-};
+function getLegacyEdge(kind: string): [string, string] {
+  if (kind === 'prompt-input') return ['promptOrder', tGlobal('提示词', 'Prompt')];
+  if (kind === 'image-input') return ['imageOrder', tGlobal('参考图', 'Reference')];
+  if (kind === 'first-frame') return ['imageRole', tGlobal('首帧', 'First Frame')];
+  if (kind === 'workflow-output') return ['output', tGlobal('输出', 'Output')];
+  return ['default', tGlobal('连接', 'Link')];
+}
 
 export function mergeDesktopCanvas(
   saved: DesktopCanvasDocument | undefined, nodes: CanvasNode[], edges: CanvasEdge[], view: CanvasView, focusId?: string,
@@ -59,20 +60,21 @@ export function mergeDesktopCanvas(
   const edgeIds = new Set(doc.workflow.edges.map(edge => edge.id));
   const translated = edges.filter(edge => !edgeIds.has(edge.id) && visible.has(edge.source) && visible.has(edge.target)
     && (addedIds.has(edge.source) || addedIds.has(edge.target))).map(edge => {
-    const [type, label] = legacyEdges[edge.kind] ?? ['default', '连接'];
+    const [type, label] = getLegacyEdge(edge.kind);
     return { id: edge.id, source: edge.source, target: edge.target, type, data: { label } };
   });
   return { imported: [...imported], workflow: { ...doc.workflow, nodes: merged, edges: [...doc.workflow.edges, ...translated] } };
 }
 
 type CanvasContext = {
-  projectId: string; name: string; theme: string; saveStatus: string;
+  projectId: string; name: string; theme: string; locale: Locale; saveStatus: string;
   defaults: DesktopPreferences['serviceAssignments']; textModel?: string;
   models: Record<'generate' | 'edit' | 'video', ReturnType<typeof availableModels>>;
   save: (doc: WebWorkflow) => void; focused: () => void;
   settings: (section: SettingsSection) => void; back: () => void;
   selected: (id: string | null) => void; submitting: (value: boolean) => void;
   useStyleReference: (file: File) => Promise<void>;
+  setLocale?: (locale: Locale) => void;
   toggleAgent?: () => void;
   toggleSidebar?: () => void;
   openCommunity?: () => void;
@@ -94,12 +96,13 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
   onOpenCommunity?: () => void;
   onOpenLibrary?: () => void;
 }) {
+  const { locale, setLocale, t } = useI18n();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const sent = useRef<WebWorkflow>();
   const models = useMemo(() => {
     const profiles = [...extraProfiles, ...(preferences?.imageServices ?? [])];
     return { generate: availableModels(profiles, 'generate'), edit: availableModels(profiles, 'edit'), video: availableModels(profiles, 'video') };
-  }, [extraProfiles, preferences?.imageServices]);
+  }, [extraProfiles, locale, preferences?.imageServices]);
   const sync = useCallback(() => {
     const frame = frameRef.current?.contentWindow as (Window & { threesiWebCanvas?: { sync: (context: CanvasContext, doc?: WebWorkflow, focusId?: string) => void } }) | null;
     if (!frame?.threesiWebCanvas) return;
@@ -107,7 +110,7 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
     sent.current = doc.workflow;
     frame.threesiWebCanvas.sync({
       projectId, name, theme: document.body.classList.contains('magic-theme-white') ? 'white' : 'black',
-      saveStatus: status, models, defaults: preferences?.serviceAssignments ?? {},
+      locale, saveStatus: status, models, defaults: preferences?.serviceAssignments ?? {},
       textModel: cloudTextModel || (preferences?.services.agent?.configured ? preferences.services.agent.model : undefined),
       save(workflow) {
         const copy = structuredClone(workflow);
@@ -115,9 +118,9 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
         onChange({ imported: doc.imported, workflow: copy });
       },
       focused: onFocused, settings: onSettings, back: onBack, selected: onSelect, submitting: onSubmitting,
-      useStyleReference: onUseStyleReference, toggleAgent: onToggleAgent, toggleSidebar: onToggleSidebar, openCommunity: onOpenCommunity, openLibrary: onOpenLibrary,
+      useStyleReference: onUseStyleReference, setLocale, toggleAgent: onToggleAgent, toggleSidebar: onToggleSidebar, openCommunity: onOpenCommunity, openLibrary: onOpenLibrary,
     }, changed ? doc.workflow : undefined, visible ? focusId : undefined);
-  }, [cloudTextModel, doc, focusId, models, name, onBack, onChange, onFocused, onOpenCommunity, onOpenLibrary, onSelect, onSettings, onSubmitting, onToggleAgent, onToggleSidebar, onUseStyleReference, preferences, projectId, status, visible]);
+  }, [cloudTextModel, doc, focusId, locale, models, name, onBack, onChange, onFocused, onOpenCommunity, onOpenLibrary, onSelect, onSettings, onSubmitting, onToggleAgent, onToggleSidebar, onUseStyleReference, preferences, projectId, setLocale, status, visible]);
   useEffect(sync, [sync]);
   useEffect(() => {
     const observer = new MutationObserver(sync);
@@ -125,5 +128,5 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
     return () => observer.disconnect();
   }, [sync]);
   return <iframe ref={frameRef} className="fixed inset-0 z-40 h-full w-full border-0 bg-[var(--desktop-surface)]"
-    title="无限画布" src="/desktop-canvas/" hidden={!visible} onLoad={sync} />;
+    title={t('无限画布', 'Infinite Canvas')} src="/desktop-canvas/" hidden={!visible} onLoad={sync} />;
 }

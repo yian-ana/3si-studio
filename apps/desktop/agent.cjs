@@ -202,7 +202,10 @@ async function agentCompletion(body, service, signal, fetchImpl = fetch) {
   if (attachments.length) throw invalid('请连接本机 Codex 后再使用智能体导入附件。');
   try {
     const skillPrompt = typeof body.skillPrompt === 'string' ? body.skillPrompt.trim().slice(0, 4000) : '';
-    const systemPrompt = skillPrompt ? `${instructions}\n\n当前启用技能说明：\n${skillPrompt}` : instructions;
+    const langHint = body.locale === 'en'
+      ? '\n\nIMPORTANT: The user interface is currently in English. Reply concisely in English (and write annotate_live_viewport objectName labels in concise English unless the user explicitly writes in Chinese).'
+      : '';
+    const systemPrompt = (skillPrompt ? `${instructions}\n\n当前启用技能说明：\n${skillPrompt}` : instructions) + langHint;
     const response = await fetchImpl(service.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST', redirect: 'error', signal,
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + service.apiKey.replace(/^Bearer\s+/i, '') },
