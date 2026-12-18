@@ -68,10 +68,15 @@
     "参考图": "Reference",
     "参考图 1": "Reference 1",
     "参考图 2": "Reference 2",
+    "参考图 3": "Reference 3",
+    "参考图 4": "Reference 4",
     "输入参考图": "Input Reference",
     "首帧": "First Frame",
     "尾帧": "Last Frame",
+    "首尾帧": "First / Last Frame",
+    "全能参考": "Omni Reference",
     "运镜视频": "Motion Video",
+    "白模/参考视频": "White-Model / Ref Video",
     "运镜参考": "Motion Ref",
     "输出": "Output",
     "连接": "Link",
@@ -97,12 +102,14 @@
     // Node Controls & Buttons
     "图生图": "Img2Img",
     "图生视频": "Img2Video",
+    "模式": "Mode",
     "模型": "Model",
     "画质": "Quality",
     "尺寸": "Size / Ratio",
     "比例": "Aspect Ratio",
     "分辨率": "Resolution",
     "时长": "Duration",
+    "自动": "Auto",
     "跟随首帧": "Match First Frame",
     "跟随原图": "Match Source",
     "跟随默认设置": "Use Default Model",
@@ -228,6 +235,26 @@
     "把 ComfyUI .json 文件放进该目录，或点上方「去公社获取」保存到本地后即可在此一键导入画布。": "Drop ComfyUI .json files into that folder, or save workflows from Community to import onto the canvas in one click.",
     "· 提示词": "· Prompt",
     "· 输入参考图": "· Input Reference",
+    "内置工作流": "Built-in Workflows",
+    "彩平图快捷工作流": "Colored Floor Plan Workflow",
+    "平面布局图（锁结构）+ 风格参考图 → AI 自动拆解可编辑 JSON → 高清彩平图生成": "Floor Plan (Lock Layout) + Style Ref → Editable JSON Analysis → HD Colored Floor Plan",
+    "平面布局图（锁结构）": "Floor Plan (Lock Layout)",
+    "风格参考图（提风格）": "Style Reference",
+    "补充要求（可选）": "Extra Notes (Optional)",
+    "彩平图参考分析": "Floor Plan Style Analyzer",
+    "彩平图生成": "Colored Floor Plan Gen",
+    "平面图": "Floor Plan",
+    "补充要求": "Notes",
+    "结构锁定图": "Layout Lock",
+    "风格参考图": "Style Ref",
+    "彩平 JSON 参数": "Floor Plan JSON",
+    "分析并生成 JSON": "Analyze & Generate JSON",
+    "点击下方按钮分析两张参考图，将在此生成可编辑的彩平 JSON 参数…": "Click below to analyze both images and generate editable floor plan JSON parameters…",
+    "等待执行后输出优化后的提示词（可直接编辑）。": "Run node to generate editable prompt output.",
+    "请先在左侧两张图片节点中分别放入「平面布局图」和「风格参考图」": "Please drop both a Floor Plan image and a Style Reference image into the two left nodes first",
+    "正在分析平面图与参考图风格...": "Analyzing floor plan and style reference…",
+    "彩平 JSON 参数已生成，可检查微调后出图": "Floor plan JSON ready — review/edit and click Generate Image",
+    "已添加「彩平图快捷工作流」，请分别拖入平面图和参考图": "Added Colored Floor Plan Workflow — drop your floor plan & style reference images",
     "未识别到有效的 ComfyUI 工作流节点。": "No valid ComfyUI workflow nodes detected.",
 
     // Default Sample Prompt Content & Common Toasts
@@ -396,6 +423,44 @@
     "把 ComfyUI .json 文件放进该目录，或点上方「去公社获取」保存到本地后即可在此一键导入画布。": "Drop ComfyUI .json files into that folder, or save workflows from Community to import onto the canvas in one click.",
     "· 提示词": "· Prompt",
     "· 输入参考图": "· Input Reference",
+    "内置工作流": "Built-in Workflows",
+    "彩平图快捷工作流": "Colored Floor Plan Workflow",
+    "平面布局图（锁结构）+ 风格参考图 → AI 自动拆解可编辑 JSON → 高清彩平图生成": "Floor Plan (Lock Layout) + Style Ref → Editable JSON Analysis → HD Colored Floor Plan",
+    "平面布局图（锁结构）": "Floor Plan (Lock Layout)",
+    "风格参考图（提风格）": "Style Reference",
+    "补充要求（可选）": "Extra Notes (Optional)",
+    "彩平图参考分析": "Floor Plan Style Analyzer",
+    "彩平图生成": "Colored Floor Plan Gen",
+    "平面图": "Floor Plan",
+    "补充要求": "Notes",
+    "结构锁定图": "Layout Lock",
+    "风格参考图": "Style Ref",
+    "彩平 JSON 参数": "Floor Plan JSON",
+    "分析并生成 JSON": "Analyze & Generate JSON",
+    "点击下方按钮分析两张参考图，将在此生成可编辑的彩平 JSON 参数…": "Click below to analyze both images and generate editable floor plan JSON parameters…",
+    "等待执行后输出优化后的提示词（可直接编辑）。": "Run node to generate editable prompt output.",
+    "请先在左侧两张图片节点中分别放入「平面布局图」和「风格参考图」": "Please drop both a Floor Plan image and a Style Reference image into the two left nodes first",
+    "正在分析平面图与参考图风格...": "Analyzing floor plan and style reference…",
+    "彩平 JSON 参数已生成，可检查微调后出图": "Floor plan JSON ready — review/edit and click Generate Image",
+    "已添加「彩平图快捷工作流」，请分别拖入平面图和参考图": "Added Colored Floor Plan Workflow — drop your floor plan & style reference images",
+    "已添加「彩平图工作流」面板": "Added Colored Floor Plan panel",
+    "彩平图工作流": "Colored Floor Plan",
+    "彩平图成品": "Colored Floor Plan Output",
+    "+ 平面布局图": "+ Floor Plan",
+    "+ 风格参考图": "+ Style Reference",
+    "点击或拖入（锁结构）": "Click or drop (Lock Layout)",
+    "点击或拖入（提风格）": "Click or drop (Style Ref)",
+    "平面图": "Plan",
+    "生图模型": "Image Model",
+    "补充要求（可选，如：客厅偏暖木、去掉浴缸）": "Optional notes (e.g. warm oak living room, remove bathtub)",
+    "① 分析风格提示词": "① Analyze Style Prompt",
+    "① 分析生成提示词": "① Analyze & Build Prompt",
+    "分析中...": "Analyzing…",
+    "② 生成彩平图": "② Generate Floor Plan",
+    "生成中...": "Generating…",
+    "点击上方「① 分析风格提示词」后，可在此检查或微调再出图…": "Click '① Analyze Style Prompt' above, review or edit here, then generate…",
+    "首尾帧模式不支持连接视频，请先切换为「全能参考」模式": "First / Last Frame mode does not accept video input — switch to Omni Reference first",
+    "请先连接一张图片作为首帧。": "Please connect an image as the first frame first.",
   };
 
   const PATTERN_RULES = [
@@ -405,11 +470,12 @@
     [/^生成图片\s*·\s*(\d+)\s*积分$/, (_, pts) => `Generate Image · ${pts} pts`],
     [/^重新生成\s*·\s*(\d+)\s*积分$/, (_, pts) => `Regenerate · ${pts} pts`],
     [/^生成视频\s*·\s*(\d+)\s*积分$/, (_, pts) => `Generate Video · ${pts} pts`],
-    [/^提示词\s+([✓\-0-9]+)$/, (_, v) => `Prompt ${v}`],
-    [/^参考图\s+([✓\-0-9]+)$/, (_, v) => `Refs ${v}`],
+    [/^提示词\s+(.+)$/, (_, v) => `Prompt ${v === "可选" ? "Opt" : v}`],
+    [/^参考图\s+([✓\-0-9/]+)$/, (_, v) => `Refs ${v}`],
     [/^已连接参考图[：:]\s*(\d+)\/(\d+)$/, (_, a, b) => `Refs: ${a}/${b}`],
     [/^首帧\s+([✓\-0-9]+)$/, (_, v) => `First Frame ${v}`],
     [/^尾帧\s+(.+)$/, (_, v) => `Last Frame ${v === "可选" ? "Opt" : v}`],
+    [/^白模\/参考视频\s+(.+)$/, (_, v) => `White-Model / Ref Video ${v === "可选" ? "Opt" : v}`],
     [/^运镜视频\s+(.+)$/, (_, v) => `Motion Video ${v === "可选" ? "Opt" : v}`],
     [/^连接图片\s*([AB])$/, (_, s) => `Connect Image ${s}`],
     [/^图片\s*([AB])$/, (_, s) => `Image ${s}`],
@@ -440,6 +506,7 @@
     [/^·\s*保存为相同尺寸的新图片$/, () => "· Saves as a new image node at original resolution"],
     [/^未配置\s*(.*)$/, (_, env) => `Not configured${env ? ` (${env})` : ""}`],
     [/^ComfyUI 工作流[：:]\s*(.+?)(?:（共\s*(\d+)\s*个节点）)?$/, (_, name, count) => count ? `ComfyUI Workflow: ${name} (${count} nodes)` : `ComfyUI Workflow: ${name}`],
+    [/^已连图片\s*(\d+)(?:\/(\d+))?$/, (_, n, total) => total ? `Images ${n}/${total}` : `Images ${n}`],
     [/^已导入 ComfyUI 工作流「(.+?)」（识别\s*(.+?)）$/, (_, name, detail) => `Imported ComfyUI workflow "${name}" (${detail})`],
     [/^已配置\s*(\d+)\/(\d+)\s*个服务$/, (_, a, b) => `${a}/${b} services configured`],
     [/^已配置\s*(.+)$/, (_, rest) => `Configured ${translateText(rest)}`],
@@ -583,13 +650,20 @@
 
   let scheduled = false;
   let applying = false;
+  let activeObserver = null;
+  let hasTranslatedToEn = currentLocale === "en";
   const pendingRoots = new Set();
 
   function flushTranslations() {
     scheduled = false;
     if (applying) return;
+    if (currentLocale !== "en" && !hasTranslatedToEn) {
+      pendingRoots.clear();
+      return;
+    }
     applying = true;
     try {
+      if (currentLocale === "en") hasTranslatedToEn = true;
       if (pendingRoots.has(document.body) || pendingRoots.size > 40) {
         pendingRoots.clear();
         if (document.body) translateSubtree(document.body);
@@ -609,12 +683,14 @@
         if (document.title !== nextTitle) document.title = nextTitle;
       }
     } finally {
+      if (activeObserver) activeObserver.takeRecords();
       applying = false;
     }
   }
 
   function scheduleTranslate(target) {
     if (applying) return;
+    if (currentLocale !== "en" && !hasTranslatedToEn) return;
     pendingRoots.add(target || document.body);
     if (!scheduled) {
       scheduled = true;
@@ -625,11 +701,12 @@
   function updateLangToggleButton(btn) {
     if (!btn) return;
     const isEn = currentLocale === "en";
+    const nextLabel = isEn ? "中文" : "EN";
     const labelSpan = btn.querySelector("[data-lang-label]");
-    if (labelSpan) labelSpan.textContent = isEn ? "中文" : "EN";
+    if (labelSpan && labelSpan.textContent !== nextLabel) labelSpan.textContent = nextLabel;
     const tip = isEn ? "Switch to Chinese (切换为中文)" : "Switch to English";
-    btn.setAttribute("title", tip);
-    btn.setAttribute("aria-label", tip);
+    if (btn.getAttribute("title") !== tip) btn.setAttribute("title", tip);
+    if (btn.getAttribute("aria-label") !== tip) btn.setAttribute("aria-label", tip);
   }
 
   function setLocale(next, opts) {
@@ -673,9 +750,13 @@
 
   function startObserver() {
     document.documentElement.lang = currentLocale === "en" ? "en" : "zh-CN";
-    translateSubtree(document.body);
+    if (currentLocale === "en") {
+      hasTranslatedToEn = true;
+      translateSubtree(document.body);
+    }
     const observer = new MutationObserver((mutations) => {
       if (applying) return;
+      if (currentLocale !== "en" && !hasTranslatedToEn) return;
       for (let i = 0; i < mutations.length; i += 1) {
         const m = mutations[i];
         if (m.type === "characterData") {
@@ -689,6 +770,7 @@
         }
       }
     });
+    activeObserver = observer;
     observer.observe(document.body, {
       subtree: true,
       childList: true,

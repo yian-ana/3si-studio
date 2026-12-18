@@ -3,9 +3,11 @@ const { createReadStream } = require('node:fs');
 const { mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const { openProjectLibrary } = require('./project-library.cjs');
-const { agentCompletion } = require('./agent.cjs');
+const { agentCompletion, tools: agentTools, instructions: agentInstructions } = require('./agent.cjs');
 const { importNativeSkp, validateModelEdges, cleanAbandonedImports } = require('./native-skp.cjs');
 const { generateCanvasImage, generateOpenAiImage, magiBaseUrl } = require('./image-services.cjs');
 const { getThreePromptUiCatalog } = require('./prompt-ui-catalog.cjs');
@@ -294,24 +296,54 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
 
   const RESOURCE_CATEGORIES = new Set(['texture', 'furniture', 'style', 'environment', 'prompt_snippet']);
 
-  async function listLocalLibrary(category) {
+  function resolveLibraryDirs(scopedRef, projectId) {
+    if (!projectId) {
+      return {
+        indexFile: libraryFile,
+        filesDir: libraryFilesDir,
+        legacyIndex: legacyLibraryFile,
+        legacyFiles: legacyLibraryFilesDir,
+        mediaQuery: '',
+        scope: 'global',
+      };
+    }
+    if (!/^[\w-]{1,128}$/.test(String(projectId))) throw httpError(400, '项目 ID 格式无效。');
+    const pFolder = scopedRef.projectFolder(String(projectId));
+    const dir = path.resolve(pFolder) === path.resolve(folder)
+      ? path.join(folder, 'project-library', 'projects', String(projectId), 'library')
+      : path.join(pFolder, 'library');
+    return {
+      indexFile: path.join(dir, 'index.json'),
+      filesDir: path.join(dir, 'files'),
+      legacyIndex: null,
+      legacyFiles: null,
+      mediaQuery: `?projectId=${encodeURIComponent(String(projectId))}`,
+      scope: 'project',
+    };
+  }
+
+  async function listLocalLibrary(category, scopedRef = null, projectId = '') {
     await ensureStudioDirs();
-    let items = await readJsonFile(libraryFile, []);
-    if (!items.length) {
-      const legacy = await readJsonFile(legacyLibraryFile, []);
+    const dirs = resolveLibraryDirs(scopedRef, projectId);
+    let items = await readJsonFile(dirs.indexFile, []);
+    if (!items.length && dirs.legacyIndex) {
+      const legacy = await readJsonFile(dirs.legacyIndex, []);
       if (legacy.length) items = legacy;
     }
     const filtered = category && RESOURCE_CATEGORIES.has(category) ? items.filter(i => i.category === category) : items;
     return filtered.map(({ fileName, ...rest }) => ({
       ...rest,
-      ...(fileName ? { imageUrl: `/api/desktop/library/media/${fileName}` } : {}),
+      scope: dirs.scope,
+      ...(fileName ? { imageUrl: `/api/desktop/library/media/${fileName}${dirs.mediaQuery}` } : {}),
     }));
   }
 
-  async function saveLocalLibraryItem(input) {
+  async function saveLocalLibraryItem(input, scopedRef = null) {
+    const projectId = typeof input?.projectId === 'string' ? input.projectId.trim() : '';
+    const dirs = resolveLibraryDirs(scopedRef, projectId);
     const name = String(input?.name || '').trim().slice(0, 100);
     if (!name) throw httpError(400, '请填写资源名称。');
-    const category = RESOURCE_CATEGORIES.has(input?.category) ? input.category : 'style';
+    const category = RESOURCE_CATEGORIES.has(input?.category) ? input.category : 'texture';
     const promptText = String(input?.promptText || '').trim().slice(0, 4000);
     let fileName = '';
     if (typeof input?.imageDataUrl === 'string' && input.imageDataUrl.trim()) {
@@ -320,12 +352,13 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       const bytes = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
       if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw httpError(400, '资源图片超过 10 MB 限制。');
       const ext = match[1].toLowerCase() === 'image/png' ? 'png' : match[1].toLowerCase() === 'image/webp' ? 'webp' : 'jpg';
-      await mkdir(libraryFilesDir, { recursive: true });
+      await mkdir(dirs.filesDir, { recursive: true });
       fileName = `${randomUUID()}.${ext}`;
-      await writeFile(path.join(libraryFilesDir, fileName), bytes);
+      await writeFile(path.join(dirs.filesDir, fileName), bytes);
     }
     if (!fileName && !promptText) throw httpError(400, '请上传一张参考图，或填写常用提示词内容。');
-    const items = await readJsonFile(libraryFile, []);
+    await mkdir(path.dirname(dirs.indexFile), { recursive: true });
+    const items = await readJsonFile(dirs.indexFile, []);
     const record = {
       id: randomUUID(),
       category,
@@ -336,18 +369,19 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       createdAt: new Date().toISOString(),
     };
     items.unshift(record);
-    await writeJsonFile(libraryFile, items);
+    await writeJsonFile(dirs.indexFile, items);
     const { fileName: fn, ...rest } = record;
-    return { ...rest, ...(fn ? { imageUrl: `/api/desktop/library/media/${fn}` } : {}) };
+    return { ...rest, scope: dirs.scope, ...(fn ? { imageUrl: `/api/desktop/library/media/${fn}${dirs.mediaQuery}` } : {}) };
   }
 
-  async function deleteLocalLibraryItem(id) {
-    const items = await readJsonFile(libraryFile, []);
+  async function deleteLocalLibraryItem(id, scopedRef = null, projectId = '') {
+    const dirs = resolveLibraryDirs(scopedRef, projectId);
+    const items = await readJsonFile(dirs.indexFile, []);
     const target = items.find(i => i.id === id);
     const next = items.filter(i => i.id !== id);
-    await writeJsonFile(libraryFile, next);
+    await writeJsonFile(dirs.indexFile, next);
     if (target?.fileName) {
-      await unlink(path.join(libraryFilesDir, target.fileName)).catch(() => {});
+      await unlink(path.join(dirs.filesDir, target.fileName)).catch(() => {});
     }
     return { ok: true };
   }
@@ -390,7 +424,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           const { projectId, ...request } = payload;
           return trial.generate({ ...request, model: payload.serviceChoice.model }, signal);
         }
-        await trial?.requireActive();
+        if (requireLoginGate) await trial?.requireActive();
       }
       const canvas = kind === 'canvas';
       if (canvas && !['generate', 'edit'].includes(payload.operation)) throw httpError(400, '画布操作无效。');
@@ -643,23 +677,26 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         }
       }
       case 'POST /api/agent/chat': {
-        const body = await readJson(req, 10 * 1024 * 1024);
-        const libraryImport = body.projectId === null && body.attachments?.length === 1 && body.attachments[0]?.kind === 'sketchUp';
-        if (!libraryImport && (!body.projectId || db.loadProject(user, body.projectId)?.kind !== '3d')) {
-          throw httpError(404, '请先打开一个 3D 项目。');
+        const body = await readJson(req, 16 * 1024 * 1024);
+        if (body.projectId && db.loadProject(user, body.projectId)?.kind !== '3d') {
+          throw httpError(404, '项目不存在或尚未打开。');
         }
         const abort = new AbortController();
         const onClose = () => { if (!res.writableEnded) abort.abort(); };
         res.once('close', onClose);
         try {
-          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(120000)]);
+          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(240000)]);
           if (commercialMode && body.provider && body.provider !== 'cloud') {
             throw httpError(403, '正式版仅支持 3SI 官方云端智能体。');
           }
           const provider = commercialMode ? 'cloud' : (body.provider ?? (getCodex() ? 'codex' : 'custom'));
           if (provider === 'cloud') {
             if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
-            return json(res, await trial.agentChat(body, signal));
+            return json(res, await trial.agentChat({
+              ...body,
+              tools: agentTools,
+              systemInstructions: agentInstructions,
+            }, signal));
           }
           if (provider === 'custom') return json(res, await agentCompletion(body, await getService('agent'), signal, fetchImpl));
           const localAgents = { codex: getCodex, claude: getClaude, codebuddy: getCodeBuddy, antigravity: getAntigravity };
@@ -672,6 +709,101 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         } finally {
           res.off('close', onClose);
         }
+      }
+      case 'POST /api/agent/find-files': {
+        const body = await readJson(req, 16_384);
+        const rawDir = String(body.directory || '').trim().replace(/^["']|["']$/g, '');
+        if (!rawDir) throw httpError(400, '请提供要查找的文件夹路径。');
+        const home = os.homedir();
+        const aliasMap = new Map([
+          ['桌面', path.join(home, 'Desktop')], ['desktop', path.join(home, 'Desktop')],
+          ['文档', path.join(home, 'Documents')], ['documents', path.join(home, 'Documents')],
+          ['下载', path.join(home, 'Downloads')], ['downloads', path.join(home, 'Downloads')],
+        ]);
+        const resolvedDir = aliasMap.get(rawDir.toLowerCase()) || path.resolve(rawDir);
+        const info = await stat(resolvedDir).catch(() => null);
+        if (!info || !info.isDirectory()) throw httpError(404, `找不到文件夹：${resolvedDir}`);
+        const keyword = String(body.keyword || '').trim().toLowerCase();
+        const rawExts = Array.isArray(body.extensions) && body.extensions.length
+          ? body.extensions
+          : ['.skp', '.glb', '.png', '.jpg', '.jpeg', '.webp'];
+        const exts = new Set(rawExts.map((e) => {
+          const s = String(e || '').trim().toLowerCase();
+          return s.startsWith('.') ? s : `.${s}`;
+        }).filter((s) => /^\.[a-z0-9]{1,8}$/.test(s)));
+        const skipDirs = new Set(['node_modules', '.git', '$recycle.bin', 'system volume information', 'windows', 'program files', 'program files (x86)']);
+        const matches = [];
+        let scanned = 0;
+        const queue = [{ dir: resolvedDir, depth: 0 }];
+        while (queue.length && scanned < 2000 && matches.length < 30) {
+          const current = queue.shift();
+          let entries;
+          try { entries = await readdir(current.dir, { withFileTypes: true }); } catch { continue; }
+          for (const entry of entries) {
+            scanned += 1;
+            if (scanned > 2000 || matches.length >= 30) break;
+            const fullPath = path.join(current.dir, entry.name);
+            if (entry.isDirectory()) {
+              if (current.depth < 4 && !skipDirs.has(entry.name.toLowerCase())) {
+                queue.push({ dir: fullPath, depth: current.depth + 1 });
+              }
+            } else if (entry.isFile()) {
+              const ext = path.extname(entry.name).toLowerCase();
+              if (exts.size && !exts.has(ext)) continue;
+              if (keyword && !entry.name.toLowerCase().includes(keyword) && !fullPath.toLowerCase().includes(keyword)) continue;
+              const fstat = await stat(fullPath).catch(() => null);
+              matches.push({
+                name: entry.name,
+                path: fullPath,
+                ext,
+                size: fstat?.size || 0,
+                modifiedAt: fstat?.mtime ? fstat.mtime.toISOString() : '',
+              });
+            }
+          }
+        }
+        return json(res, { ok: true, directory: resolvedDir, count: matches.length, matches });
+      }
+      case 'POST /api/agent/read-local-file': {
+        const body = await readJson(req, 16_384);
+        const filePath = path.resolve(String(body.filePath || '').trim().replace(/^["']|["']$/g, ''));
+        const ext = path.extname(filePath).toLowerCase();
+        const allowedMime = {
+          '.glb': 'model/gltf-binary',
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+        };
+        if (!Object.hasOwn(allowedMime, ext)) throw httpError(400, '仅支持读取 .glb 模型或图片文件。');
+        const fstat = await stat(filePath).catch(() => null);
+        if (!fstat || !fstat.isFile()) throw httpError(404, `找不到文件：${filePath}`);
+        if (fstat.size > 200 * 1024 * 1024) throw httpError(413, '文件超过 200 MB 大小限制。');
+        res.writeHead(200, {
+          'Content-Type': allowedMime[ext],
+          'Content-Length': String(fstat.size),
+          'Cache-Control': 'no-store',
+        });
+        await pipeline(createReadStream(filePath), res);
+        return;
+      }
+      case 'POST /api/agent/open-local-path': {
+        const body = await readJson(req, 16_384);
+        const rawPath = String(body.path || '').trim().replace(/^["']|["']$/g, '');
+        if (!rawPath) throw httpError(400, '请提供要打开的本机路径。');
+        const home = os.homedir();
+        const aliasMap = new Map([
+          ['桌面', path.join(home, 'Desktop')], ['desktop', path.join(home, 'Desktop')],
+          ['文档', path.join(home, 'Documents')], ['documents', path.join(home, 'Documents')],
+          ['下载', path.join(home, 'Downloads')], ['downloads', path.join(home, 'Downloads')],
+        ]);
+        const resolved = aliasMap.get(rawPath.toLowerCase()) || path.resolve(rawPath);
+        const info = await stat(resolved).catch(() => null);
+        if (!info) throw httpError(404, `找不到路径：${resolved}`);
+        const args = info.isDirectory() ? [resolved] : [`/select,${resolved}`];
+        const child = spawn('explorer.exe', args, { detached: true, stdio: 'ignore' });
+        child.unref();
+        return json(res, { ok: true, path: resolved, kind: info.isDirectory() ? 'directory' : 'file' });
       }
       case 'GET /api/auth/me':
         return json(res, { authenticated: true, user });
@@ -830,21 +962,49 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         }, 201);
       }
       case 'POST /api/3d/canvas/polish': {
-        const body = await readJson(req, 60_000);
+        const body = await readJson(req, 12 * 1024 * 1024);
         if (!body.projectId || db.loadProject(user, body.projectId)?.kind !== '3d') throw httpError(404, '项目不存在。');
+        const mode = body.mode === 'floorplan_analyze' ? 'floorplan_analyze' : 'polish';
         const prompt = typeof body.text === 'string' ? body.text.trim() : '';
-        if (!prompt || prompt.length > 12000) throw httpError(400, '请输入有效的提示词。');
+        const rawImages = Array.isArray(body.images)
+          ? body.images.filter((img) => typeof img === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(img) && img.length <= 4_000_000).slice(0, 2)
+          : [];
+        if (mode !== 'floorplan_analyze' && (!prompt || prompt.length > 12000)) throw httpError(400, '请输入有效的提示词。');
+        if (mode === 'floorplan_analyze' && rawImages.length < 2) {
+          throw httpError(400, '请先在左侧两张图片节点中分别放入「平面布局图」和「风格参考图」。');
+        }
+
+        const floorplanSystemPrompt = [
+          '你是室内设计彩色平面图的“参考图分析与提示词整理助手”。不要生成图片，不要调用任何工具，直接输出合法的纯 JSON 对象（不要加 Markdown 代码块包裹）。',
+          '输入图像角色：图一（当前视口）是原始平面布局图（结构锁定图）；图二（空间风格参考图）是视觉参考图（只提取风格、色彩、材质、光影和表现手法，绝不复制户型结构）。',
+          '最高优先级规则：',
+          '- 严格保留图一的墙体、门窗、房间边界、家具位置、尺寸线、数字、文字标注与整体比例；',
+          '- 禁止编造图二不存在的颜色、材质或光效；若图二有人物，只提炼色彩/光感/氛围，禁止人物进入彩平图；',
+          '- 输出 JSON 必须包含字段：reference_type（彩平图/实景照片/材质图/氛围图）、reference_summary（一句话总结风格特征）、generation_instructions（含 output_type、structure_lock、visual_rules、text_and_dimension_rules、negative_rules）。',
+        ].join('\n');
+
+        const userText = mode === 'floorplan_analyze'
+          ? `请分析附带的两张图片（图一为平面布局图，图二为风格参考图），按规则输出可供图像模型直接使用的结构化 JSON 生成参数。${prompt ? `\n用户补充要求：${prompt}` : ''}`
+          : (rawImages.length
+            ? `请结合附带参考图润色或生成以下提示词，保留原意和关键约束，保持与原提示词相同的语言（若输入为英文则输出英文，若输入为中文则输出中文），不要调用任何工具，直接输出纯文本结果：\n\n${prompt}`
+            : `请润色以下图片或视频生成提示词，保留原意和关键约束，保持与原提示词相同的语言（若输入为英文则输出英文，若输入为中文则输出中文），不要调用任何工具，直接输出润色后的纯文本提示词：\n\n${prompt}`);
+
         if (trial) {
           const st = await trial.status();
           const cloudAgentModel = st?.license?.state === 'active'
             ? (st.models ?? []).find(m => Array.isArray(m.purposes) && m.purposes.includes('agent'))
             : null;
           if (cloudAgentModel) {
+            const cloudImages = {};
+            if (rawImages[0]) cloudImages.viewport = rawImages[0];
+            if (rawImages[1]) cloudImages.styleReference = rawImages[1];
             const reply = await trial.agentChat({
               model: cloudAgentModel.id,
+              ...(mode === 'floorplan_analyze' ? { skillPrompt: floorplanSystemPrompt } : {}),
+              ...(Object.keys(cloudImages).length ? { images: cloudImages } : {}),
               messages: [{
                 role: 'user',
-                content: '请润色以下图片或视频生成提示词，保留原意和关键约束，保持与原提示词相同的语言（若输入为英文则输出英文，若输入为中文则输出中文），不要调用任何工具，直接输出润色后的纯文本提示词：\n\n' + prompt,
+                content: userText,
               }],
               context: {},
             }, AbortSignal.timeout(90_000));
@@ -859,12 +1019,23 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const service = await getService('agent');
         if (!service?.apiKey) throw httpError(409, '请先在设置中配置自有密钥的文本模型。');
         try {
+          const userContent = rawImages.length
+            ? [
+              { type: 'text', text: userText },
+              ...rawImages.map((url) => ({ type: 'image_url', image_url: { url } })),
+            ]
+            : prompt;
           const reply = await fetchImpl(service.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
             method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + service.apiKey },
             body: JSON.stringify({ model: service.model, messages: [
-              { role: 'system', content: '润色图片或视频生成提示词，保留原意和关键约束，保持与原提示词相同的语言（若输入为英文则输出英文，若输入为中文则输出中文），直接输出润色后的提示词。' },
-              { role: 'user', content: prompt },
+              {
+                role: 'system',
+                content: mode === 'floorplan_analyze'
+                  ? floorplanSystemPrompt
+                  : '润色图片或视频生成提示词，保留原意和关键约束，保持与原提示词相同的语言（若输入为英文则输出英文，若输入为中文则输出中文），直接输出润色后的提示词。',
+              },
+              { role: 'user', content: userContent },
             ] }),
           });
           if (!reply.ok) throw httpError(502, `文本服务返回 HTTP ${reply.status}，请检查模型和 API Key。`);
@@ -920,18 +1091,22 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
     }
 
     if (pathname === '/api/desktop/library' && req.method === 'GET') {
-      const cat = new URL(req.url, 'http://127.0.0.1').searchParams.get('category') || undefined;
-      return json(res, { items: await listLocalLibrary(cat) });
+      const sp = new URL(req.url, 'http://127.0.0.1').searchParams;
+      const cat = sp.get('category') || undefined;
+      const pid = sp.get('projectId') || '';
+      return json(res, { items: await listLocalLibrary(cat, scoped, pid) });
     }
     if (pathname === '/api/desktop/library' && req.method === 'POST') {
-      return json(res, { item: await saveLocalLibraryItem(await readJson(req, 15 * 1024 * 1024)) }, 201);
+      return json(res, { item: await saveLocalLibraryItem(await readJson(req, 15 * 1024 * 1024), scoped) }, 201);
     }
     const libMediaMatch = pathname.match(/^\/api\/desktop\/library\/media\/([a-z0-9-]+\.(?:png|jpg|webp))$/i);
     if (libMediaMatch && req.method === 'GET') {
-      let file = path.join(libraryFilesDir, libMediaMatch[1]);
+      const pid = new URL(req.url, 'http://127.0.0.1').searchParams.get('projectId') || '';
+      const dirs = resolveLibraryDirs(scoped, pid);
+      let file = path.join(dirs.filesDir, libMediaMatch[1]);
       let info = await stat(file).catch(() => null);
-      if (!info?.isFile()) {
-        file = path.join(legacyLibraryFilesDir, libMediaMatch[1]);
+      if (!info?.isFile() && dirs.legacyFiles) {
+        file = path.join(dirs.legacyFiles, libMediaMatch[1]);
         info = await stat(file).catch(() => null);
       }
       if (!info?.isFile()) throw httpError(404, '资源图片不存在。');
@@ -943,7 +1118,8 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
     }
     const libDelMatch = pathname.match(/^\/api\/desktop\/library\/([^/]+)$/);
     if (libDelMatch && req.method === 'DELETE') {
-      return json(res, await deleteLocalLibraryItem(decodeURIComponent(libDelMatch[1])));
+      const pid = new URL(req.url, 'http://127.0.0.1').searchParams.get('projectId') || '';
+      return json(res, await deleteLocalLibraryItem(decodeURIComponent(libDelMatch[1]), scoped, pid));
     }
 
     if (pathname === '/api/community/posts' && req.method === 'GET') {
@@ -992,7 +1168,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       const id = decodeURIComponent(project[1]);
       if (req.method === 'PUT') {
         const { projectParentToken, ...data } = await readJson(req);
-        if (trial && !db.loadProject(user, id)) await trial.requireActive();
+        if (requireLoginGate && trial && !db.loadProject(user, id)) await trial.requireActive();
         return json(res, db.saveProject(user, { ...data, id, kind: '3d' }, scoped.takeParent(projectParentToken)));
       }
       if (req.method === 'GET') {

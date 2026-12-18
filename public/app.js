@@ -627,12 +627,13 @@ const modelCatalog = {
 };
 const nodeSizes = {
   text: { width: 260, height: 210 },
-  llmConfig: { width: 300, height: 230 },
+  llmConfig: { width: 300, height: 260 },
   imageConfig: { width: 300, height: 260 },
   image: { width: 260, height: 350 },
   imageCompare: { width: 560, height: 430 },
   videoConfig: { width: 300, height: 250 },
   video: { width: 300, height: 250 },
+  floorplanPanel: { width: 356, height: 510 },
 };
 
 let modelDefaults = loadModelDefaults();
@@ -2129,11 +2130,17 @@ function getImageNodeSize(node, fallback = nodeSizes.image) {
 }
 
 function getMinNodeSize(type) {
-  const fallback = nodeSizes[type] || { width: 260, height: 220 };
-  return {
-    width: Math.min(fallback.width, 220),
-    height: Math.min(fallback.height, 180),
+  const mins = {
+    text: { width: 220, height: 140 },
+    llmConfig: { width: 280, height: 260 },
+    imageConfig: { width: 300, height: 260 },
+    videoConfig: { width: 300, height: 250 },
+    floorplanPanel: { width: 340, height: 470 },
+    image: { width: 160, height: 120 },
+    video: { width: 240, height: 180 },
+    imageCompare: { width: 320, height: 240 },
   };
+  return mins[type] || { width: 220, height: 180 };
 }
 
 const cachedVideoElements = new Map();
@@ -2195,7 +2202,8 @@ function renderNode(node) {
     if (slot) slot.appendChild(getCachedVideoElement(node.id, node.data.url));
   }
 
-  const resizeCorners = ["se"];
+  const resizable = !["imageConfig", "videoConfig"].includes(node.type);
+  const resizeCorners = resizable ? ["se"] : [];
   const resizeHandles = resizeCorners.map((corner) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -2246,6 +2254,8 @@ function renderNodeBody(node) {
   }
 
   if (node.type === "llmConfig") {
+    const isFloorplan = node.data.mode === "floorplan_analyze";
+    const connectedImages = incomingNodes(node.id, ["image"]).filter((n) => n.data?.url).length;
     const reasoning = String(node.data.reasoning || "").trim();
     const reasoningPanel = node.data.thinking
       ? `
@@ -2257,17 +2267,20 @@ function renderNodeBody(node) {
       : reasoning
         ? `
           <details class="reasoning-panel">
-            <summary>思考过程/summary>
+            <summary>思考过程</summary>
             <div>${escapeHtml(reasoning)}</div>
           </details>
         `
         : "";
-    const output = node.data.output || "等待执行后输出优化后的提示词。";
+    const placeholder = isFloorplan
+      ? "点击下方按钮分析两张参考图，将在此生成可编辑的彩平 JSON 参数…"
+      : "等待执行后输出优化后的提示词（可直接编辑）。";
     return `
       <div class="node-row"><span>模型</span><select data-field="model">${modelOptions("chat", node.data.model)}</select></div>
+      ${(isFloorplan || connectedImages > 0) ? `<div class="node-indicators"><span class="indicator ${connectedImages >= (isFloorplan ? 2 : 1) ? "ready" : ""}">已连图片 ${connectedImages}${isFloorplan ? "/2" : ""}</span></div>` : ""}
       ${reasoningPanel}
-      <div class="node-tip">${escapeHtml(output)}</div>
-      <button class="node-button" data-node-action="run-llm"${paidDisabledAttr("text_polish")}>生成文本</button>
+      <textarea data-field="output" placeholder="${escapeHtml(placeholder)}">${escapeHtml(node.data.output || "")}</textarea>
+      <button class="node-button" data-node-action="run-llm"${paidDisabledAttr("text_polish")}>${isFloorplan ? "分析并生成 JSON" : "生成文本"}</button>
       ${priceHint("text_polish")}
     `;
   }
@@ -2304,6 +2317,43 @@ function renderNodeBody(node) {
     `;
   }
 
+  if (node.type === "floorplanPanel") {
+    if (desktopCanvas && typeof node.data.model === "string" && node.data.model.includes("::")) {
+      node.data.model = "";
+    }
+    const { planUrl, refUrl } = getFloorplanSlotImages(node);
+    const caps = desktopCanvas ? desktopModelCapabilities("edit", node.data.model) : null;
+    const qualityChoices = caps?.resolutions?.length ? caps.resolutions : ["1K", "2K", "4K"];
+    const currentQuality = normalizeCanvasImageQuality(node.data.quality, qualityChoices, caps?.defaultResolution || "2K");
+    const estPts = desktopCanvas ? desktopEstimatedPoints("edit", node.data.model, { quality: currentQuality }) : 0;
+    const ptsTag = estPts > 0 ? ` · ${estPts} 积分` : "";
+    const planDisplay = planUrl ? imageDisplaySource(planUrl) : "";
+    const refDisplay = refUrl ? imageDisplaySource(refUrl) : "";
+    const analyzing = Boolean(node.data.analyzing);
+    const generating = Boolean(node.data.generating);
+    return `
+      <div class="fp-slots">
+        <div class="fp-slot ${planUrl ? "has-img" : ""}" data-fp-slot="plan" data-node-action="fp-pick-plan" title="点击或拖入平面布局图">
+          ${planUrl
+            ? `<img src="${escapeHtml(planDisplay)}" alt="平面布局图" draggable="false"><span class="fp-slot-badge">平面图</span><button type="button" class="fp-slot-clear" data-node-action="fp-clear-plan" title="清除">×</button>`
+            : `<span class="fp-slot-hint">+ 平面布局图</span><span class="fp-slot-sub">点击或拖入（锁结构）</span>`}
+        </div>
+        <div class="fp-slot ${refUrl ? "has-img" : ""}" data-fp-slot="ref" data-node-action="fp-pick-ref" title="点击或拖入风格参考图">
+          ${refUrl
+            ? `<img src="${escapeHtml(refDisplay)}" alt="风格参考图" draggable="false"><span class="fp-slot-badge">参考图</span><button type="button" class="fp-slot-clear" data-node-action="fp-clear-ref" title="清除">×</button>`
+            : `<span class="fp-slot-hint">+ 风格参考图</span><span class="fp-slot-sub">点击或拖入（提风格）</span>`}
+        </div>
+      </div>
+      <input class="fp-note-input" type="text" data-field="note" value="${escapeHtml(node.data.note || "")}" placeholder="补充要求（可选，如：客厅偏暖木、去掉浴缸）" />
+      <button class="node-button" data-node-action="fp-analyze"${analyzing ? " disabled" : ""}${paidDisabledAttr("text_polish")}>${analyzing ? "分析中..." : "① 分析生成提示词"}</button>
+      <textarea class="fp-prompt-box" data-field="prompt" placeholder="点击上方「① 分析生成提示词」后，可在此检查或微调再出图…">${escapeHtml(node.data.prompt || "")}</textarea>
+      <div class="node-row"><span>生图模型</span><select data-field="model">${canvasImageModelOptions(node, true)}</select></div>
+      <div class="node-row"><span>画质</span><select data-field="quality">${options(qualityChoices, currentQuality)}</select></div>
+      <button class="node-button" data-node-action="fp-generate"${generating ? " disabled" : ""}${paidDisabledAttr("image_generation")}>${generating ? "生成中..." : `② 生成彩平图${ptsTag}`}</button>
+      ${node.data.statusText ? `<div class="fp-status-line">${escapeHtml(node.data.statusText)}</div>` : ""}
+    `;
+  }
+
   if (node.type === "image") {
     return renderImageMedia(node);
   }
@@ -2313,8 +2363,11 @@ function renderNodeBody(node) {
   }
 
   if (node.type === "videoConfig") {
+    const videoMode = getVideoNodeMode(node);
+    const isOmni = videoMode === "omni_reference";
     const prompt = incomingNodes(node.id, ["text", "llmConfig"]).length;
-    const firstFrame = incomingNodes(node.id, ["image"]).length;
+    const imageNodes = incomingNodes(node.id, ["image"]);
+    const firstFrame = imageNodes.length;
     const refVideo = incomingNodes(node.id, ["video"]).length;
     const opt = desktopCanvas ? desktopServiceOption("video", node.data.model) : null;
     const protocol = opt?.protocol;
@@ -2322,7 +2375,8 @@ function renderNodeBody(node) {
     const supportsTail = caps ? Boolean(caps.supportsLastFrame) : supportsVideoTail(protocol);
     const ratioList = caps?.aspectRatios?.length ? caps.aspectRatios : (protocol === "magi" ? ["auto", ...ImageMetadata.magiVideoRatios] : ["16:9", "9:16", "1:1"]);
     const ratio = ratioList.includes(node.data.ratio) ? node.data.ratio : (caps?.defaultAspectRatio || videoRatio(protocol, node.data.ratio));
-    const ratioOptions = optionPairs(ratioList.map(value => [value, value === "auto" ? "跟随首帧" : value]), ratio);
+    const autoRatioLabel = isOmni ? "自动" : "跟随首帧";
+    const ratioOptions = optionPairs(ratioList.map(value => [value, value === "auto" ? autoRatioLabel : value]), ratio);
     const resList = caps?.resolutions?.length ? caps.resolutions : (protocol === "magi" ? ["1080p"] : ["720p", "1080p"]);
     const currentRes = resList.includes(String(node.data.resolution || "").toLowerCase())
       ? String(node.data.resolution).toLowerCase()
@@ -2331,17 +2385,25 @@ function renderNodeBody(node) {
     const currentDuration = durations.includes(String(node.data.duration)) ? String(node.data.duration) : String(caps?.defaultDuration || durations[0]);
     const estVideoPts = desktopCanvas ? desktopEstimatedPoints("video", node.data.model, { duration: Number(currentDuration) }) : 0;
     const videoPtsTag = estVideoPts > 0 ? ` · ${estVideoPts} 积分` : "";
-    return `
-      <div class="node-row"><span>模型</span><select data-field="model">${modelOptions("video", node.data.model)}</select></div>
-      <div class="node-row"><span>比例</span>${ratioList.length === 1 && ratioList[0] === "auto" ? '<span>跟随首帧</span>' : `<select data-field="ratio">${ratioOptions}</select>`}</div>
-      <div class="node-row"><span>分辨率</span>${resList.length === 1 ? `<span>${escapeHtml(resList[0].toUpperCase())}</span>` : `<select data-field="resolution">${optionPairs(resList.map(r => [r, r.toUpperCase()]), currentRes)}</select>`}</div>
-      <div class="node-row"><span>时长</span><select data-field="duration">${options(durations, currentDuration)}</select></div>
-      <div class="node-indicators">
+    const indicatorsHtml = isOmni
+      ? `
+        <span class="indicator ${prompt ? "ready" : ""}">提示词 ${prompt ? "✓" : "可选"}</span>
+        <span class="indicator ${firstFrame ? "ready" : ""}">参考图 ${Math.min(firstFrame, 4)}/4</span>
+        <span class="indicator ${refVideo ? "ready" : ""}">白模/参考视频 ${refVideo ? "✓" : "可选"}</span>
+      `
+      : `
         <span class="indicator ${prompt ? "ready" : ""}">提示词 ${prompt ? "✓" : "-"}</span>
         <span class="indicator ${firstFrame ? "ready" : ""}">首帧 ${firstFrame ? "✓" : "-"}</span>
         ${supportsTail ? `<span class="indicator ${firstFrame === 2 ? "ready" : ""}">尾帧 ${firstFrame === 2 ? "✓" : "可选"}</span>` : '<span class="indicator">尾帧 -</span>'}
-        <span class="indicator ${refVideo ? "ready" : ""}">运镜视频 ${refVideo ? "✓" : "可选"}</span>
-      </div>
+      `;
+    return `
+      <div class="node-row"><span>模式</span><select data-field="videoMode">${optionPairs([["first_last_frame", "首尾帧"], ["omni_reference", "全能参考"]], videoMode)}</select></div>
+      <div class="node-row"><span>模型</span><select data-field="model">${modelOptions("video", node.data.model)}</select></div>
+      <div class="node-row"><span>比例</span>${ratioList.length === 1 && ratioList[0] === "auto" ? `<span>${autoRatioLabel}</span>` : `<select data-field="ratio">${ratioOptions}</select>`}</div>
+      <div class="node-row"><span>分辨率</span>${resList.length === 1 ? `<span>${escapeHtml(resList[0].toUpperCase())}</span>` : `<select data-field="resolution">${optionPairs(resList.map(r => [r, r.toUpperCase()]), currentRes)}</select>`}</div>
+      <div class="node-row"><span>时长</span><select data-field="duration">${options(durations, currentDuration)}</select></div>
+      <div class="node-indicators">${indicatorsHtml}</div>
+      ${isOmni && imageNodes.length ? renderReferenceThumbs(imageNodes.slice(0, 4)) : ""}
       <button class="node-button" data-node-action="generate-video"${paidDisabledAttr("video_generation")}>生成视频${videoPtsTag}</button>
       ${priceHint("video_generation")}
     `;
@@ -2770,8 +2832,19 @@ function addNode(type, position = getViewportCenter(), data = {}) {
     imageConfig: { label: "文生图", model: getDefaultModel("image"), quality: "1K", size: getImageSizeValue(getDefaultModel("image"), "2048x2048") },
     image: { label: "图片节点", url: false },
     imageCompare: { label: "图片对比", split: 50, comparePanX: 0, comparePanY: 0 },
-    videoConfig: { label: "视频生成", model: getDefaultModel("video"), ratio: desktopCanvas ? "auto" : "16:9", duration: 5 },
+    videoConfig: { label: "视频生成", videoMode: "first_last_frame", model: getDefaultModel("video"), ratio: desktopCanvas ? "auto" : "16:9", duration: 5 },
     video: { label: "视频节点", url: false },
+    floorplanPanel: {
+      label: "彩平图工作流",
+      model: getDefaultModel("image"),
+      quality: "2K",
+      size: "auto",
+      planUrl: "",
+      refUrl: "",
+      note: "",
+      prompt: "",
+      statusText: "",
+    },
   };
   const node = {
     id: makeId(),
@@ -2973,8 +3046,8 @@ async function polishWithApi(text, model = getDefaultModel("chat")) {
   return result.text || text;
 }
 
-async function polishResultWithApi(text, model = getDefaultModel("chat")) {
-  if (desktopCanvas) return desktopCanvasRequest("polish", "chat", { text });
+async function polishResultWithApi(text, model = getDefaultModel("chat"), extra = {}) {
+  if (desktopCanvas) return desktopCanvasRequest("polish", "chat", { text, ...extra });
   const data = await apiFetch("/api/chat/polish", {
     method: "POST",
     body: JSON.stringify({
@@ -3112,6 +3185,45 @@ function normalizeImageSource(value, hint = "") {
   return "";
 }
 
+function getVideoNodeMode(node) {
+  return node?.data?.videoMode === "omni_reference" ? "omni_reference" : "first_last_frame";
+}
+
+function syncVideoConfigEdgeLabels(configId) {
+  const config = getNode(configId);
+  if (!config || config.type !== "videoConfig") return;
+  const isOmni = getVideoNodeMode(config) === "omni_reference";
+  const protocol = desktopCanvas && desktopServiceOption("video", config.data.model)?.protocol;
+  const caps = desktopCanvas ? desktopModelCapabilities("video", config.data.model) : null;
+  const supportsTail = Boolean(caps?.supportsLastFrame) || supportsVideoTail(protocol);
+  let imageIndex = 0;
+  state.edges = state.edges.map((edge) => {
+    if (edge.target !== configId) return edge;
+    const source = getNode(edge.source);
+    if (source?.type !== "image") return edge;
+    imageIndex += 1;
+    const label = isOmni ? `参考图 ${imageIndex}` : (supportsTail && imageIndex > 1 ? "尾帧" : "首帧");
+    return { ...edge, type: "imageRole", data: { ...(edge.data || {}), label } };
+  });
+}
+
+function buildOmniVideoPrompt(rawPrompt, imageCount, hasRefVideo) {
+  const trimmed = String(rawPrompt || "").trim();
+  if (hasRefVideo) {
+    if (/@Video\s*1/i.test(trimmed)) return trimmed;
+    let directive = "";
+    if (imageCount > 1) {
+      directive = `严格按照 @Video 1 白模视频的起始相机角度、空间透视关系与全程运镜轨迹生成写实视频；@Image 1 至 @Image ${imageCount} 仅作为该空间的真实材质、软装、灯光与色彩参考，切勿将参考图构图直接作为视频首帧。`;
+    } else if (imageCount === 1) {
+      directive = "严格按照 @Video 1 白模视频的起始相机角度、空间透视关系与全程运镜轨迹生成写实视频；@Image 1 仅作为该空间的真实材质、软装、灯光与色彩参考，切勿将 @Image 1 的构图直接作为视频首帧。";
+    } else {
+      directive = "严格按照 @Video 1 的起始相机角度、空间透视关系与全程运镜轨迹生成写实视频。";
+    }
+    return trimmed ? `${directive} ${trimmed}` : directive;
+  }
+  return trimmed || "保持参考图空间的真实材质、软装与光影一致，镜头平稳推进，自然呈现空间纵深。";
+}
+
 function supportsVideoTail(protocol) {
   return protocol === "seedance" || protocol === "magi";
 }
@@ -3129,16 +3241,24 @@ function videoDuration(protocol, storedDuration) {
 }
 
 async function requestVideoCreate(configNode, prompt, images, firstFrame, referenceVideo = "") {
+  const videoMode = getVideoNodeMode(configNode);
+  const isOmni = videoMode === "omni_reference";
   if (desktopCanvas) {
-    if (!images[0] && !referenceVideo) throw new Error("请先连接一张图片作为首帧，或连接一段参考视频。");
+    if (!images[0] && !(isOmni && referenceVideo)) {
+      throw new Error(isOmni ? "请先连接参考图或白模/参考视频。" : "请先连接一张图片作为首帧。");
+    }
     const selected = desktopServiceOption("video", configNode.data.model);
     const protocol = selected?.protocol;
     const caps = desktopModelCapabilities("video", configNode.data.model);
     const supportsTail = Boolean(caps?.supportsLastFrame) || supportsVideoTail(protocol);
-    if (supportsTail && images.length > 2) throw new Error("请连接一张首帧，或各连接一张首帧和尾帧。");
+    if (isOmni) {
+      if (images.length > 4) throw new Error("全能参考模式最多连接 4 张参考图。");
+    } else if (supportsTail && images.length > 2) {
+      throw new Error("请连接一张首帧，或各连接一张首帧和尾帧。");
+    }
     const allowedRatios = caps?.aspectRatios?.length ? caps.aspectRatios : ["16:9", "9:16", "1:1"];
     let aspectRatio = allowedRatios.includes(configNode.data.ratio) ? configNode.data.ratio : (caps?.defaultAspectRatio || videoRatio(protocol, configNode.data.ratio));
-    if (protocol === "magi" && aspectRatio === "auto") {
+    if (protocol === "magi" && aspectRatio === "auto" && images[0]) {
       const dimensions = firstFrame?.naturalWidth && firstFrame?.naturalHeight
         ? firstFrame : await loadImageFromUrl(images[0]);
       aspectRatio = ImageMetadata.formatAspectRatio(dimensions.naturalWidth, dimensions.naturalHeight);
@@ -3153,10 +3273,12 @@ async function requestVideoCreate(configNode, prompt, images, firstFrame, refere
     const requestedRes = String(configNode.data.resolution || "").toLowerCase();
     const resolution = allowedRes.includes(requestedRes) ? requestedRes : (caps?.defaultResolution || allowedRes[0]);
     const data = await desktopCanvasRequest("videos/create", "video", {
+      videoMode,
       prompt, aspectRatio, duration, resolution,
+      ...(isOmni && images.length ? { referenceImages: images } : {}),
       ...(images[0] ? { referenceImage: images[0] } : {}),
-      ...(supportsTail && images[1] ? { lastFrameImage: images[1] } : {}),
-      ...(referenceVideo ? { referenceVideo } : {}),
+      ...((isOmni || supportsTail) && images[1] ? { lastFrameImage: images[1] } : {}),
+      ...(isOmni && referenceVideo ? { referenceVideo } : {}),
     }, configNode.data.model);
     return { id: data.jobId, choice: selected?.choice };
   }
@@ -3166,6 +3288,7 @@ async function requestVideoCreate(configNode, prompt, images, firstFrame, refere
       projectId: projectLibrary.activeProjectId,
       enable_upsample: true,
       enhance_prompt: true,
+      videoMode,
       model: normalizeModelValue("video", configNode.data.model) || getDefaultModel("video"),
       prompt,
       aspect_ratio: configNode.data.ratio || "16:9",
@@ -3193,7 +3316,10 @@ async function generateImage(configId) {
   if (!guardPaidAction("image_generation")) return;
   const config = getNode(configId);
   if (!config) return;
-  const prompt = getNodePrompt(configId) || (window.__3siCanvasI18n?.getLocale?.() === "en" ? "High-quality photorealistic AI image" : "高质量 AI 生成图片");
+  let prompt = getNodePrompt(configId) || (window.__3siCanvasI18n?.getLocale?.() === "en" ? "High-quality photorealistic AI image" : "高质量 AI 生成图片");
+  if (config.data.floorplanMode) {
+    prompt = `图一为原始平面布局图（严格锁定墙体、门窗、房间边界、家具位置、尺寸线、数字和中文文字，禁止改变户型结构），图二为风格参考图（仅提取视觉风格、色彩比例、材质与光影表现，禁止复制图二户型与家具）。请严格按照以下 JSON 参数生成高清俯视 2D 彩色平面图：\n\n${prompt}`;
+  }
   const refImageNodes = incomingNodes(configId, ["image"]);
   const existing = findOutputImageNode(configId);
 
@@ -3280,6 +3406,11 @@ function finishConnection(targetId) {
       return false;
     }
   }
+  if (target?.type === "videoConfig" && source?.type === "video" && getVideoNodeMode(target) !== "omni_reference") {
+    clearPendingConnection();
+    showToast("首尾帧模式不支持连接视频，请先切换为「全能参考」模式");
+    return false;
+  }
   const connection = inferConnection(sourceId, targetId);
   clearPendingConnection();
   const added = addEdge(sourceId, targetId, connection.type, { label: connection.label });
@@ -3291,13 +3422,24 @@ function inferConnection(sourceId, targetId) {
   const source = getNode(sourceId);
   const target = getNode(targetId);
   if (source?.type === "imageConfig" && target?.type === "image") return { type: "output", label: "输出" };
+  if (source?.type === "floorplanPanel" && target?.type === "image") return { type: "output", label: "输出" };
   if (source?.type === "videoConfig" && target?.type === "video") return { type: "output", label: "输出" };
+  if (target?.type === "floorplanPanel" && source?.type === "image") {
+    const existing = incomingNodes(targetId, ["image"]).length;
+    return { type: "imageOrder", label: existing === 0 ? "平面图" : "风格参考图" };
+  }
   if (target?.type === "imageConfig" && ["text", "llmConfig"].includes(source?.type)) return { type: "promptOrder", label: "提示词" };
   if (target?.type === "imageConfig" && source?.type === "image") return { type: "imageOrder", label: "参考图" };
   if (target?.type === "videoConfig" && ["text", "llmConfig"].includes(source?.type)) return { type: "promptOrder", label: "提示词" };
   if (target?.type === "videoConfig" && source?.type === "image") {
+    if (getVideoNodeMode(target) === "omni_reference") {
+      const nextIndex = incomingNodes(targetId, ["image"]).length + 1;
+      return { type: "imageRole", label: `参考图 ${nextIndex}` };
+    }
     const protocol = desktopCanvas && desktopServiceOption("video", target.data.model)?.protocol;
-    return { type: "imageRole", label: supportsVideoTail(protocol) && incomingNodes(targetId, ["image"]).length ? "尾帧" : "首帧" };
+    const caps = desktopCanvas ? desktopModelCapabilities("video", target.data.model) : null;
+    const supportsTail = Boolean(caps?.supportsLastFrame) || supportsVideoTail(protocol);
+    return { type: "imageRole", label: supportsTail && incomingNodes(targetId, ["image"]).length ? "尾帧" : "首帧" };
   }
   if (target?.type === "videoConfig" && source?.type === "video") {
     return { type: "videoRole", label: "运镜参考" };
@@ -3324,6 +3466,10 @@ async function refreshNode(id) {
     generateVideo(id);
     return;
   }
+  if (node.type === "floorplanPanel") {
+    await generateFloorplanPanel(id);
+    return;
+  }
   if (node.type === "image") {
     const config = incomingNodes(id, ["imageConfig"])[0];
     if (config) generateImage(config.id);
@@ -3348,13 +3494,23 @@ async function refreshNode(id) {
 async function runLlmNode(id) {
   if (!guardPaidAction("text_polish")) return;
   const node = getNode(id);
-  const source = incomingNodes(id, ["text"]).map((node) => node.data.content).join(" ") || chatInput.value || "创意提示词";
-  showProcessing("正在调用项目文本 API...");
+  const mode = node?.data?.mode || "polish";
+  const imageNodes = incomingNodes(id, ["image"]).filter((n) => n.data?.url);
+  if (mode === "floorplan_analyze" && imageNodes.length < 2) {
+    showToast("请先在左侧两张图片节点中分别放入「平面布局图」和「风格参考图」");
+    return;
+  }
+  const source = incomingNodes(id, ["text"]).map((n) => n.data.content).filter(Boolean).join("\n")
+    || (mode === "floorplan_analyze" ? "" : (chatInput.value || "创意提示词"));
+  showProcessing(mode === "floorplan_analyze" ? "正在分析平面图与参考图风格..." : "正在调用项目文本 API...");
   try {
     updateNode(id, { thinking: true, reasoning: "", output: "" });
-    const result = await polishResultWithApi(source, node?.data.model);
+    const images = imageNodes.length
+      ? (await Promise.all(imageNodes.slice(0, 2).map((n) => resolveImageForApi(n.data.url)))).filter(Boolean)
+      : [];
+    const result = await polishResultWithApi(source, node?.data.model, { mode, images });
     updateNode(id, { output: result.text, reasoning: result.reasoning, thinking: false });
-    hideProcessing("文本生成完成");
+    hideProcessing(mode === "floorplan_analyze" ? "彩平 JSON 参数已生成，可检查微调后出图" : "文本生成完成");
   } catch (error) {
     updateNode(id, { thinking: false });
     processing.hidden = true;
@@ -3391,7 +3547,9 @@ async function generateVideo(configId) {
   if (desktopCanvas && state.edges.some(edge => edge.source === configId && getNode(edge.target)?.type === "video" && getNode(edge.target).data.loading)) return;
   const videoId = addNode("video", { x: config.position.x + 370, y: config.position.y }, { label: "视频生成中...", loading: true, model: config.data.model, taskId: `task_${Date.now()}` });
   addEdge(configId, videoId, "output", { label: "输出" });
-  const prompt = getNodePrompt(configId) || "make animate";
+  const videoMode = getVideoNodeMode(config);
+  const isOmni = videoMode === "omni_reference";
+  const rawPrompt = getNodePrompt(configId);
   const imageNodes = incomingNodes(configId, ["image"]);
   const videoNodes = incomingNodes(configId, ["video"]);
 
@@ -3400,13 +3558,19 @@ async function generateVideo(configId) {
   let submitting = desktopCanvas;
   if (submitting) desktopContext.submitting(true);
   try {
+    if (isOmni && imageNodes.length > 4) {
+      throw new Error("全能参考模式最多连接 4 张参考图。");
+    }
     const resolved = await Promise.all(imageNodes.map((node) => resolveImageForApi(node.data.url)));
-    const referenceVideo = videoNodes[0]?.data?.url ? await resolveVideoForApi(videoNodes[0].data.url) : "";
+    const referenceVideo = isOmni && videoNodes[0]?.data?.url ? await resolveVideoForApi(videoNodes[0].data.url) : "";
     const protocol = desktopCanvas && desktopServiceOption("video", config.data.model)?.protocol;
-    if (supportsVideoTail(protocol) && resolved.some(image => !image)) {
-      throw new Error("无法读取首帧或尾帧，请重新连接图片。");
+    if ((isOmni || supportsVideoTail(protocol)) && resolved.some(image => !image)) {
+      throw new Error(isOmni ? "无法读取已连接的参考图，请重新连接图片。" : "无法读取首帧或尾帧，请重新连接图片。");
     }
     const images = resolved.filter(Boolean);
+    const prompt = isOmni
+      ? buildOmniVideoPrompt(rawPrompt, images.length, Boolean(referenceVideo))
+      : (rawPrompt || "make animate");
     const created = await requestVideoCreate(config, prompt, images, imageNodes[0]?.data, referenceVideo);
     const taskId = created?.id;
     if (!taskId) throw new Error("视频接口未返回任务 ID");
@@ -4603,6 +4767,8 @@ viewport.addEventListener("pointerdown", (event) => {
 
   if (nodeEl && !interactive) {
     event.preventDefault();
+    window.focus();
+    if (document.activeElement && isTypingTarget(document.activeElement)) document.activeElement.blur();
     if (!node) return;
     if (!selectedNodeIds.has(node.id)) setSelectedNodes([node.id]);
     const start = screenToWorld(event.clientX, event.clientY);
@@ -4654,8 +4820,9 @@ viewport.addEventListener("pointerdown", (event) => {
 
   if (!nodeEl && !groupEl) {
     event.preventDefault();
-    setSelectedNodes([]);
-    render();
+    window.focus();
+    if (document.activeElement && isTypingTarget(document.activeElement)) document.activeElement.blur();
+    beginMarqueeSelection(event);
   }
 });
 
@@ -5182,6 +5349,32 @@ document.addEventListener("click", async (event) => {
     if (nodeAction === "run-llm") {
       await runLlmNode(id);
     }
+    if (nodeAction === "fp-clear-plan") {
+      event.stopPropagation();
+      updateNode(id, { planUrl: "" });
+      return;
+    }
+    if (nodeAction === "fp-clear-ref") {
+      event.stopPropagation();
+      updateNode(id, { refUrl: "" });
+      return;
+    }
+    if (nodeAction === "fp-pick-plan") {
+      pickFloorplanSlotImage(id, "plan");
+      return;
+    }
+    if (nodeAction === "fp-pick-ref") {
+      pickFloorplanSlotImage(id, "ref");
+      return;
+    }
+    if (nodeAction === "fp-analyze") {
+      await analyzeFloorplanPanel(id);
+      return;
+    }
+    if (nodeAction === "fp-generate") {
+      await generateFloorplanPanel(id);
+      return;
+    }
     if (paidKind) await refreshCurrentUserAfterCharge();
     return;
   }
@@ -5303,10 +5496,9 @@ document.addEventListener("click", async (event) => {
       showToast(`保存失败：${error.message}`);
     }
   }
-  if (action === "workflow-panel") {
+  if (action === "workflow-panel" && !desktopCanvas) {
     templatePanel.hidden = !templatePanel.hidden;
-    if (desktopCanvas) void renderComfyWorkflowPanel();
-    else renderTemplateLibrary();
+    renderTemplateLibrary();
   }
   if (action === "close-template-panel") templatePanel.hidden = true;
   if (action === "save-workflow-template") saveCurrentWorkflowAsTemplate();
@@ -5338,18 +5530,23 @@ function syncNodeFieldControl(control) {
   if (!node) return false;
   const value = control.type === "checkbox" ? control.checked : control.value;
   node.data[field] = field === "model" ? normalizeNodeModelValue(node.type, value) : value;
-  if (field === "model" && node.type === "imageConfig") {
+  if (field === "model" && (node.type === "imageConfig" || node.type === "floorplanPanel")) {
     if (desktopCanvas) {
-      const refs = incomingNodes(node.id, ["image"]).length;
+      const refs = node.type === "floorplanPanel" ? 2 : incomingNodes(node.id, ["image"]).length;
       const caps = desktopModelCapabilities(refs ? "edit" : "generate", node.data.model);
       node.data.quality = normalizeCanvasImageQuality(node.data.quality, caps?.resolutions, caps?.defaultResolution || "2K");
-      const currentRatio = desktopImageRatio(node.data.size);
-      if (caps?.aspectRatios?.length && !caps.aspectRatios.includes(currentRatio)) {
-        node.data.size = caps.defaultAspectRatio || caps.aspectRatios[0];
+      if (node.type === "imageConfig") {
+        const currentRatio = desktopImageRatio(node.data.size);
+        if (caps?.aspectRatios?.length && !caps.aspectRatios.includes(currentRatio)) {
+          node.data.size = caps.defaultAspectRatio || caps.aspectRatios[0];
+        }
       }
-    } else {
+    } else if (node.type === "imageConfig") {
       node.data.size = getImageSizeValue(node.data.model, node.data.size);
     }
+  }
+  if (field === "videoMode" && node.type === "videoConfig") {
+    syncVideoConfigEdgeLabels(node.id);
   }
   if (field === "model" && node.type === "videoConfig" && desktopCanvas) {
     const caps = desktopModelCapabilities("video", node.data.model);
@@ -5370,14 +5567,14 @@ function syncNodeFieldControl(control) {
     nodeEl.querySelector(".comparison-divider")?.style.setProperty("left", `${split}%`);
     return true;
   }
-  if (field !== "content") render();
+  if (!["content", "note", "prompt", "output"].includes(field)) render();
   return true;
 }
 
 function normalizeNodeModelValue(nodeType, value) {
   if (desktopCanvas) return value;
   if (nodeType === "llmConfig") return normalizeModelValue("chat", value);
-  if (nodeType === "imageConfig") return normalizeModelValue("image", value);
+  if (nodeType === "imageConfig" || nodeType === "floorplanPanel") return normalizeModelValue("image", value);
   if (nodeType === "videoConfig") return normalizeModelValue("video", value);
   return value;
 }
@@ -5470,6 +5667,16 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a" && !isTypingTarget(event.target)) {
+    event.preventDefault();
+    if (state.nodes.length) {
+      setSelectedNodes(state.nodes.map((n) => n.id));
+      render();
+      showToast(`已全选 ${state.nodes.length} 个节点`);
+    }
+    return;
+  }
+
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
     event.preventDefault();
     sendMessage();
@@ -5505,6 +5712,12 @@ function isTypingTarget(target) {
 
 function desktopModelOptions(kind, current) {
   if (kind === "chat") {
+    const chatModels = Array.isArray(desktopContext?.chatModels) ? desktopContext.chatModels : [];
+    if (chatModels.length) {
+      const selected = chatModels.some((m) => m.id === current) ? current : "";
+      const defaultLabel = chatModels[0]?.name ? `默认 · ${chatModels[0].name}` : "跟随默认智能体";
+      return optionPairs([["", defaultLabel], ...chatModels.map((m) => [m.id, m.name])], selected);
+    }
     const name = desktopContext?.textModel;
     return optionPairs([["", name || "配置文本模型"]], "");
   }
@@ -5617,7 +5830,178 @@ async function pollDesktopCanvasVideo(nodeId, taskId) {
   }
 }
 
+function getFloorplanSlotImages(node) {
+  const incoming = incomingNodes(node.id, ["image"]).filter((n) => typeof n.data?.url === "string" && n.data.url);
+  const planUrl = (typeof node.data?.planUrl === "string" && node.data.planUrl) || incoming[0]?.data?.url || "";
+  const refUrl = (typeof node.data?.refUrl === "string" && node.data.refUrl) || (incoming[0]?.data?.url === planUrl ? incoming[1]?.data?.url : incoming[0]?.data?.url) || "";
+  return { planUrl, refUrl };
+}
+
+function pickFloorplanSlotImage(nodeId, slot) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/png,image/jpeg,image/webp";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("无法读取图片"));
+        reader.readAsDataURL(file);
+      });
+      const persisted = await persistImageSource(dataUrl);
+      updateNode(nodeId, slot === "plan" ? { planUrl: persisted } : { refUrl: persisted });
+    } catch (err) {
+      showToast(`读取图片失败：${err.message || ""}`);
+    }
+  };
+  input.click();
+}
+
+async function analyzeFloorplanPanel(nodeId) {
+  if (!guardPaidAction("text_polish")) return { ok: false, error: "当前未开通文本分析权限。" };
+  const node = getNode(nodeId);
+  if (!node || node.type !== "floorplanPanel") return { ok: false, error: "未找到彩平图工作流面板。" };
+  const { planUrl, refUrl } = getFloorplanSlotImages(node);
+  if (!planUrl || !refUrl) {
+    const msg = !planUrl && !refUrl ? "请先放入「平面布局图」和「风格参考图」" : !planUrl ? "请先放入「平面布局图」" : "请先放入「风格参考图」";
+    showToast(msg);
+    return { ok: false, error: msg };
+  }
+  showProcessing("正在分析平面布局与参考图风格...");
+  updateNode(nodeId, { analyzing: true, statusText: "正在分析平面结构与参考图风格..." });
+  try {
+    const [planApi, refApi] = await Promise.all([resolveImageForApi(planUrl), resolveImageForApi(refUrl)]);
+    if (!planApi || !refApi) throw new Error("无法读取已放入的参考图，请重新拖入图片。");
+    const result = await polishResultWithApi(String(node.data.note || "").trim(), getDefaultModel("chat"), {
+      mode: "floorplan_analyze",
+      images: [planApi, refApi],
+    });
+    const promptText = String(result?.text || "").trim();
+    updateNode(nodeId, {
+      analyzing: false,
+      prompt: promptText,
+      statusText: "提示词已生成，请检查或微调后点击「生成彩平图」",
+    });
+    hideProcessing("彩平提示词已生成，请检查后点击生成");
+    return { ok: true, nodeId, prompt: promptText };
+  } catch (error) {
+    updateNode(nodeId, { analyzing: false, statusText: `分析失败：${error.message}` });
+    processing.hidden = true;
+    showToast(`分析失败：${error.message}`);
+    return { ok: false, error: error.message };
+  }
+}
+
+async function generateFloorplanPanel(nodeId) {
+  if (!guardPaidAction("image_generation")) return { ok: false, error: "当前未开通生图权限。" };
+  const node = getNode(nodeId);
+  if (!node || node.type !== "floorplanPanel") return { ok: false, error: "未找到彩平图工作流面板。" };
+  const { planUrl, refUrl } = getFloorplanSlotImages(node);
+  if (!planUrl || !refUrl) {
+    const msg = !planUrl ? "请先放入「平面布局图」" : "请先放入「风格参考图」";
+    showToast(msg);
+    return { ok: false, error: msg };
+  }
+  const promptText = String(node.data.prompt || "").trim();
+  if (!promptText) {
+    const msg = "请先点击「① 分析生成提示词」检查提示词后再生成彩平图。";
+    showToast(msg);
+    return { ok: false, error: msg };
+  }
+  const outputId = addNode("image", { x: node.position.x + 410, y: node.position.y + 40 }, {
+    label: "彩平图成品",
+    loading: true,
+    model: node.data.model,
+    url: false,
+  });
+  addEdge(nodeId, outputId, "output", { label: "输出" });
+  updateNode(nodeId, { generating: true, statusText: "正在按您配置的图生图服务生成彩平图..." });
+  showProcessing("正在生成彩平图...");
+  let submitting = desktopCanvas;
+  if (submitting) desktopContext.submitting(true);
+  try {
+    const [planApi, refApi] = await Promise.all([resolveImageForApi(planUrl), resolveImageForApi(refUrl)]);
+    if (!planApi || !refApi) throw new Error("无法读取参考图，请重新拖入。");
+    const finalPrompt = `严格保持图一（平面布局图）的墙体、门窗、功能分区、家具摆放位置与正投影俯视比例 100% 不变；仅参考图二的色彩、材质、光影与表现技法来上色渲染。\n\n${promptText}`;
+    const url = await requestImageGeneration(node, finalPrompt, [planApi, refApi]);
+    updateNode(outputId, { url, loading: false, label: "彩平图成品" });
+    updateNode(nodeId, { generating: false, statusText: "彩平图已生成至右侧节点" });
+    hideProcessing("彩平图生成完成");
+    return { ok: true, nodeId, outputNodeId: outputId };
+  } catch (error) {
+    updateNode(outputId, { loading: false, label: "生成失败", error: error.message });
+    updateNode(nodeId, { generating: false, statusText: `生成失败：${error.message}` });
+    processing.hidden = true;
+    showToast(`彩平图生成失败：${error.message}`);
+    return { ok: false, error: error.message };
+  } finally {
+    if (submitting) desktopContext.submitting(false);
+  }
+}
+
+async function spawnFloorPlanWorkflowOnCanvas(opts = {}) {
+  const center = getViewportCenter();
+  const x = Math.round(center.x - 178);
+  const y = Math.round(center.y - 255);
+  const planUrl = opts.planUrl ? await persistImageSource(opts.planUrl) : "";
+  const refUrl = opts.refUrl ? await persistImageSource(opts.refUrl) : "";
+  const nodeId = addNode("floorplanPanel", { x, y }, {
+    label: opts.label || "彩平图工作流",
+    model: getDefaultModel("image"),
+    quality: opts.quality || "2K",
+    size: "auto",
+    planUrl,
+    refUrl,
+    note: typeof opts.note === "string" ? opts.note : "",
+    prompt: typeof opts.prompt === "string" ? opts.prompt : "",
+    statusText: "",
+  });
+  setSelectedNodes([nodeId]);
+  showToast("已添加「彩平图工作流」面板");
+  return { ok: true, nodeId };
+}
+
+document.addEventListener("dragover", (event) => {
+  const slot = event.target?.closest?.(".fp-slot");
+  if (!slot) return;
+  event.preventDefault();
+  slot.classList.add("drag-over");
+});
+
+document.addEventListener("dragleave", (event) => {
+  const slot = event.target?.closest?.(".fp-slot");
+  if (slot) slot.classList.remove("drag-over");
+});
+
+document.addEventListener("drop", async (event) => {
+  const slot = event.target?.closest?.(".fp-slot");
+  if (!slot) return;
+  event.preventDefault();
+  event.stopPropagation();
+  slot.classList.remove("drag-over");
+  const nodeId = slot.closest(".node")?.dataset?.id;
+  const kind = slot.dataset.fpSlot;
+  const file = Array.from(event.dataTransfer?.files || []).find((f) => /^image\//i.test(f.type));
+  if (!nodeId || !file) return;
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("无法读取图片"));
+      reader.readAsDataURL(file);
+    });
+    const persisted = await persistImageSource(dataUrl);
+    updateNode(nodeId, kind === "plan" ? { planUrl: persisted } : { refUrl: persisted });
+  } catch (err) {
+    showToast(`拖入图片失败：${err.message || ""}`);
+  }
+});
+
 if (desktopCanvas) {
+  appShell.hidden = false;
   document.querySelector('button[data-action="theme"]')?.setAttribute("hidden", "");
   window.threesiWebCanvas = {
     sync(context, workflow, focusId) {
@@ -5658,6 +6042,184 @@ if (desktopCanvas) {
           void pollDesktopCanvasVideo(item.id, item.data.taskId);
         }
       }
+    },
+    spawnFloorplanPanel(opts = {}) {
+      return spawnFloorPlanWorkflowOnCanvas(opts);
+    },
+    async updateFloorplanPanel(nodeId, patch = {}) {
+      const target = nodeId ? getNode(nodeId) : [...state.nodes].reverse().find((n) => n.type === "floorplanPanel");
+      if (!target || target.type !== "floorplanPanel") return { ok: false, error: "画布中暂无彩平图工作流面板。" };
+      const next = {};
+      if (typeof patch.planUrl === "string" && patch.planUrl) next.planUrl = await persistImageSource(patch.planUrl);
+      if (typeof patch.refUrl === "string" && patch.refUrl) next.refUrl = await persistImageSource(patch.refUrl);
+      if (typeof patch.note === "string") next.note = patch.note;
+      if (typeof patch.prompt === "string") next.prompt = patch.prompt;
+      if (typeof patch.quality === "string") next.quality = patch.quality;
+      updateNode(target.id, next);
+      const { planUrl, refUrl } = getFloorplanSlotImages(getNode(target.id));
+      return { ok: true, nodeId: target.id, hasPlan: Boolean(planUrl), hasRef: Boolean(refUrl), hasPrompt: Boolean(getNode(target.id)?.data?.prompt) };
+    },
+    async analyzeFloorplanPanel(nodeId) {
+      const target = nodeId ? getNode(nodeId) : [...state.nodes].reverse().find((n) => n.type === "floorplanPanel");
+      if (!target || target.type !== "floorplanPanel") return { ok: false, error: "画布中暂无彩平图工作流面板。" };
+      return analyzeFloorplanPanel(target.id);
+    },
+    async generateFloorplanPanel(nodeId) {
+      const target = nodeId ? getNode(nodeId) : [...state.nodes].reverse().find((n) => n.type === "floorplanPanel");
+      if (!target || target.type !== "floorplanPanel") return { ok: false, error: "画布中暂无彩平图工作流面板。" };
+      return generateFloorplanPanel(target.id);
+    },
+    getCanvasStateSummary() {
+      const panels = state.nodes.filter((n) => n.type === "floorplanPanel").map((n) => {
+        const { planUrl, refUrl } = getFloorplanSlotImages(n);
+        return { id: n.id, label: n.data.label, hasPlan: Boolean(planUrl), hasRef: Boolean(refUrl), hasPrompt: Boolean(n.data.prompt), note: n.data.note || "" };
+      });
+      const images = state.nodes.filter((n) => n.type === "image" && n.data?.url).slice(-20).map((n) => ({
+        id: n.id, label: n.data.label || "图片", selected: selectedNodeIds.has(n.id),
+      }));
+      const videos = state.nodes.filter((n) => n.type === "video" && n.data?.url).slice(-16).map((n) => ({
+        id: n.id, label: n.data.label || "视频", selected: selectedNodeIds.has(n.id),
+      }));
+      const nodes = state.nodes.slice(-32).map((n) => ({
+        id: n.id,
+        type: n.type,
+        label: n.data.label || n.type,
+        selected: selectedNodeIds.has(n.id),
+        ...(n.type === "text" ? { content: String(n.data.content || "").slice(0, 300) } : {}),
+        ...(n.type === "videoConfig" ? { videoMode: getVideoNodeMode(n), duration: n.data.duration, ratio: n.data.ratio, resolution: n.data.resolution } : {}),
+        ...(n.type === "imageConfig" ? { quality: n.data.quality, size: n.data.size } : {}),
+      }));
+      const edges = state.edges.slice(-40).map((e) => ({
+        id: e.id, source: e.source, target: e.target, label: e.data?.label || "",
+      }));
+      return { floorplanPanels: panels, images, videos, nodes, edges };
+    },
+    async manageCanvas(payload = {}) {
+      const op = String(payload.operation || "");
+      if (op === "create_node") {
+        const nodeType = String(payload.nodeType || "");
+        if (!nodeSizes[nodeType]) return { ok: false, error: `不支持的画布节点类型：${nodeType}` };
+        const center = getViewportCenter();
+        const pos = payload.x !== undefined && payload.y !== undefined
+          ? { x: Number(payload.x), y: Number(payload.y) }
+          : { x: Math.round(center.x - 140), y: Math.round(center.y - 120) };
+        const initData = { ...(payload.data || {}) };
+        if (typeof initData.url === "string" && initData.url.startsWith("data:")) {
+          initData.url = await persistImageSource(initData.url);
+        }
+        const id = addNode(nodeType, pos, initData);
+        return { ok: true, nodeId: id, nodeType };
+      }
+      if (op === "update_node") {
+        const node = getNode(payload.nodeId);
+        if (!node) return { ok: false, error: "未找到对应画布节点。" };
+        const patch = { ...(payload.data || {}) };
+        if (typeof patch.url === "string" && patch.url.startsWith("data:")) {
+          patch.url = await persistImageSource(patch.url);
+        }
+        updateNode(node.id, patch);
+        if (node.type === "videoConfig" && patch.videoMode) syncVideoConfigEdgeLabels(node.id);
+        return { ok: true, nodeId: node.id };
+      }
+      if (op === "delete_node") {
+        const node = getNode(payload.nodeId);
+        if (!node) return { ok: false, error: "未找到要删除的画布节点。" };
+        removeNode(node.id);
+        return { ok: true, deletedId: node.id };
+      }
+      if (op === "connect_nodes") {
+        const src = getNode(payload.sourceId);
+        const dst = getNode(payload.targetId);
+        if (!src || !dst) return { ok: false, error: "连线的起点或终点节点不存在。" };
+        if (dst.type === "videoConfig" && src.type === "video" && getVideoNodeMode(dst) !== "omni_reference") {
+          updateNode(dst.id, { videoMode: "omni_reference" });
+        }
+        const conn = inferConnection(src.id, dst.id);
+        const added = addEdge(src.id, dst.id, conn.type, { label: conn.label });
+        if (dst.type === "videoConfig") syncVideoConfigEdgeLabels(dst.id);
+        render();
+        return { ok: true, added, sourceId: src.id, targetId: dst.id, label: conn.label };
+      }
+      if (op === "disconnect_nodes") {
+        const before = state.edges.length;
+        state.edges = state.edges.filter((e) => !(e.source === payload.sourceId && e.target === payload.targetId));
+        if (payload.targetId) syncVideoConfigEdgeLabels(payload.targetId);
+        saveState();
+        render();
+        return { ok: true, removed: before - state.edges.length };
+      }
+      if (op === "select_node") {
+        if (!payload.nodeId) { setSelectedNodes([]); return { ok: true }; }
+        if (!getNode(payload.nodeId)) return { ok: false, error: "节点不存在。" };
+        setSelectedNodes([payload.nodeId]);
+        render();
+        return { ok: true, selectedId: payload.nodeId };
+      }
+      if (op === "fit_view") {
+        fitView();
+        return { ok: true };
+      }
+      if (op === "run_node") {
+        const node = getNode(payload.nodeId);
+        if (!node) return { ok: false, error: "未找到要执行的画布节点。" };
+        if (node.type === "imageConfig") { await generateImage(node.id); return { ok: true, nodeId: node.id }; }
+        if (node.type === "videoConfig") { await generateVideo(node.id); return { ok: true, nodeId: node.id }; }
+        if (node.type === "llmConfig") { await runLlmNode(node.id); return { ok: true, nodeId: node.id }; }
+        if (node.type === "floorplanPanel") return generateFloorplanPanel(node.id);
+        return { ok: false, error: `节点类型 ${node.type} 不支持直接执行生成。` };
+      }
+      if (op === "build_roam_video") {
+        const videoMode = payload.videoMode === "first_last_frame" ? "first_last_frame" : "omni_reference";
+        const allImages = state.nodes.filter((n) => n.type === "image" && n.data?.url);
+        const allVideos = state.nodes.filter((n) => n.type === "video" && n.data?.url);
+        let pickedImageIds = Array.isArray(payload.imageNodeIds) && payload.imageNodeIds.length
+          ? payload.imageNodeIds.filter((id) => getNode(id)?.type === "image")
+          : (allImages.length ? [allImages[allImages.length - 1].id] : []);
+        pickedImageIds = pickedImageIds.slice(0, videoMode === "omni_reference" ? 4 : 2);
+        const pickedVideoId = payload.motionVideoNodeId && getNode(payload.motionVideoNodeId)?.type === "video"
+          ? payload.motionVideoNodeId
+          : (videoMode === "omni_reference" && allVideos.length ? allVideos[allVideos.length - 1].id : "");
+        if (!pickedImageIds.length && !pickedVideoId) {
+          return { ok: false, error: "画布中暂无可用的效果图或运镜参考视频节点。" };
+        }
+        const anchorNode = getNode(pickedVideoId || pickedImageIds[0]);
+        const baseX = anchorNode ? anchorNode.position.x + 360 : Math.round(getViewportCenter().x);
+        const baseY = anchorNode ? anchorNode.position.y : Math.round(getViewportCenter().y);
+        let promptNodeId = "";
+        if (typeof payload.prompt === "string" && payload.prompt.trim()) {
+          promptNodeId = addNode("text", { x: baseX - 340, y: baseY + 290 }, { label: "漫游运镜提示词", content: payload.prompt.trim() });
+        }
+        const cfgId = addNode("videoConfig", { x: baseX, y: baseY }, {
+          label: videoMode === "omni_reference" ? "漫游视频（全能参考）" : "漫游视频（首尾帧）",
+          videoMode,
+          ...(payload.duration ? { duration: Number(payload.duration) } : {}),
+          ...(payload.ratio ? { ratio: String(payload.ratio) } : {}),
+          ...(payload.resolution ? { resolution: String(payload.resolution).toLowerCase() } : {}),
+        });
+        if (promptNodeId) addEdge(promptNodeId, cfgId, "promptOrder", { label: "提示词" });
+        for (const imgId of pickedImageIds) {
+          const conn = inferConnection(imgId, cfgId);
+          addEdge(imgId, cfgId, conn.type, { label: conn.label });
+        }
+        if (pickedVideoId && videoMode === "omni_reference") {
+          addEdge(pickedVideoId, cfgId, "videoRole", { label: "运镜参考" });
+        }
+        syncVideoConfigEdgeLabels(cfgId);
+        setSelectedNodes([cfgId]);
+        render();
+        if (payload.autoGenerate) {
+          await generateVideo(cfgId);
+        }
+        return {
+          ok: true,
+          videoConfigNodeId: cfgId,
+          videoMode,
+          connectedImageIds: pickedImageIds,
+          connectedMotionVideoId: pickedVideoId || null,
+          startedGeneration: Boolean(payload.autoGenerate),
+        };
+      }
+      return { ok: false, error: `未知的画布操作：${op}` };
     },
   };
   authDock.hidden = true;
@@ -5706,8 +6268,6 @@ if (desktopCanvas) {
   backBtn.title = "返回 3D 视口";
   const projMenuBtn = document.querySelector('[data-action="project-menu"]');
   if (projMenuBtn) projMenuBtn.hidden = true;
-  const wfBtn = document.querySelector('[data-action="workflow-panel"]');
-  if (wfBtn) wfBtn.hidden = true;
   const floatingToolbar = document.querySelector(".floating-toolbar");
   if (floatingToolbar) {
     const sep = document.createElement("span");
@@ -5728,161 +6288,9 @@ if (desktopCanvas) {
     libraryTool.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>';
     floatingToolbar.append(sep, communityTool, libraryTool);
   }
-
-  templatePanel.innerHTML = `
-    <div class="template-panel-head">
-      <div>
-        <span class="template-eyebrow">ComfyUI</span>
-        <h2>本地工作流</h2>
-      </div>
-      <button class="icon-button" data-action="close-template-panel" aria-label="关闭">
-        <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12" /></svg>
-      </button>
-    </div>
-    <div style="padding:12px 16px;display:flex;gap:8px;border-bottom:1px solid var(--border-color);">
-      <button class="ghost-button" type="button" id="refreshComfyBtn" style="flex:1;padding:7px 10px;font-size:12px;">刷新目录</button>
-      <button class="ghost-button" type="button" id="openCommunityFromCanvasBtn" style="flex:1;padding:7px 10px;font-size:12px;">去公社获取</button>
-    </div>
-    <div style="padding:12px 16px 16px;overflow-y:auto;flex:1;">
-      <div id="comfyWorkflowList" style="display:grid;gap:10px;"></div>
-    </div>
-  `;
-
-  function parseComfyWorkflowToSummary(raw, fallbackName) {
-    const prompts = [];
-    const models = [];
-    let hasLoadImage = false;
-    let nodeCount = 0;
-    if (Array.isArray(raw?.nodes)) {
-      nodeCount = raw.nodes.length;
-      for (const n of raw.nodes) {
-        const type = String(n?.type || "");
-        const widgets = Array.isArray(n?.widgets_values) ? n.widgets_values : [];
-        if (/CLIPTextEncode|Prompt|Text/i.test(type)) {
-          const t = widgets.find((w) => typeof w === "string" && w.trim().length > 2);
-          if (t) prompts.push({ title: n.title || type, text: t.trim() });
-        }
-        if (/Checkpoint|UNET|Loader|KSampler/i.test(type)) {
-          const m = widgets.find((w) => typeof w === "string" && /\.(safetensors|ckpt|gguf)/i.test(w));
-          if (m) models.push(m);
-        }
-        if (/LoadImage/i.test(type)) hasLoadImage = true;
-      }
-    } else if (raw && typeof raw === "object") {
-      const entries = Object.values(raw).filter((v) => v && typeof v === "object" && v.class_type);
-      nodeCount = entries.length;
-      for (const n of entries) {
-        const type = String(n.class_type || "");
-        const inputs = n.inputs || {};
-        if (/CLIPTextEncode|Prompt|Text/i.test(type) && typeof inputs.text === "string" && inputs.text.trim()) {
-          prompts.push({ title: type, text: inputs.text.trim() });
-        }
-        if (typeof inputs.ckpt_name === "string") models.push(inputs.ckpt_name);
-        if (typeof inputs.unet_name === "string") models.push(inputs.unet_name);
-        if (/LoadImage/i.test(type)) hasLoadImage = true;
-      }
-    }
-    return { name: fallbackName || "ComfyUI 工作流", nodeCount, prompts, models: [...new Set(models)], hasLoadImage };
-  }
-
-  function spawnComfyOnCanvas(workflowData, name) {
-    const summary = parseComfyWorkflowToSummary(workflowData, name);
-    if (!summary.nodeCount) {
-      showToast("未识别到有效的 ComfyUI 工作流节点。");
-      return;
-    }
-    pushUndo();
-    const baseX = Math.round((-state.view.x + viewport.clientWidth * 0.22) / state.view.zoom);
-    const baseY = Math.round((-state.view.y + viewport.clientHeight * 0.22) / state.view.zoom);
-    const createdPromptIds = [];
-    const promptsToCreate = summary.prompts.length
-      ? summary.prompts.slice(0, 3)
-      : [{ title: summary.name + " · 提示词", text: "ComfyUI 工作流：" + summary.name + "（共 " + summary.nodeCount + " 个节点）" }];
-
-    promptsToCreate.forEach((p, idx) => {
-      const node = createNode("text", { x: baseX, y: baseY + idx * 210 }, {
-        label: p.title,
-        content: p.text,
-      });
-      state.nodes.push(node);
-      createdPromptIds.push(node.id);
-    });
-
-    let imgNodeId = null;
-    if (summary.hasLoadImage) {
-      const imgNode = createNode("image", { x: baseX, y: baseY + promptsToCreate.length * 210 }, {
-        label: summary.name + " · 输入参考图",
-      });
-      state.nodes.push(imgNode);
-      imgNodeId = imgNode.id;
-    }
-
-    const genNode = createNode("imageConfig", { x: baseX + 420, y: baseY + 60 }, {
-      label: "ComfyUI · " + summary.name,
-      comfyWorkflowName: summary.name,
-      comfyNodeCount: summary.nodeCount,
-      comfyModels: summary.models,
-    });
-    state.nodes.push(genNode);
-
-    createdPromptIds.forEach((pid) => {
-      state.edges.push({ id: uid("edge"), source: pid, target: genNode.id, type: "promptOrder", data: { label: "提示词" } });
-    });
-    if (imgNodeId) {
-      state.edges.push({ id: uid("edge"), source: imgNodeId, target: genNode.id, type: "imageOrder", data: { label: "参考图" } });
-    }
-    render();
-    scheduleSave();
-    fitView();
-    showToast("已导入 ComfyUI 工作流「" + summary.name + "」（识别 " + summary.nodeCount + " 个节点）");
-  }
-
-  async function renderComfyWorkflowPanel() {
-    const listEl = templatePanel.querySelector("#comfyWorkflowList");
-    if (!listEl) return;
-    listEl.innerHTML = '<div style="font-size:12px;color:var(--text-secondary);">正在读取本地 workflows/ ...</div>';
-    try {
-      const res = await fetch("/api/desktop/workflows");
-      const data = await res.json();
-      const items = Array.isArray(data.workflows) ? data.workflows : [];
-      if (!items.length) {
-        listEl.innerHTML = '<div style="font-size:12px;color:var(--text-secondary);padding:16px 12px;border:1px dashed var(--border-color);border-radius:12px;line-height:1.65;text-align:center;">本地 workflows/ 目录为空。<br/>把 ComfyUI .json 文件放进该目录，或点上方「去公社获取」保存到本地后即可在此一键导入画布。</div>';
-        return;
-      }
-      listEl.innerHTML = "";
-      for (const wf of items) {
-        const card = document.createElement("div");
-        card.style.cssText = "border:1px solid var(--border-color);border-radius:12px;padding:12px;background:var(--bg-secondary);display:grid;gap:10px;";
-        card.innerHTML = `
-          <div>
-            <div style="font-size:13px;font-weight:600;color:var(--text-primary);">${escapeHtml(wf.name)}</div>
-            <div style="font-size:11px;color:var(--text-secondary);margin-top:3px;">${wf.nodeCount} 个节点 · ${escapeHtml(wf.fileName)}</div>
-          </div>
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="send-button" style="flex:1;padding:6px 10px;font-size:12px;" data-wf-apply>添加到画布</button>
-            <button type="button" class="ghost-button" style="padding:6px 10px;font-size:12px;" data-wf-del>删除</button>
-          </div>
-        `;
-        card.querySelector("[data-wf-apply]").addEventListener("click", () => {
-          spawnComfyOnCanvas(wf.data, wf.name);
-          templatePanel.hidden = true;
-        });
-        card.querySelector("[data-wf-del]").addEventListener("click", async () => {
-          await fetch("/api/desktop/workflows/" + encodeURIComponent(wf.fileName), { method: "DELETE" });
-          void renderComfyWorkflowPanel();
-        });
-        listEl.append(card);
-      }
-    } catch {
-      listEl.innerHTML = '<div style="font-size:12px;color:var(--text-secondary);">读取本地工作流失败。</div>';
-    }
-  }
-
-  templatePanel.querySelector("#refreshComfyBtn")?.addEventListener("click", () => void renderComfyWorkflowPanel());
-  templatePanel.querySelector("#openCommunityFromCanvasBtn")?.addEventListener("click", () => {
-    templatePanel.hidden = true;
-    desktopContext?.openCommunity?.();
-  });
+  try {
+    window.parent?.dispatchEvent(new Event("3si-canvas-ready"));
+  } catch {}
 }
 
 renderTemplateLibrary();

@@ -1,10 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import type { CanvasEdge, CanvasNode, CanvasView, ImageServiceProfile } from '../types';
 import { choiceKey, modelOptions } from '../lib/imageServices';
 import { tGlobal, useI18n, type Locale } from '../lib/i18n';
 import type { DesktopPreferences, SettingsSection } from './DesktopSettings';
 
-type CanvasType = 'image' | 'text' | 'imageConfig' | 'videoConfig' | 'video' | 'llmConfig' | 'imageCompare';
+type CanvasType = 'image' | 'text' | 'imageConfig' | 'videoConfig' | 'video' | 'llmConfig' | 'imageCompare' | 'floorplanPanel';
+
+export interface DesktopCanvasApi {
+  spawnFloorplanPanel(opts?: { label?: string; planUrl?: string; refUrl?: string; note?: string; prompt?: string; quality?: string }): Promise<{ ok: boolean; nodeId?: string; error?: string }>;
+  updateFloorplanPanel(nodeId?: string, patch?: { planUrl?: string; refUrl?: string; note?: string; prompt?: string; quality?: string }): Promise<{ ok: boolean; nodeId?: string; hasPlan?: boolean; hasRef?: boolean; hasPrompt?: boolean; error?: string }>;
+  analyzeFloorplanPanel(nodeId?: string): Promise<{ ok: boolean; nodeId?: string; prompt?: string; error?: string }>;
+  generateFloorplanPanel(nodeId?: string): Promise<{ ok: boolean; nodeId?: string; outputNodeId?: string; error?: string }>;
+  getCanvasStateSummary(): {
+    floorplanPanels: Array<{ id: string; label: string; hasPlan: boolean; hasRef: boolean; hasPrompt: boolean; note: string }>;
+    images: Array<{ id: string; label: string; selected: boolean }>;
+    videos?: Array<{ id: string; label: string; selected: boolean }>;
+    nodes?: Array<Record<string, unknown>>;
+    edges?: Array<Record<string, unknown>>;
+  };
+  manageCanvas(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
+  getDocument?(): Document | null;
+}
 type WebNode = { id: string; type: CanvasType; position: { x: number; y: number }; data: Record<string, unknown> };
 type WebEdge = { id: string; source: string; target: string; type: string; data: { label: string } };
 type WebWorkflow = { nodes: WebNode[]; edges: WebEdge[]; groups: unknown[]; view: CanvasView; theme?: string; templates?: unknown };
@@ -68,7 +84,7 @@ export function mergeDesktopCanvas(
 
 type CanvasContext = {
   projectId: string; name: string; theme: string; locale: Locale; saveStatus: string;
-  defaults: DesktopPreferences['serviceAssignments']; textModel?: string;
+  defaults: DesktopPreferences['serviceAssignments']; textModel?: string; chatModels?: Array<{ id: string; name: string }>;
   models: Record<'generate' | 'edit' | 'video', ReturnType<typeof availableModels>>;
   save: (doc: WebWorkflow) => void; focused: () => void;
   settings: (section: SettingsSection) => void; back: () => void;
@@ -85,9 +101,10 @@ function availableModels(profiles: NonNullable<DesktopPreferences['imageServices
   return modelOptions(profiles, kind).map(option => ({ ...option, key: choiceKey(option.choice) }));
 }
 
-export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferences, extraProfiles = [], cloudTextModel, status, onChange, onFocused, onSettings, onBack, onSelect, onSubmitting, onUseStyleReference, onToggleAgent, onToggleSidebar, onOpenCommunity, onOpenLibrary }: {
+export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferences, extraProfiles = [], cloudTextModel, cloudTextModels = [], status, apiRef, onChange, onFocused, onSettings, onBack, onSelect, onSubmitting, onUseStyleReference, onToggleAgent, onToggleSidebar, onOpenCommunity, onOpenLibrary }: {
   projectId: string; name: string; visible: boolean; doc: DesktopCanvasDocument; focusId?: string;
-  preferences: DesktopPreferences | null; extraProfiles?: ImageServiceProfile[]; cloudTextModel?: string; status: string;
+  preferences: DesktopPreferences | null; extraProfiles?: ImageServiceProfile[]; cloudTextModel?: string; cloudTextModels?: Array<{ id: string; name: string }>; status: string;
+  apiRef?: MutableRefObject<DesktopCanvasApi | null>;
   onChange: (document: DesktopCanvasDocument) => void; onFocused: () => void; onSettings: (section: SettingsSection) => void;
   onBack: () => void; onSelect: (id: string | null) => void; onSubmitting: (value: boolean) => void;
   onUseStyleReference: (file: File) => Promise<void>;
@@ -104,14 +121,20 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
     return { generate: availableModels(profiles, 'generate'), edit: availableModels(profiles, 'edit'), video: availableModels(profiles, 'video') };
   }, [extraProfiles, locale, preferences?.imageServices]);
   const sync = useCallback(() => {
-    const frame = frameRef.current?.contentWindow as (Window & { threesiWebCanvas?: { sync: (context: CanvasContext, doc?: WebWorkflow, focusId?: string) => void } }) | null;
+    const frame = frameRef.current?.contentWindow as (Window & { threesiWebCanvas?: DesktopCanvasApi & { sync: (context: CanvasContext, doc?: WebWorkflow, focusId?: string) => void } }) | null;
     if (!frame?.threesiWebCanvas) return;
+    if (apiRef) {
+      apiRef.current = Object.assign(frame.threesiWebCanvas, {
+        getDocument: () => frameRef.current?.contentDocument ?? null,
+      });
+    }
     const changed = sent.current !== doc.workflow;
     sent.current = doc.workflow;
     frame.threesiWebCanvas.sync({
       projectId, name, theme: document.body.classList.contains('magic-theme-white') ? 'white' : 'black',
       locale, saveStatus: status, models, defaults: preferences?.serviceAssignments ?? {},
       textModel: cloudTextModel || (preferences?.services.agent?.configured ? preferences.services.agent.model : undefined),
+      chatModels: cloudTextModels,
       save(workflow) {
         const copy = structuredClone(workflow);
         sent.current = copy;
@@ -122,6 +145,10 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
     }, changed ? doc.workflow : undefined, visible ? focusId : undefined);
   }, [cloudTextModel, doc, focusId, locale, models, name, onBack, onChange, onFocused, onOpenCommunity, onOpenLibrary, onSelect, onSettings, onSubmitting, onToggleAgent, onToggleSidebar, onUseStyleReference, preferences, projectId, setLocale, status, visible]);
   useEffect(sync, [sync]);
+  useEffect(() => {
+    window.addEventListener('3si-canvas-ready', sync);
+    return () => window.removeEventListener('3si-canvas-ready', sync);
+  }, [sync]);
   useEffect(() => {
     const observer = new MutationObserver(sync);
     observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });

@@ -262,15 +262,15 @@ async function refreshAgent(id) {
 
 function registerSettings() {
   const ensureTrialActive = async () => {
-    if (trial) await trial.requireActive();
+    if (commercialMode && trial) await trial.requireActive();
   };
   const assertNotCommercial = () => {
     if (commercialMode) throw new Error('正式版仅支持 3SI 官方云服务。');
   };
   if (trial) {
     allowRenderer('desktop:trial-status', () => trial.status());
-    allowRenderer('desktop:trial-usage', async () => { await ensureTrialActive(); return trial.getUsage(); });
-    allowRenderer('desktop:trial-charge-feature', async (body) => { await ensureTrialActive(); return trial.chargeFeature(body); });
+    allowRenderer('desktop:trial-usage', async () => { await trial.requireActive(); return trial.getUsage(); });
+    allowRenderer('desktop:trial-charge-feature', async (body) => { await trial.requireActive(); return trial.chargeFeature(body); });
     allowRenderer('desktop:trial-send-code', (email) => trial.sendEmailCode(email));
     allowRenderer('desktop:trial-connect', (purpose, input) => serializeChange(() => trial.connect(purpose, input)));
     allowRenderer('desktop:trial-disconnect', () => serializeChange(() => trial.disconnect()));
@@ -996,6 +996,25 @@ async function launch() {
         if (key === 'f12' || ((input.control || input.meta) && input.shift && (key === 'i' || key === 'j' || key === 'c'))) {
           event.preventDefault();
         }
+      });
+    } else {
+      window.webContents.on('before-input-event', (event, input) => {
+        if (input.type !== 'keyDown') return;
+        const key = String(input.key || '').toLowerCase();
+        if (key === 'f12' || ((input.control || input.meta) && input.shift && key === 'i')) {
+          event.preventDefault();
+          window.webContents.toggleDevTools();
+        }
+      });
+      const devLogFile = path.join(__dirname, '../../logs/desktop-dev-console.log');
+      window.webContents.on('console-message', (event, legacyLevel, legacyMessage, legacyLine, legacySource) => {
+        const level = typeof event === 'object' && event !== null && 'level' in event ? event.level : legacyLevel;
+        const message = typeof event === 'object' && event !== null && 'message' in event ? event.message : legacyMessage;
+        const line = typeof event === 'object' && event !== null && 'lineNumber' in event ? event.lineNumber : legacyLine;
+        const sourceId = typeof event === 'object' && event !== null && 'sourceId' in event ? event.sourceId : legacySource;
+        fs.mkdir(path.dirname(devLogFile), { recursive: true })
+          .then(() => fs.appendFile(devLogFile, `[${new Date().toISOString()}][${level}] ${message} (${sourceId}:${line})\n`))
+          .catch(() => {});
       });
     }
     window.on('close', (event) => {

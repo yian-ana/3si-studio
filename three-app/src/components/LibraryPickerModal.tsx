@@ -5,6 +5,7 @@ import { useI18n } from '../lib/i18n';
 
 interface Props {
   mode: 'background' | 'material';
+  projectId?: string | null;
   hasCurrentBackground?: boolean;
   onSelectFile(file: File, description?: string): Promise<void> | void;
   onUploadFromDisk(): void;
@@ -14,6 +15,7 @@ interface Props {
 
 export function LibraryPickerModal({
   mode,
+  projectId = null,
   hasCurrentBackground = false,
   onSelectFile,
   onUploadFromDisk,
@@ -21,6 +23,7 @@ export function LibraryPickerModal({
   onClose,
 }: Props) {
   const { t, tr } = useI18n();
+  const [scope, setScope] = useState<'project' | 'global'>(projectId ? 'project' : 'global');
   const [category, setCategory] = useState<'all' | ResourceCategory>(mode === 'background' ? 'environment' : 'texture');
   const [items, setItems] = useState<ResourceLibraryItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -39,7 +42,8 @@ export function LibraryPickerModal({
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    fetch('/api/desktop/library')
+    const qs = scope === 'project' && projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    fetch('/api/desktop/library' + qs)
       .then((res) => res.json())
       .then((data) => {
         if (!alive) return;
@@ -54,7 +58,7 @@ export function LibraryPickerModal({
       .catch(() => { if (alive) setError(t('读取本地资源库失败。', 'Failed to read local asset library.')); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [mode, t]);
+  }, [mode, projectId, scope, t]);
 
   const filtered = items.filter((item) => {
     if (category !== 'all' && item.category !== category) return false;
@@ -107,6 +111,26 @@ export function LibraryPickerModal({
             </h2>
           </div>
           <div className="flex items-center gap-2">
+            {projectId && (
+              <div className="inline-flex rounded-lg border p-0.5 text-xs" style={{ borderColor: 'var(--desktop-border, rgba(255,255,255,0.12))' }}>
+                <button
+                  type="button"
+                  onClick={() => setScope('project')}
+                  className="rounded-md px-2.5 py-1 font-medium transition"
+                  style={scope === 'project' ? { background: 'var(--desktop-text, #fff)', color: 'var(--desktop-surface, #09090b)' } : { color: 'var(--desktop-muted, #a1a1aa)' }}
+                >
+                  {t('本项目库', 'This Project')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScope('global')}
+                  className="rounded-md px-2.5 py-1 font-medium transition"
+                  style={scope === 'global' ? { background: 'var(--desktop-text, #fff)', color: 'var(--desktop-surface, #09090b)' } : { color: 'var(--desktop-muted, #a1a1aa)' }}
+                >
+                  {t('通用库', 'Global')}
+                </button>
+              </div>
+            )}
             {mode === 'background' && hasCurrentBackground && onClearBackground && (
               <button type="button" className="secondary-button !py-1.5 text-xs" onClick={() => { onClearBackground(); onClose(); }}>
                 <Trash2 size={13} /> {t('清除背景', 'Clear Background')}

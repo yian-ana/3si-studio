@@ -63,6 +63,23 @@ const actions = {
   edit_canvas_image: { label: '画布改图', labelEn: 'Editing canvas image', doneEn: 'Canvas image edited', action: 'canvas' },
   search_library: { label: '查询资源库', labelEn: 'Searching library', doneEn: 'Library searched', action: 'read' },
   annotate_live_viewport: { label: '自动标注材质点位', labelEn: 'Auto-pinning surfaces', doneEn: 'Material pins placed', action: 'annotate' },
+  canvas_open_floorplan_workflow: { label: '打开彩平图工作流', labelEn: 'Opening Floor Plan Workflow', doneEn: 'Floor Plan panel ready', action: 'read' },
+  canvas_analyze_floorplan: { label: '分析彩平提示词', labelEn: 'Analyzing Floor Plan', doneEn: 'Floor Plan prompt ready', action: 'prompt' },
+  canvas_generate_floorplan: { label: '生成彩平图', labelEn: 'Generating Floor Plan', doneEn: 'Floor Plan generated', action: 'canvas' },
+  list_projects: { label: '读取项目列表', labelEn: 'Listing projects', doneEn: 'Projects listed', action: 'read' },
+  open_project: { label: '打开项目', labelEn: 'Opening project', doneEn: 'Project opened', action: 'read' },
+  manage_project: { label: '管理项目', labelEn: 'Managing project', doneEn: 'Project updated', action: 'read' },
+  switch_view: { label: '切换界面', labelEn: 'Switching view', doneEn: 'View switched', action: 'read' },
+  create_project: { label: '新建项目', labelEn: 'Creating project', doneEn: 'Project created', action: 'import' },
+  control_3d_camera: { label: '调整 3D 镜头', labelEn: 'Adjusting 3D camera', doneEn: '3D camera updated', action: 'read' },
+  bind_3d_material: { label: '配置 3D 材质/灯光', labelEn: 'Binding 3D material/lighting', doneEn: '3D material/lighting updated', action: 'annotate' },
+  annotate_viewport: { label: '标注画面灯光与说明', labelEn: 'Annotating viewport lighting', doneEn: 'Viewport annotations updated', action: 'annotate' },
+  record_3d_camera_motion: { label: '录制 3D 漫游运镜', labelEn: 'Recording 3D camera motion', doneEn: '3D motion video sent to canvas', action: 'import' },
+  canvas_manage: { label: '编排无限画布', labelEn: 'Updating Infinite Canvas', doneEn: 'Canvas updated', action: 'read' },
+  ui_interact: { label: '操作软件界面', labelEn: 'Interacting with UI', doneEn: 'UI action completed', action: 'read' },
+  find_local_files: { label: '查找本机文件', labelEn: 'Searching local files', doneEn: 'Local files searched', action: 'read' },
+  import_local_model: { label: '导入本机模型', labelEn: 'Importing local model', doneEn: 'Local model imported', action: 'import' },
+  open_local_path: { label: '打开本机路径', labelEn: 'Opening local path', doneEn: 'Local path opened', action: 'read' },
 } as const;
 
 const actionIcons = { read: FileText, prompt: PencilLine, render: Image, canvas: Image, import: Paperclip, annotate: MapPin, error: AlertCircle, stopped: Square };
@@ -273,13 +290,6 @@ export function AgentPanel(props: Props) {
       void importSkpDirect(skpFile);
       return;
     }
-    if (!props.projectId) {
-      setAttachmentError(t(
-        '在项目库首页可直接拖入或选择 .skp 文件一键导入；GLB 模型和风格参考图请先打开一个项目再拖入。',
-        'On Project Home you can drop a .skp file to import directly; for GLB models or style reference images, open a project first.',
-      ));
-      return;
-    }
     const next = [...attachments];
     const directItems: AgentAttachment[] = [];
     const errors: string[] = [];
@@ -292,20 +302,23 @@ export function AgentPanel(props: Props) {
           : t(`无法导入 ${file.name}。请选择 SKP、GLB、PNG、JPG 或 WebP。`, `Cannot import ${file.name}. Please choose SKP, GLB, PNG, JPG, or WebP.`));
       } else if (!file.size) {
         errors.push(t(`${file.name} 是空文件，请重新选择。`, `${file.name} is empty. Please choose another file.`));
+      } else if (kind === 'styleReference') {
+        const currentImgCount = next.filter((item) => item.kind === 'styleReference').length;
+        if (currentImgCount >= 4) {
+          errors.push(t('单次对话最多添加 4 张图片。', 'Up to 4 images can be attached per message.'));
+        } else {
+          next.push({ id: crypto.randomUUID(), kind, file });
+        }
+      } else if (!props.projectId) {
+        errors.push(t('GLB 模型请先打开一个项目再拖入，或直接告诉我文件路径让我帮你建项目并导入。', 'Open a project first to drop a GLB, or tell me the file path to create a project and import it.'));
       } else if (!canAgentImport) {
         if (directItems.some((item) => item.kind === kind)) {
-          errors.push(t(
-            `一次可导入${kind === 'model' ? '一个模型' : '一张风格参考图'}。`,
-            `You can import one ${kind === 'model' ? '3D model' : 'style reference image'} at a time.`,
-          ));
+          errors.push(t('一次可导入一个模型。', 'You can import one 3D model at a time.'));
         } else {
           directItems.push({ id: crypto.randomUUID(), kind, file });
         }
       } else if (next.some((item) => item.kind === kind)) {
-        errors.push(t(
-          `一次可添加${kind === 'model' ? '一个模型' : '一张风格参考图'}，请先移除现有附件。`,
-          `Only one ${kind === 'model' ? '3D model' : 'style reference'} can be attached at once. Remove the existing attachment first.`,
-        ));
+        errors.push(t('一次可添加一个模型，请先移除现有附件。', 'Only one 3D model can be attached at once. Remove the existing attachment first.'));
       } else {
         next.push({ id: crypto.randomUUID(), kind, file });
       }
@@ -381,27 +394,23 @@ export function AgentPanel(props: Props) {
   }
 
   async function submit() {
-    const text = input.trim();
+    const rawText = input.trim();
+    const imageAttachments = attachments.filter((item) => item.kind === 'styleReference');
+    const modelAttachments = attachments.filter((item) => item.kind !== 'styleReference');
+    const text = rawText || (imageAttachments.length ? t(`已发送 ${imageAttachments.length} 张图片：${imageAttachments.map((i) => i.file.name).join('、')}`, `Sent ${imageAttachments.length} image(s): ${imageAttachments.map((i) => i.file.name).join(', ')}`) : '');
     if (!text || controller.current) return;
     setMentionQuery(null);
-    let local: ReturnType<typeof parseSketchUpPath>;
-    try {
-      if (pathPart.current && (text === '取消' || text.toLowerCase() === 'cancel')) {
-        pathPart.current = null; setInput(''); setAttachmentError(''); return;
+    let local: ReturnType<typeof parseSketchUpPath> = null;
+    const isBareSkpPath = /^\s*["“]?[a-z]:[\\/][^<>:"|?*\r\n]+?\.skp["”]?\s*$/i.test(text);
+    if (isBareSkpPath) {
+      try {
+        const parsed = collectSketchUpPath(text, null);
+        local = parsed.model ?? null;
+      } catch {
+        local = null;
       }
-      const parsed = collectSketchUpPath(text, pathPart.current);
-      if (parsed.pending) {
-        pathPart.current = parsed.pending;
-        setInput('');
-        setAttachmentError('');
-        props.append({ role: 'assistant', content: parsed.prompt + t(' 发送「取消」可结束本次导入。', ' Send "cancel" to abort.') });
-        return;
-      }
-      local = parsed.model ?? null;
-    } catch (error) {
-      setAttachmentError(error instanceof Error ? tr(error.message) : t('无法识别 SKP 文件路径。', 'Unable to parse SKP file path.'));
-      return;
     }
+    pathPart.current = null;
     if (local && !canAgentImport) {
       const abort = new AbortController();
       controller.current = abort;
@@ -425,12 +434,8 @@ export function AgentPanel(props: Props) {
       }
       return;
     }
-    if (!local && !props.projectId) {
-      setAttachmentError(t('可直接拖入 .skp 文件一键导入；渲染操作请在打开项目后使用。', 'Drop a .skp file to import directly; open a project first to run renders.'));
-      return;
-    }
     if (!configured) { props.onSettings(); return; }
-    if ((attachments.length || local) && !canAgentImport) {
+    if ((modelAttachments.length || local) && !canAgentImport) {
       setAttachmentError(t('请选择已启用的本机智能体，或直接拖入文件即可本机导入。', 'Select an active local agent, or drag and drop the file directly to import locally.'));
       return;
     }
@@ -447,17 +452,40 @@ export function AgentPanel(props: Props) {
     props.setBusy(true);
     setInput('');
     setAttachmentError('');
-    props.append({ role: 'user', content: activeSkill ? `@${tr(activeSkill.name)} ${messageText}` : messageText });
+    const userDisplayText = imageAttachments.length && rawText
+      ? `${rawText} [${imageAttachments.map((i) => i.file.name).join(', ')}]`
+      : messageText;
+    props.append({ role: 'user', content: activeSkill ? `@${tr(activeSkill.name)} ${userDisplayText}` : userDisplayText });
     let renderAttempted = false;
     try {
       setStatus(local
         ? t(`准备导入 ${local.name}…`, `Preparing to import ${local.name}…`)
-        : attachments.length
-          ? t('准备附件信息…', 'Preparing attachments…')
-          : t('读取视口和参考图…', 'Reading viewport & references…'));
-      const context = local ? { context: {}, images: {} } : await current.current.context(!attachments.length && current.current.acceptsImages !== false);
+        : imageAttachments.length
+          ? t('正在读取发送的图片…', 'Reading attached images…')
+          : modelAttachments.length
+            ? t('准备附件信息…', 'Preparing attachments…')
+            : t('读取当前软件状态…', 'Reading workspace context…'));
+      const chatImageDataUrls: string[] = [];
+      for (const item of imageAttachments.slice(0, 4)) {
+        chatImageDataUrls.push(await blobToDataUrl(item.file));
+      }
+      if (imageAttachments.length) {
+        setAttachments((prev) => prev.filter((item) => item.kind !== 'styleReference'));
+      }
+      const baseContext = local ? { context: {}, images: {} } : await current.current.context(!modelAttachments.length && current.current.acceptsImages !== false);
+      const mergedImages: Record<string, string> = { ...(baseContext.images ?? {}) };
+      chatImageDataUrls.forEach((dataUrl, idx) => {
+        mergedImages[`chatImage${idx + 1}`] = dataUrl;
+      });
+      let context = {
+        context: {
+          ...(baseContext.context ?? {}),
+          ...(chatImageDataUrls.length ? { chatImages: imageAttachments.slice(0, 4).map((item, idx) => ({ index: idx + 1, name: item.file.name })) } : {}),
+        },
+        images: mergedImages,
+      };
       const metadata = local ? [{ id: fileId, kind: 'sketchUp', name: local.name }]
-        : attachments.map(({ id, kind, file }) => ({ id, kind, name: file.name }));
+        : modelAttachments.map(({ id, kind, file }) => ({ id, kind, name: file.name }));
       const messages: Message[] = [
         ...(local ? [] : props.entries.filter((entry) => entry.role !== 'action').slice(-12).map((entry) => ({
           role: entry.role as 'user' | 'assistant', content: entry.content,
@@ -469,16 +497,16 @@ export function AgentPanel(props: Props) {
       const combinedSkillPrompt = activeSkill
         ? `${activeSkill.instructions}${englishReplyDirective}`
         : (englishReplyDirective ? englishReplyDirective.trim() : '');
-      for (let step = 0; step < 6; step++) {
+      for (let step = 0; step < 10; step++) {
         abort.signal.throwIfAborted();
         setStatus(t('正在思考…', 'Thinking…'));
         const response = await fetch('/api/agent/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
           body: JSON.stringify({
-            projectId: props.projectId,
-            provider: props.provider,
+            projectId: current.current.projectId,
+            provider: current.current.provider,
             locale,
-            ...(props.provider === 'cloud' && activeCloudModel ? { model: activeCloudModel.id } : {}),
+            ...(current.current.provider === 'cloud' && activeCloudModel ? { model: activeCloudModel.id } : {}),
             ...(combinedSkillPrompt ? { skillPrompt: combinedSkillPrompt } : {}),
             ...context,
             messages,
@@ -500,14 +528,14 @@ export function AgentPanel(props: Props) {
           current.current.append({ role: 'action', action: 'import', ...result });
           return;
         }
-        if (attachments.length && message.tool_calls?.length) {
+        if (modelAttachments.length && message.tool_calls?.length) {
           const [call] = message.tool_calls;
           if (message.tool_calls.length !== 1 || call.function.name !== 'import_attachments') throw new Error(t('本轮只支持导入附件。', 'Only attachment import is allowed in this turn.'));
           const { attachmentIds } = JSON.parse(call.function.arguments);
           if (!Array.isArray(attachmentIds) || !attachmentIds.length || new Set(attachmentIds).size !== attachmentIds.length
-            || attachmentIds.some((id) => !attachments.some((item) => item.id === id))) throw new Error(t('智能体只能导入本条消息中的附件。', 'Agent can only import attachments from this message.'));
+            || attachmentIds.some((id) => !modelAttachments.some((item) => item.id === id))) throw new Error(t('智能体只能导入本条消息中的附件。', 'Agent can only import attachments from this message.'));
           setStatus(t('正在本地导入附件…', 'Importing attachments locally…'));
-          const selected = attachments.filter((item) => attachmentIds.includes(item.id));
+          const selected = modelAttachments.filter((item) => attachmentIds.includes(item.id));
           const result = await current.current.importAttachments(selected, abort.signal);
           setAttachments((items) => items.filter((item) => !attachmentIds.includes(item.id)));
           current.current.append({ role: 'action', action: 'import', ...result });
@@ -526,16 +554,34 @@ export function AgentPanel(props: Props) {
             renderAttempted = true;
           }
           setStatus(isEn ? `${labelEn}…` : `${label}…`);
-          const result = await current.current.execute(name, JSON.parse(call.function.arguments), abort.signal);
-          const renderResult = result as { taskId?: string; canvasNodeId?: string };
+          const parsedArgs = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+          if (chatImageDataUrls.length) parsedArgs.__chatImages = chatImageDataUrls;
+          const result = await current.current.execute(name, parsedArgs, abort.signal);
+          const renderResult = result as { taskId?: string; canvasNodeId?: string; projectId?: string };
           current.current.append({
             role: 'action',
             content: isEn ? doneEn : `${label}完成`,
             action,
             taskId: renderResult.taskId,
             canvasNodeId: renderResult.canvasNodeId,
+            projectId: renderResult.projectId,
           });
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+          if (['control_3d_camera', 'open_project', 'switch_view', 'import_local_model', 'bind_3d_material', 'annotate_viewport'].includes(name)) {
+            await new Promise((r) => window.setTimeout(r, 150));
+            try {
+              const refreshed = await current.current.context(current.current.acceptsImages !== false);
+              const nextImages: Record<string, string> = { ...(refreshed.images ?? {}) };
+              chatImageDataUrls.forEach((dataUrl, idx) => { nextImages[`chatImage${idx + 1}`] = dataUrl; });
+              context = {
+                context: {
+                  ...(refreshed.context ?? {}),
+                  ...(chatImageDataUrls.length ? { chatImages: imageAttachments.slice(0, 4).map((item, idx) => ({ index: idx + 1, name: item.file.name })) } : {}),
+                },
+                images: nextImages,
+              };
+            } catch {}
+          }
         }
       }
       throw new Error(t('本轮操作已达到上限，已完成的修改已保留。可以继续发送下一步要求。', 'Maximum tool steps reached for this turn. Completed edits were kept — send another message to continue.'));

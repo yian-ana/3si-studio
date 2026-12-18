@@ -112,6 +112,8 @@ export interface ViewportBrushStroke {
   color: string;
   size: number;
   points: ViewportAnnotationPoint[];
+  hidden?: boolean;
+  cameraId?: string;
 }
 
 export interface ViewportTextAnnotation {
@@ -123,6 +125,8 @@ export interface ViewportTextAnnotation {
   targetY?: number;
   color: string;
   fontSize: number;
+  hidden?: boolean;
+  cameraId?: string;
 }
 
 export interface ViewportAnnotations {
@@ -229,6 +233,7 @@ export interface MaterialRegion {
 }
 
 export type MaterialCategory = 'hard' | 'soft' | 'light_strip';
+export type MirrorTone = 'silver' | 'grey' | 'bronze' | 'antique';
 
 export interface MaterialBinding {
   id: string;
@@ -241,9 +246,12 @@ export interface MaterialBinding {
   materialKey?: string;
   finishKey?: string;
   textureKey?: string;
+  mirrorTone?: MirrorTone;
   pinNumber?: number;
   spatialAnchor?: string;
   objectName?: string;
+  hidden?: boolean;
+  cameraId?: string;
   source?: 'user' | 'agent';
 }
 
@@ -483,7 +491,7 @@ export interface DesktopSkill {
   updatedAt?: string;
 }
 
-export type CommunityCategory = 'render_recipe' | 'prompt' | 'comfyui' | 'skill' | 'asset_pack';
+export type CommunityCategory = 'canvas_workflow' | 'render_recipe' | 'prompt' | 'comfyui' | 'skill' | 'asset_pack';
 
 export interface CommunityPost {
   id: string;
@@ -496,6 +504,7 @@ export interface CommunityPost {
     prompt?: string;
     skill?: Partial<DesktopSkill>;
     comfyWorkflow?: unknown;
+    canvasWorkflow?: string;
     tags?: string[];
   };
   status: 'pending' | 'approved' | 'rejected';

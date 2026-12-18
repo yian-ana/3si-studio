@@ -213,7 +213,7 @@ function createTrialClient({ cloudOrigin, allowLoopback, profile, protect, unpro
       return authorized('canvas/videos/query', { method: 'POST', body, signal, timeout: 120_000 });
     },
     agentChat(body, signal) {
-      return authorized('agent/chat', { method: 'POST', body, signal, timeout: 120_000 });
+      return authorized('agent/chat', { method: 'POST', body, signal, timeout: 240_000 });
     },
     transcribeAudio(audioDataUrl, signal) {
       return authorized('audio/transcribe', { method: 'POST', body: { audioDataUrl }, signal, timeout: 45_000 });

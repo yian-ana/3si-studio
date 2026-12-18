@@ -28,7 +28,7 @@ const UNIFIED_IMAGE_SIZES = {
 const SUPPORTED_MODELS = new Set(['gemini-2.5-flash-image', 'gemini-3-pro-image-preview', 'gemini-3.1-flash-image-preview']);
 const SUPPORTED_IMAGE_SIZES = new Set(['1K', '2K']);
 const PRO_NATIVE_ASPECT_RATIOS = new Set(['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']);
-const MATERIAL_CATEGORY_LABELS = { hard: '硬装', soft: '软装', light_strip: '灯带' };
+const MATERIAL_CATEGORY_LABELS = { hard: '硬装', soft: '软装', light_strip: '灯光' };
 const MAX_MATERIAL_BINDINGS = 24;
 const MAX_JSON_BYTES = 96 * 1024 * 1024;
 const MAX_PROXY_BYTES = 18 * 1024 * 1024;
@@ -398,7 +398,7 @@ function legacyGenerationPrompt(body) {
   const materialSummary = [
     hardMaterialCount ? `${hardMaterialCount} 组硬装` : '',
     softMaterialCount ? `${softMaterialCount} 组软装` : '',
-    lightStripMaterialCount ? `${lightStripMaterialCount} 组灯带` : '',
+    lightStripMaterialCount ? `${lightStripMaterialCount} 组灯光` : '',
   ].filter(Boolean).join('、');
   if (expertPrompts.generationModeKey === 'custom_prompt') {
     if (!supplementalPrompt) throw new Error('自定义提示词不能为空。');
@@ -445,7 +445,7 @@ function renderReferenceInstruction(reference, mode) {
   const label = renderReferenceLabel(mode);
   const weight = reference.weight.toFixed(2);
   if (mode === 'same_space_angles') {
-    return `附带 1 张${label}（上一机位），参考强度为 ${weight}。同一面墙、地面、柜体、家具和灯带应延续上一张图的材质、颜色、纹理方向及光泽；自然光保持同一时段，灯具开关、光色和亮暗关系保持一致。以当前 3D 图确定新机位和物件位置，按新视角呈现阴影、高光与反射。上一机位看不到的区域按当前模型和相邻材质延续。局部材质绑定在各自的 Mask 白色范围内优先于这张参考图。`;
+    return `附带 1 张${label}（上一机位），参考强度为 ${weight}。同一面墙、地面、柜体、家具和灯光应延续上一张图的材质、颜色、纹理方向及光泽；自然光保持同一时段，灯具开关、光色和亮暗关系保持一致。以当前 3D 图确定新机位和物件位置，按新视角呈现阴影、高光与反射。上一机位看不到的区域按当前模型和相邻材质延续。局部材质绑定在各自的 Mask 白色范围内优先于这张参考图。`;
   }
   return `附带 1 张${label}。只参考整体风格、空间氛围、色彩倾向和光影比（明暗反差、阴影软硬、亮暗层次），参考强度为 ${weight}。采光方向、光源位置、相机和构图以当前 3D 场景和用户说明为准。不要复制参考图中的户型结构、家具、布局或装饰物。材质由局部 Mask 单独控制，不从风格参考图提取材质。`;
 }
@@ -462,7 +462,7 @@ function generationPrompt(body) {
   const materialSummary = [
     hardMaterialCount ? `${hardMaterialCount} 组硬装` : '',
     softMaterialCount ? `${softMaterialCount} 组软装` : '',
-    lightStripMaterialCount ? `${lightStripMaterialCount} 组灯带` : '',
+    lightStripMaterialCount ? `${lightStripMaterialCount} 组灯光` : '',
   ].filter(Boolean).join('、');
   return [
     '你是一名享誉国际的建筑与室内空间摄影师，擅长以真实光学镜头语言呈现高级写实空间摄影作品。',
@@ -527,10 +527,21 @@ function materialOverviewLine(materialBindings) {
   return `附带 ${materialBindings.length} 组局部材质参考图与黑白 Mask：每组材质仅应用于紧随其后的 Mask 白色区域，黑色区域禁止修改。`;
 }
 
+const MIRROR_TONE_PROMPTS = {
+  silver: '高清银镜（高反射率无偏色平面镜）',
+  grey: '灰镜（微暗中性灰调建筑装饰平面镜）',
+  bronze: '茶镜（暖棕茶色调建筑装饰平面镜）',
+  antique: '微做旧镜（柔和复古微氧化质感平面镜）',
+};
+
 function formatSingleMaterialPrompt(binding, index) {
   const categoryLabel = MATERIAL_CATEGORY_LABELS[binding.category];
   const label = String(binding.label || `${categoryLabel} ${index + 1}`);
   const instruction = materialBindingInstruction(binding);
+  if (binding.mirrorTone && MIRROR_TONE_PROMPTS[binding.mirrorTone]) {
+    const toneDesc = MIRROR_TONE_PROMPTS[binding.mirrorTone];
+    return `${label}（真实物理平面镜 · ${toneDesc}，强度 ${binding.weight.toFixed(2)}）：3D 构图参考图镜面内已渲染真实透视倒影，请严格保留镜中空间结构、物体比例与光学反射透视，将其升级为清晰通透的真实镜面光学反射与精致边框倒角，禁止画成挂画、窗户或实墙。${instruction ? ` 补充要求：${instruction}` : ''}`;
+  }
   if (Number.isInteger(binding.pinNumber) && binding.pinNumber > 0) {
     const pin = circledNumber(binding.pinNumber);
     const obj = typeof binding.objectName === 'string' && binding.objectName.trim() ? binding.objectName.trim() : '';
@@ -628,6 +639,7 @@ function validateCommonGenerationBody(body) {
     if (binding.materialKey != null && typeof binding.materialKey !== 'string') throw new Error('硬装材质类型格式无效。');
     if (binding.finishKey != null && typeof binding.finishKey !== 'string') throw new Error('硬装表面光泽格式无效。');
     if (binding.textureKey != null && typeof binding.textureKey !== 'string') throw new Error('硬装纹理控制格式无效。');
+    if (binding.mirrorTone != null && !MIRROR_TONE_PROMPTS[binding.mirrorTone]) throw new Error('镜面类型格式无效。');
     splitDataUrl(binding.referenceImage, '材质参考图');
     const isPin = Number.isInteger(binding.pinNumber) && binding.pinNumber > 0;
     if (!isPin) {

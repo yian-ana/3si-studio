@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom';
 import { AgentPanel } from './components/AgentPanel';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
-import { DesktopCanvas, mergeDesktopCanvas, type DesktopCanvasDocument } from './components/DesktopCanvas';
+import { DesktopCanvas, mergeDesktopCanvas, type DesktopCanvasApi, type DesktopCanvasDocument } from './components/DesktopCanvas';
 import { choiceKey, formatImageTaskTime, modelOptions } from './lib/imageServices';
 import {
   bakeAnnotationsOnLiveImage,
@@ -30,6 +30,7 @@ import {
   Clapperboard,
   Download,
   Eye,
+  EyeOff,
   Folder,
   Image as ImageIcon,
   Layers,
@@ -50,7 +51,7 @@ import {
   X,
 } from 'lucide-react';
 import * as THREE from 'three';
-import { ThreeViewport, type EditorView, type MotionVideoStyle, type ViewportDisplay, type ViewportHandle } from './components/ThreeViewport';
+import { ThreeViewport, type EditorView, type MirrorSurfaceSpec, type MotionVideoStyle, type ViewportDisplay, type ViewportHandle } from './components/ThreeViewport';
 import { DccLiveWorkspace, DCC_KEEP_VIEWPORT_DIRECTIVE, DCC_KEEP_VIEWPORT_DIRECTIVE_EN, type VisibleLivePin } from './components/DccLiveWorkspace';
 import { CameraMotionModal } from './components/CameraMotionModal';
 import { CAMERA_MOTION_PRESETS, motionLabelWithDirection, sampleCameraMotionPose, type CameraMotionConfig } from './lib/cameraMotion';
@@ -65,7 +66,7 @@ import { blobAsDataUrl, downloadImageSource, getImageDimensions } from './lib/im
 import { removeMaterialReferenceBackground } from './lib/materialBackgroundRemoval';
 import { projectRepository } from './lib/projectRepository';
 import { dedupeMaterialRegions, regionKey } from './lib/materialRegions';
-import { CameraFramePreset, CameraState, CanvasEdge, CanvasNode, CanvasView, GeminiImageModel, GeminiImageSize, GeminiRenderMode, GenHistoryItem, MaterialBinding, MaterialCategory, MaterialRegion, ProjectRecord, ProjectSummary, ProjectWorkspace, PromptPresetCatalog, PromptPresetOption, PromptSelections, RenderCamera, RenderInputImages, RenderProvider, SceneObject, StructureGuideOptions, StylePromptAnalysisDraft, StyleReference, Vector3Tuple, ViewportAnnotationMode, ViewportAnnotations } from './types';
+import { CameraFramePreset, CameraState, CanvasEdge, CanvasNode, CanvasView, GeminiImageModel, GeminiImageSize, GeminiRenderMode, GenHistoryItem, MaterialBinding, MaterialCategory, MaterialRegion, MirrorTone, ProjectRecord, ProjectSummary, ProjectWorkspace, PromptPresetCatalog, PromptPresetOption, PromptSelections, RenderCamera, RenderInputImages, RenderProvider, SceneObject, StructureGuideOptions, StylePromptAnalysisDraft, StyleReference, Vector3Tuple, ViewportAnnotationMode, ViewportAnnotations, ViewportBrushStroke, ViewportTextAnnotation } from './types';
 import type { RenderPromptMode } from './types';
 
 interface ApiServiceStatus {
@@ -188,6 +189,8 @@ function normalizeViewportAnnotations(value: unknown): ViewportAnnotations {
           points: stroke.points
             .filter((point) => point && Number.isFinite(point.x) && Number.isFinite(point.y))
             .map((point) => ({ x: Math.max(0, Math.min(1, Number(point.x))), y: Math.max(0, Math.min(1, Number(point.y))) })),
+          ...(typeof stroke.hidden === 'boolean' ? { hidden: stroke.hidden } : {}),
+          ...(typeof stroke.cameraId === 'string' && stroke.cameraId ? { cameraId: stroke.cameraId } : {}),
         }))
       : [],
     texts: Array.isArray(input.texts)
@@ -198,8 +201,12 @@ function normalizeViewportAnnotations(value: unknown): ViewportAnnotations {
           text: typeof text.text === 'string' ? text.text : tGlobal('文字', 'Text'),
           x: Number.isFinite(text.x) ? Math.max(0, Math.min(1, Number(text.x))) : 0.5,
           y: Number.isFinite(text.y) ? Math.max(0, Math.min(1, Number(text.y))) : 0.5,
+          ...(Number.isFinite(text.targetX) ? { targetX: Math.max(0, Math.min(1, Number(text.targetX))) } : {}),
+          ...(Number.isFinite(text.targetY) ? { targetY: Math.max(0, Math.min(1, Number(text.targetY))) } : {}),
           color: typeof text.color === 'string' ? text.color : '#ff2d2d',
           fontSize: Number.isFinite(text.fontSize) ? Math.max(10, Math.min(96, Number(text.fontSize))) : 28,
+          ...(typeof text.hidden === 'boolean' ? { hidden: text.hidden } : {}),
+          ...(typeof text.cameraId === 'string' && text.cameraId ? { cameraId: text.cameraId } : {}),
         }))
       : [],
   };
@@ -470,10 +477,65 @@ function includesMaterialRegion(regions: MaterialRegion[], target: MaterialRegio
   return regions.some((region) => isSameMaterialRegion(region, target));
 }
 
+const MIRROR_TONE_META: Record<MirrorTone, { zh: string; en: string; colors: [string, string, string]; promptZh: string; promptEn: string }> = {
+  silver: {
+    zh: '高清银镜',
+    en: 'Clear Silver Mirror',
+    colors: ['#eef2f6', '#ffffff', '#cfd8e3'],
+    promptZh: '真实物理高清银镜，高反射率无偏色，严格保留构图参考图镜面内的真实透视倒影与空间结构，细腻精致镜框倒角，禁止画成挂画或实墙。',
+    promptEn: 'True optical clear silver mirror with crisp reflections; strictly preserve the reflected perspective and room geometry shown in the 3D reference image, never turning it into artwork or a solid wall.',
+  },
+  grey: {
+    zh: '灰镜',
+    en: 'Smoked Grey Mirror',
+    colors: ['#6d7682', '#9aa4b2', '#4c545e'],
+    promptZh: '真实物理灰镜（微暗中性灰调建筑装饰镜），严格保留构图参考图镜面内的真实透视倒影与空间结构，细腻镜面光泽，禁止画成挂画或实墙。',
+    promptEn: 'Architectural smoked grey tinted mirror; strictly preserve the reflected perspective and room geometry shown in the 3D reference image with subtle neutral grey tint.',
+  },
+  bronze: {
+    zh: '茶镜',
+    en: 'Bronze Mirror',
+    colors: ['#8c725a', '#c4aa90', '#634f3d'],
+    promptZh: '真实物理茶镜（暖棕茶色调建筑装饰镜），严格保留构图参考图镜面内的真实透视倒影与空间结构，温润金属感反射，禁止画成挂画或实墙。',
+    promptEn: 'Architectural warm bronze tinted mirror; strictly preserve the reflected perspective and room geometry shown in the 3D reference image with warm bronze tint.',
+  },
+  antique: {
+    zh: '微做旧镜',
+    en: 'Antique Mirror',
+    colors: ['#9e9788', '#d2ccc0', '#7a7467'],
+    promptZh: '真实物理微做旧镜（柔和复古微氧化质感平面镜），严格保留构图参考图镜面内的真实透视倒影与空间结构，边缘轻微做旧斑驳，禁止画成挂画或实墙。',
+    promptEn: 'Subtle antique architectural mirror with soft aged patina; strictly preserve the reflected perspective and room geometry shown in the 3D reference image.',
+  },
+};
+
+function createMirrorSwatch(tone: MirrorTone): string {
+  const meta = MIRROR_TONE_META[tone] ?? MIRROR_TONE_META.silver;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 64, 64);
+    grad.addColorStop(0, meta.colors[0]);
+    grad.addColorStop(0.45, meta.colors[1]);
+    grad.addColorStop(0.55, meta.colors[0]);
+    grad.addColorStop(1, meta.colors[2]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(10, 54);
+    ctx.lineTo(54, 10);
+    ctx.stroke();
+  }
+  return canvas.toDataURL('image/png');
+}
+
 function materialCategoryLabel(category: MaterialCategory) {
   if (category === 'hard') return tGlobal('硬装', 'Arch');
   if (category === 'soft') return tGlobal('软装', 'Decor');
-  return tGlobal('灯带', 'Light Strip');
+  return tGlobal('灯光', 'Lighting');
 }
 
 function fileFromClipboardItems(items: DataTransferItemList | readonly DataTransferItem[]) {
@@ -1120,6 +1182,7 @@ export default function App() {
   const [canvasView, setCanvasView] = useState<CanvasView>(DEFAULT_CANVAS_VIEW);
   const [webCanvas, setWebCanvas] = useState<DesktopCanvasDocument>();
   const webCanvasRef = useRef<DesktopCanvasDocument>();
+  const canvasApiRef = useRef<DesktopCanvasApi | null>(null);
   const [canvasOpened, setCanvasOpened] = useState(false);
   const webCanvasSubmissions = useRef(0);
   const setWebCanvasSubmitting = useCallback((busy: boolean) => {
@@ -1311,6 +1374,8 @@ export default function App() {
   const [isProjectsLoading, setIsProjectsLoading] = useState(true);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
+  const currentProjectIdRef = useRef<string | null>(null);
+  currentProjectIdRef.current = currentProjectId;
   const [currentProjectName, setCurrentProjectName] = useState('');
   useEffect(() => {
     document.title = projectScreen === 'workspace' && currentProjectName ? `3SI · ${currentProjectName}` : '3SI';
@@ -1347,6 +1412,55 @@ export default function App() {
   const viewedCamera = useMemo(() => cameras.find((camera) => camera.id === viewedCameraId) ?? null, [cameras, viewedCameraId]);
   const activeAspectPresets = useLegacyGptFrame ? gptAspectPresets : officialGoogleRender
     ? geminiAspectPresets.filter(preset => !['16:10', '2:1', '5:3'].includes(preset)) : geminiAspectPresets;
+  const activeMaterialBindings = useMemo(
+    () => materialBindings.filter((binding) => !binding.hidden),
+    [materialBindings],
+  );
+  const isAnnotationForActiveCamera = useCallback(
+    (item: { cameraId?: string }) => !item.cameraId || !viewedCameraId || item.cameraId === viewedCameraId,
+    [viewedCameraId],
+  );
+  const currentCameraAnnotations = useMemo<ViewportAnnotations>(() => ({
+    strokes: viewportAnnotations.strokes.filter(isAnnotationForActiveCamera),
+    texts: viewportAnnotations.texts.filter(isAnnotationForActiveCamera),
+  }), [isAnnotationForActiveCamera, viewportAnnotations]);
+  const activeViewportAnnotations = useMemo<ViewportAnnotations>(() => ({
+    strokes: currentCameraAnnotations.strokes.filter((s) => !s.hidden),
+    texts: currentCameraAnnotations.texts.filter((item) => !item.hidden),
+  }), [currentCameraAnnotations]);
+  const handleViewportAnnotationsChange = useCallback<React.Dispatch<React.SetStateAction<ViewportAnnotations>>>((nextOrUpdater) => {
+    setViewportAnnotations((prev) => {
+      const keepStroke = (s: { cameraId?: string; hidden?: boolean }) => Boolean(s.hidden) || !isAnnotationForActiveCamera(s);
+      const keepText = (item: { cameraId?: string; hidden?: boolean }) => Boolean(item.hidden) || !isAnnotationForActiveCamera(item);
+      const prevActive: ViewportAnnotations = {
+        strokes: prev.strokes.filter((s) => !keepStroke(s)),
+        texts: prev.texts.filter((item) => !keepText(item)),
+      };
+      const nextActive = typeof nextOrUpdater === 'function' ? nextOrUpdater(prevActive) : nextOrUpdater;
+      return {
+        strokes: [
+          ...prev.strokes.filter(keepStroke),
+          ...nextActive.strokes.map((s) => ({ ...s, cameraId: s.cameraId ?? (viewedCameraId || undefined) })),
+        ],
+        texts: [
+          ...prev.texts.filter(keepText),
+          ...nextActive.texts.map((item) => ({ ...item, cameraId: item.cameraId ?? (viewedCameraId || undefined) })),
+        ],
+      };
+    });
+  }, [isAnnotationForActiveCamera, viewedCameraId]);
+  const allCurrentCameraAnnotationsHidden = useMemo(() => {
+    const total = currentCameraAnnotations.strokes.length + currentCameraAnnotations.texts.length;
+    if (!total) return false;
+    return activeViewportAnnotations.strokes.length === 0 && activeViewportAnnotations.texts.length === 0;
+  }, [activeViewportAnnotations, currentCameraAnnotations]);
+  const toggleCurrentCameraAnnotationsHidden = useCallback(() => {
+    const nextHidden = !allCurrentCameraAnnotationsHidden;
+    setViewportAnnotations((prev) => ({
+      strokes: prev.strokes.map((s) => (isAnnotationForActiveCamera(s) ? { ...s, hidden: nextHidden } : s)),
+      texts: prev.texts.map((item) => (isAnnotationForActiveCamera(item) ? { ...item, hidden: nextHidden } : item)),
+    }));
+  }, [allCurrentCameraAnnotationsHidden, isAnnotationForActiveCamera]);
   const visibleMaterialBindings = useMemo(
     () => materialBindings.filter((binding) => binding.category === activeMaterialCategory),
     [activeMaterialCategory, materialBindings],
@@ -1357,22 +1471,27 @@ export default function App() {
     () => materialBindings.find((binding) => binding.id === regionDialogBindingId) ?? null,
     [materialBindings, regionDialogBindingId],
   );
-  const highlightedBinding = visibleMaterialBindings.find((binding) => binding.id === highlightedBindingId);
+  const highlightedBinding = visibleMaterialBindings.find((binding) => binding.id === highlightedBindingId && !binding.hidden);
+  const mirrorSurfaces = useMemo<MirrorSurfaceSpec[]>(() => (
+    activeMaterialBindings
+      .filter((binding) => Boolean(binding.mirrorTone) && !binding.regions.some((r) => r.meshPath.startsWith('dcc-pin:')))
+      .map((binding) => ({ regions: binding.regions, tone: binding.mirrorTone! }))
+  ), [activeMaterialBindings]);
   const pinNumberByBindingId = useMemo(() => {
     const map = new Map<string, number>();
     let seq = 0;
-    for (const binding of materialBindings) {
+    for (const binding of activeMaterialBindings) {
       if (binding.regions.some((r) => r.meshPath.startsWith('dcc-pin:'))) {
         seq += 1;
         map.set(binding.id, seq);
       }
     }
     return map;
-  }, [materialBindings]);
+  }, [activeMaterialBindings]);
   const visibleLivePins = useMemo<VisibleLivePin[]>(() => {
     const pins: VisibleLivePin[] = [];
     let maxPin = 0;
-    for (const binding of materialBindings) {
+    for (const binding of activeMaterialBindings) {
       const pinNo = pinNumberByBindingId.get(binding.id);
       if (!pinNo) continue;
       maxPin = Math.max(maxPin, pinNo);
@@ -2355,6 +2474,7 @@ export default function App() {
             ...(includeImageData ? { referenceImage: binding.referenceImage, maskImage: binding.maskImage } : {}),
             weight: binding.weight,
             instruction: binding.instruction,
+            ...(binding.mirrorTone ? { mirrorTone: binding.mirrorTone } : {}),
             ...(binding.category === 'hard' ? { materialKey: binding.materialKey, finishKey: binding.finishKey, textureKey: binding.textureKey } : {}),
           };
         }),
@@ -2371,7 +2491,7 @@ export default function App() {
   }, [activeRenderChoice, dccLiveActive, finalImageSize, officialOpenAiRender, pinNumberByBindingId, prompt, promptMode, promptPresetCatalog, promptSelections, renderMode, renderModel, renderProvider, structureGuides, styleReference, viewedCamera]);
 
   const promptPreviewJson = useMemo(() => {
-    const base = buildGenerationRequestPayload({}, materialBindings, { includeImageData: false });
+    const base = buildGenerationRequestPayload({}, activeMaterialBindings, { includeImageData: false });
     if (dccLiveActive && dccLiveFrame) {
       const liveRatio = resolveLiveAspectRatio(dccAspectRatio, dccLiveFrame.camera?.width, dccLiveFrame.camera?.height);
       const liveDirective = [
@@ -2677,7 +2797,7 @@ export default function App() {
             trimBlackBorders: true,
           });
           liveResolvedAspectRatio = resolveLiveAspectRatio(dccAspectRatio, processed.width, processed.height);
-          const pinBindings = materialBindings.filter(
+          const pinBindings = activeMaterialBindings.filter(
             (b) => Boolean(b.referenceImage) && b.regions.some((r) => r.meshPath.startsWith('dcc-pin:')),
           );
           const needDepthForAnchors = structureGuides.depth || pinBindings.length > 0;
@@ -2734,7 +2854,7 @@ export default function App() {
           const referenceWithPins = livePinsToBake.length > 0
             ? await bakeMaterialPinsOnLiveImage(processed.image, livePinsToBake, processed.crop)
             : processed.image;
-          const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, viewportAnnotations, processed.crop);
+          const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, activeViewportAnnotations, processed.crop);
           inputs = {
             referenceImage: referenceWithAnnotations,
             ...(lineartImage ? { lineartImage } : {}),
@@ -2744,11 +2864,15 @@ export default function App() {
           if (!viewport) throw new Error(t('无法捕获渲染相机画面。', 'Unable to capture render camera viewport.'));
           inputs = viewport.captureRenderInputs(structureGuides);
           if (!inputs.referenceImage) throw new Error(t('无法捕获渲染相机画面。', 'Unable to capture render camera viewport.'));
-          latestMaterialBindings = materialBindings.map((binding) => ({
+          const refreshedMap = new Map<string, string>();
+          for (const binding of activeMaterialBindings) {
+            refreshedMap.set(binding.id, viewport.captureMaterialMask(binding.regions));
+          }
+          latestMaterialBindings = activeMaterialBindings.map((binding) => ({
             ...binding,
-            maskImage: viewport.captureMaterialMask(binding.regions),
+            maskImage: refreshedMap.get(binding.id) ?? binding.maskImage,
           }));
-          setMaterialBindings(latestMaterialBindings);
+          setMaterialBindings((prev) => prev.map((b) => (refreshedMap.has(b.id) ? { ...b, maskImage: refreshedMap.get(b.id)! } : b)));
         }
       }
       const baseRequest = buildGenerationRequestPayload(inputs ?? {}, latestMaterialBindings, { camera });
@@ -3454,7 +3578,7 @@ export default function App() {
       const referenceWithPins = pinsToBake.length > 0
         ? await bakeMaterialPinsOnLiveImage(processed.image, pinsToBake, processed.crop)
         : processed.image;
-      const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, viewportAnnotations, processed.crop);
+      const referenceWithAnnotations = await bakeAnnotationsOnLiveImage(referenceWithPins, activeViewportAnnotations, processed.crop);
       setGuidePreview({
         referenceImage: referenceWithAnnotations,
         ...(lineartImage ? { lineartImage } : {}),
@@ -3477,6 +3601,48 @@ export default function App() {
       ctx.fillRect(0, 0, 256, 256);
     }
     return canvas.toDataURL('image/png');
+  };
+
+  const bindMirrorMaterial = (tone: MirrorTone = 'silver') => {
+    if (!selectedMaterialRegions.length) return;
+    const meta = MIRROR_TONE_META[tone];
+    const swatch = createMirrorSwatch(tone);
+    const isPinTarget = selectedMaterialRegions.some((r) => r.meshPath.startsWith('dcc-pin:'));
+    const maskImage = isPinTarget ? '' : (viewportRef.current?.captureMaterialMask(selectedMaterialRegions) ?? '');
+    const binding: MaterialBinding = {
+      id: crypto.randomUUID(),
+      category: 'hard',
+      regions: selectedMaterialRegions,
+      referenceImage: swatch,
+      maskImage,
+      weight: 0.9,
+      mirrorTone: tone,
+      objectName: t(`镜面（${meta.zh}）`, `Mirror (${meta.en})`),
+      instruction: t(meta.promptZh, meta.promptEn),
+    };
+    setActiveMaterialCategory('hard');
+    setMaterialBindings((items) => [...items.slice(0, MAX_MATERIAL_BINDINGS - 1), binding]);
+    setSelectedMaterialRegions([]);
+    setHighlightedBindingId(binding.id);
+    setRegionDialogBindingId(binding.id);
+  };
+
+  const updateMaterialBindingMirrorTone = (bindingId: string, nextTone: MirrorTone | '') => {
+    setMaterialBindings((items) => items.map((item) => {
+      if (item.id !== bindingId) return item;
+      if (!nextTone) {
+        return { ...item, mirrorTone: undefined };
+      }
+      const meta = MIRROR_TONE_META[nextTone];
+      return {
+        ...item,
+        category: 'hard',
+        mirrorTone: nextTone,
+        referenceImage: createMirrorSwatch(nextTone),
+        objectName: t(`镜面（${meta.zh}）`, `Mirror (${meta.en})`),
+        instruction: t(meta.promptZh, meta.promptEn),
+      };
+    }));
   };
 
   const bindSolidColorMaterial = (hex = '#E6DDD1') => {
@@ -3830,12 +3996,14 @@ export default function App() {
       if (options.openAfterCreate) {
         window.history.replaceState(null, '', `/3d?projectId=${encodeURIComponent(project.id)}`);
         await openProject(project.id);
-        return;
+        return project.id;
       }
       setProjectScreen('home');
+      return project.id;
     } catch (createError) {
       setProjectError(createError instanceof Error ? trGlobal(createError.message) : tGlobal('无法创建项目。', 'Failed to create project.'));
       setProjectScreen('home');
+      return null;
     }
   }, [openProject, promptPresetCatalog?.defaults, requireAuth, saveCurrentProject, updateProjectSummary]);
 
@@ -3943,27 +4111,68 @@ export default function App() {
   const latestCanvasImage = [...canvasNodes].reverse().find(node => node.generation || (node.kind === 'result' && node.taskId));
 
   const projectForAgent = () => ({
+    inProject: Boolean(currentProjectId),
+    activeView: currentProjectId ? activePage : 'home',
     name: currentProjectName,
+    projects: projects.slice(0, 40).map((p) => ({ id: p.id, name: p.name })),
     hasModel: Boolean(modelBlob || sketchUpLink?.nativeAssetId),
     objects: sceneObjects.length,
-    camera: viewedCamera ? { name: viewedCamera.name, focalLength: viewedCamera.focalLength, frame: viewedCamera.frame } : null,
+    camera: viewedCamera ? { id: viewedCamera.id, name: viewedCamera.name, focalLength: viewedCamera.focalLength, twoPoint: viewedCamera.projectionMode === 'two-point', frame: viewedCamera.frame } : null,
+    cameras: cameras.map((c) => ({ id: c.id, name: c.name, focalLength: c.focalLength, twoPoint: c.projectionMode === 'two-point', active: c.id === viewedCameraId })),
+    surfaceCount: viewportRef.current?.getSceneInspector?.().surfaces.length ?? 0,
     prompt,
-    materialGroups: materialBindings.map((binding) => ({ category: binding.category, instruction: binding.instruction })),
+    promptMode,
+    generationMode: promptSelections.generationMode,
+    structureGuides,
+    finalImageSize,
+    displayMode,
+    showModelEdges,
+    materialGroups: materialBindings.map((binding) => ({ id: binding.id, objectName: binding.objectName, category: binding.category, hidden: Boolean(binding.hidden), mirrorTone: binding.mirrorTone, instruction: binding.instruction })),
+    viewportCallouts: currentCameraAnnotations.texts.map((item) => ({ id: item.id, text: item.text, targetX: item.targetX ?? item.x, targetY: item.targetY ?? item.y, hidden: Boolean(item.hidden) })),
     hasStyleReference: Boolean(styleReference),
     resultCount: history.length,
     canvasSelection: selectedCanvasImage ? { title: selectedCanvasImage.title } : null,
+    canvas: canvasApiRef.current?.getCanvasStateSummary?.() ?? null,
     canvasModels: {
       generate: desktopPreferences?.serviceAssignments?.generate?.model,
       edit: desktopPreferences?.serviceAssignments?.edit?.model,
     },
   });
 
+  const ensureCanvasApi = async () => {
+    setWorkspaceModal(null);
+    setCanvasOpened(true);
+    setActivePage('output');
+    const deadline = Date.now() + 3500;
+    while (!canvasApiRef.current && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 80));
+    }
+    if (!canvasApiRef.current) {
+      throw new Error(t('无限画布正在初始化，请稍后重试。', 'Infinite Canvas is still initializing, please retry in a moment.'));
+    }
+    return canvasApiRef.current;
+  };
+
+  const launchCanvasWorkflowFromCommunity = (workflowId: string, meta?: { title?: string }) => {
+    if (!currentProjectId) return;
+    void (async () => {
+      try {
+        const api = await ensureCanvasApi();
+        if (workflowId === 'floorplan') {
+          await api.spawnFloorplanPanel({ label: meta?.title || t('彩平图工作流', 'Colored Floor Plan') });
+        }
+      } catch (err) {
+        setProjectError(err instanceof Error ? err.message : t('无法打开画布工作流。', 'Unable to open canvas workflow.'));
+      }
+    })();
+  };
+
   const agentContext = async (includeImages: boolean) => {
     if (isOptimizingModel || desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current) {
       throw new Error(t('请等待当前任务完成后再使用助手。', 'Please wait for the active task to finish before using 3SI Agent.'));
     }
     const images: Record<string, string> = {};
-    if (!includeImages) return { context: projectForAgent(), images };
+    if (!currentProjectId || !includeImages) return { context: projectForAgent(), images };
     const resize = async (source: string) => {
       const bitmap = await createImageBitmap(await (await fetch(source)).blob());
       try {
@@ -4161,71 +4370,195 @@ export default function App() {
   const executeAgentTool = async (name: string, args: Record<string, unknown>, signal: AbortSignal) => {
     if (name === 'read_project') return projectForAgent();
     if (name === 'search_library') {
-      const res = await fetch('/api/desktop/library', { signal });
-      if (!res.ok) throw new Error(t('无法读取本地资源库。', 'Unable to read local asset library.'));
-      const data = await res.json() as { items?: Array<{ id: string; name: string; category: string; tags?: string[]; promptText?: string; imageUrl?: string }> };
+      const chatImages = Array.isArray(args.__chatImages) ? (args.__chatImages as string[]) : [];
+      const saveIdx = Number(args.saveChatImageIndex);
+      if (Number.isInteger(saveIdx) && saveIdx >= 1 && chatImages[saveIdx - 1]) {
+        const saveName = typeof args.saveName === 'string' && args.saveName.trim() ? args.saveName.trim() : t('新材质贴图', 'New Texture');
+        const saveCat = typeof args.category === 'string' && args.category !== 'all' ? args.category : 'texture';
+        const saveRes = await fetch('/api/desktop/library', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            ...(currentProjectId && args.scope !== 'global' ? { projectId: currentProjectId } : {}),
+            name: saveName,
+            category: saveCat,
+            tags: Array.isArray(args.saveTags) ? args.saveTags : [],
+            imageDataUrl: chatImages[saveIdx - 1],
+          }),
+        });
+        const savedData = await saveRes.json().catch(() => ({}));
+        if (!saveRes.ok) throw new Error(savedData.error || t('保存材质到项目库失败。', 'Failed to save asset to library.'));
+        return { ok: true, saved: savedData.item };
+      }
+      const scopeMode = typeof args.scope === 'string' ? args.scope : 'auto';
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
       const category = typeof args.category === 'string' ? args.category : 'all';
-      const items = (Array.isArray(data.items) ? data.items : [])
+      type LibRaw = { id: string; name: string; category: string; tags?: string[]; promptText?: string; imageUrl?: string; scope?: string };
+      const fetchScope = async (pid: string) => {
+        const qs = pid ? `?projectId=${encodeURIComponent(pid)}` : '';
+        const res = await fetch('/api/desktop/library' + qs, { signal });
+        if (!res.ok) return [] as LibRaw[];
+        const d = await res.json() as { items?: LibRaw[] };
+        return (Array.isArray(d.items) ? d.items : []).map((it) => ({ ...it, scope: pid ? 'project' : 'global' }));
+      };
+      let rawList: LibRaw[] = [];
+      if (currentProjectId && scopeMode !== 'global') {
+        rawList = await fetchScope(currentProjectId);
+      }
+      if (scopeMode === 'global' || (scopeMode === 'auto' && rawList.length < 40)) {
+        const globalItems = await fetchScope('');
+        rawList = [...rawList, ...globalItems];
+      }
+      const items = rawList
         .filter((item) => Boolean(item.imageUrl))
         .filter((item) => category === 'all' || item.category === category)
         .filter((item) => !query || item.name.toLowerCase().includes(query) || (item.tags ?? []).some((tag) => tag.toLowerCase().includes(query)))
         .slice(0, 40)
-        .map(({ id, name: itemName, category: cat, tags, promptText }) => ({ id, name: itemName, category: cat, tags: tags ?? [], promptText: promptText || '' }));
-      return { ok: true, count: items.length, items };
+        .map(({ id, name: itemName, category: cat, tags, promptText, scope }) => ({
+          id, name: itemName, category: cat, scope: scope || 'global', tags: tags ?? [], promptText: promptText || '',
+        }));
+      return { ok: true, count: items.length, projectLibraryActive: Boolean(currentProjectId), items };
     }
     if (name === 'annotate_live_viewport') {
-      if (!dccLiveActive || !dccLiveFrame) {
-        throw new Error(t('当前未开启实时联动视口，请先从 3ds Max / Blender / SketchUp 同步实时画面后再自动标点。', 'Live Sync viewport is not active. Sync a live frame from 3ds Max / Blender / SketchUp first.'));
+      const isLiveMode = Boolean(dccLiveActive && dccLiveFrame);
+      if (!isLiveMode && !currentProjectIdRef.current) {
+        throw new Error(t('请先打开一个项目或开启实时联动视口后再自动标点。', 'Open a project or enable Live Sync viewport first.'));
       }
       const rawPins = Array.isArray(args.pins) ? args.pins as Array<{
-        objectName: string; category: 'hard' | 'soft'; x: number; y: number;
+        objectName: string; category: 'hard' | 'soft' | 'light_strip'; x: number; y: number;
+        linePoints?: Array<{ x: number; y: number }>;
         instruction?: string; solidColor?: string; libraryItemId?: string;
       }> : [];
       if (!rawPins.length) throw new Error(t('未收到有效标注点位。', 'No valid annotation pins returned.'));
 
-      // Optionally load library items if any pin referenced a libraryItemId
+      const toViewportPt = (pt: { x: number; y: number }) => (
+        !isLiveMode && viewportRef.current?.frameToViewportPoint
+          ? viewportRef.current.frameToViewportPoint(pt.x, pt.y)
+          : { x: Math.min(0.98, Math.max(0.02, pt.x)), y: Math.min(0.98, Math.max(0.02, pt.y)) }
+      );
+      const compactLabel = (raw: string) => {
+        const cleaned = raw.replace(/[：:，,。；;（(].*$/, '').trim() || raw.trim();
+        return cleaned.slice(0, 12);
+      };
+
+      // Optionally load library items (project library prioritized over global library)
       const libraryMap = new Map<string, { name: string; imageUrl: string; promptText?: string }>();
       if (rawPins.some((p) => p.libraryItemId)) {
-        try {
-          const libRes = await fetch('/api/desktop/library', { signal });
-          if (libRes.ok) {
-            const libData = await libRes.json() as { items?: Array<{ id: string; name: string; imageUrl?: string; promptText?: string }> };
-            for (const item of libData.items ?? []) {
-              if (item.id && item.imageUrl) libraryMap.set(item.id, { name: item.name, imageUrl: item.imageUrl, promptText: item.promptText });
+        for (const qs of [currentProjectId ? `?projectId=${encodeURIComponent(currentProjectId)}` : null, ''].filter((v): v is string => v !== null)) {
+          try {
+            const libRes = await fetch('/api/desktop/library' + qs, { signal });
+            if (libRes.ok) {
+              const libData = await libRes.json() as { items?: Array<{ id: string; name: string; imageUrl?: string; promptText?: string }> };
+              for (const item of libData.items ?? []) {
+                if (item.id && item.imageUrl && !libraryMap.has(item.id)) {
+                  libraryMap.set(item.id, { name: item.name, imageUrl: item.imageUrl, promptText: item.promptText });
+                }
+              }
             }
+          } catch {}
+        }
+      }
+
+      // Batch GPU pixel-ID picking once for all 3D material pins (exact match with viewport near-clip & two-point projection)
+      const materialPinIndices: number[] = [];
+      const materialPinCoords: Array<{ x: number; y: number }> = [];
+      if (!isLiveMode) {
+        rawPins.forEach((p, idx) => {
+          if (p.category !== 'light_strip') {
+            materialPinIndices.push(idx);
+            materialPinCoords.push({ x: p.x, y: p.y });
           }
-        } catch {}
+        });
+      }
+      const gpuPickMap = new Map<number, { regions: MaterialRegion[]; hitLabel: string | null }>();
+      if (!isLiveMode && materialPinCoords.length) {
+        const pickedList = viewportRef.current?.pickRegionsAtNormalizedPoints(materialPinCoords) ?? [];
+        materialPinIndices.forEach((pinIdx, k) => {
+          if (pickedList[k]) gpuPickMap.set(pinIdx, pickedList[k]);
+        });
       }
 
       const placedLabels: Array<{ x: number; y: number }> = [];
       const pickNonOverlappingLabel = (tx: number, ty: number) => {
         const candidates = [
-          { x: Math.min(0.86, Math.max(0.02, tx - 0.03)), y: Math.max(0.03, ty - 0.09) },
-          { x: Math.min(0.86, Math.max(0.02, tx + 0.05)), y: Math.max(0.03, ty - 0.06) },
-          { x: Math.min(0.86, Math.max(0.02, tx - 0.12)), y: Math.max(0.03, ty - 0.06) },
+          { x: Math.min(0.86, Math.max(0.02, tx - 0.03)), y: Math.max(0.03, ty - 0.08) },
+          { x: Math.min(0.86, Math.max(0.02, tx + 0.05)), y: Math.max(0.03, ty - 0.05) },
+          { x: Math.min(0.86, Math.max(0.02, tx - 0.11)), y: Math.max(0.03, ty - 0.05) },
           { x: Math.min(0.86, Math.max(0.02, tx - 0.03)), y: Math.min(0.9, ty + 0.06) },
         ];
         for (const c of candidates) {
-          if (!placedLabels.some((p) => Math.abs(p.x - c.x) < 0.1 && Math.abs(p.y - c.y) < 0.06)) {
+          if (!placedLabels.some((p) => Math.abs(p.x - c.x) < 0.09 && Math.abs(p.y - c.y) < 0.055)) {
             placedLabels.push(c);
             return c;
           }
         }
-        const fallback = { x: Math.min(0.86, Math.max(0.02, tx - 0.03)), y: Math.max(0.03, ty - 0.09) };
+        const fallback = { x: Math.min(0.86, Math.max(0.02, tx - 0.03)), y: Math.max(0.03, ty - 0.08) };
         placedLabels.push(fallback);
         return fallback;
       };
 
       const newBindings: MaterialBinding[] = [];
-      const summary: Array<{ pinNumber: number; objectName: string; category: string; matchedLibrary?: string; solidColor?: string }> = [];
+      const newLightCallouts: ViewportTextAnnotation[] = [];
+      const newLightStrokes: ViewportBrushStroke[] = [];
+      const summary: Array<{
+        pinNumber: number; objectName: string; category: string;
+        matchedLibrary?: string; solidColor?: string; hitSurface?: string | null; mode: string;
+      }> = [];
       for (let i = 0; i < rawPins.length; i += 1) {
         const pin = rawPins[i];
-        const lbl = pickNonOverlappingLabel(pin.x, pin.y);
         let referenceImage = '';
         let instruction = pin.instruction?.trim() || '';
         let matchedLibrary: string | undefined;
         let solidColor: string | undefined;
+
+        // Lighting annotations: NEVER bind to bottom material cards; draw warm lines for linear strips and compact callouts for pendant/wall lights
+        if (pin.category === 'light_strip') {
+          const validLine = Array.isArray(pin.linePoints)
+            ? pin.linePoints.filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y))
+            : [];
+          const shortText = compactLabel(pin.objectName);
+          if (validLine.length >= 2) {
+            const vpLine = validLine.map((pt) => toViewportPt(pt));
+            newLightStrokes.push({
+              id: crypto.randomUUID(),
+              color: '#f59e0b',
+              size: 4,
+              points: vpLine,
+              cameraId: viewedCameraId || undefined,
+            });
+            const mid = vpLine[Math.floor(vpLine.length / 2)];
+            const lbl = pickNonOverlappingLabel(mid.x, mid.y);
+            newLightCallouts.push({
+              id: crypto.randomUUID(),
+              text: shortText,
+              x: lbl.x,
+              y: lbl.y,
+              targetX: mid.x,
+              targetY: mid.y,
+              color: '#f59e0b',
+              fontSize: Math.max(12, Math.min(annotationFontSize, 15)),
+              cameraId: viewedCameraId || undefined,
+            });
+            summary.push({ pinNumber: i + 1, objectName: shortText, category: 'light_strip', mode: 'light_line' });
+          } else {
+            const vpPt = toViewportPt({ x: pin.x, y: pin.y });
+            const lbl = pickNonOverlappingLabel(vpPt.x, vpPt.y);
+            newLightCallouts.push({
+              id: crypto.randomUUID(),
+              text: shortText,
+              x: lbl.x,
+              y: lbl.y,
+              targetX: vpPt.x,
+              targetY: vpPt.y,
+              color: '#f59e0b',
+              fontSize: Math.max(12, Math.min(annotationFontSize, 15)),
+              cameraId: viewedCameraId || undefined,
+            });
+            summary.push({ pinNumber: i + 1, objectName: shortText, category: 'light_strip', mode: 'light_callout' });
+          }
+          continue;
+        }
 
         if (pin.libraryItemId && libraryMap.has(pin.libraryItemId)) {
           const libItem = libraryMap.get(pin.libraryItemId)!;
@@ -4246,44 +4579,174 @@ export default function App() {
           else if (!instruction.includes(solidColor)) instruction = t(`${instruction}，主色调 ${solidColor}`, `${instruction}, primary hex ${solidColor}`);
         }
 
-        newBindings.push({
-          id: crypto.randomUUID(),
-          category: pin.category === 'soft' ? 'soft' : 'hard',
-          objectName: pin.objectName,
-          source: 'agent',
-          regions: [{
-            meshPath: `dcc-pin:${crypto.randomUUID()}`,
-            materialIndex: 0,
-            label: pin.objectName,
-            pinX: pin.x,
-            pinY: pin.y,
-            pinLabelX: lbl.x,
-            pinLabelY: lbl.y,
-          }],
-          referenceImage,
-          maskImage: '',
-          weight: 0.85,
-          instruction,
-        });
-        summary.push({ pinNumber: i + 1, objectName: pin.objectName, category: pin.category, matchedLibrary, solidColor });
+        if (isLiveMode) {
+          const lbl = pickNonOverlappingLabel(pin.x, pin.y);
+          newBindings.push({
+            id: crypto.randomUUID(),
+            category: pin.category === 'soft' ? 'soft' : 'hard',
+            objectName: pin.objectName,
+            source: 'agent',
+            regions: [{
+              meshPath: `dcc-pin:${crypto.randomUUID()}`,
+              materialIndex: 0,
+              label: pin.objectName,
+              pinX: pin.x,
+              pinY: pin.y,
+              pinLabelX: lbl.x,
+              pinLabelY: lbl.y,
+            }],
+            referenceImage,
+            maskImage: '',
+            weight: 0.85,
+            instruction,
+          });
+          summary.push({ pinNumber: i + 1, objectName: pin.objectName, category: pin.category, matchedLibrary, solidColor, mode: 'live' });
+        } else {
+          // 3D Model Viewport Mode: GPU pixel-ID picked regions (100% aligned with near-clip & two-point projection)
+          const picked = gpuPickMap.get(i);
+          const pickedRegions = picked?.regions ?? [];
+          if (pickedRegions.length > 0) {
+            if (!referenceImage) {
+              solidColor = '#E6E2DC';
+              referenceImage = createSolidColorSwatch(solidColor);
+            }
+            const maskImage = viewportRef.current?.captureMaterialMask(pickedRegions) ?? '';
+            newBindings.push({
+              id: crypto.randomUUID(),
+              category: pin.category === 'soft' ? 'soft' : 'hard',
+              objectName: pin.objectName,
+              source: 'agent',
+              regions: pickedRegions,
+              referenceImage,
+              maskImage,
+              weight: 0.85,
+              instruction: instruction || pin.objectName,
+            });
+            summary.push({
+              pinNumber: i + 1,
+              objectName: pin.objectName,
+              category: pin.category,
+              matchedLibrary,
+              solidColor,
+              hitSurface: picked?.hitLabel ?? null,
+              mode: '3d_gpu_pick',
+            });
+          } else {
+            summary.push({
+              pinNumber: i + 1,
+              objectName: pin.objectName,
+              category: pin.category,
+              hitSurface: null,
+              mode: '3d_miss',
+            });
+          }
+        }
       }
 
       flushSync(() => {
-        setMaterialBindings((prev) => {
-          const kept = prev.filter((item) => !(item.source === 'agent' && !item.referenceImage));
-          const room = Math.max(0, MAX_MATERIAL_BINDINGS - kept.length);
-          return [...kept, ...newBindings.slice(0, room)];
-        });
+        if (newBindings.length) {
+          setMaterialBindings((prev) => {
+            const kept = prev.filter((item) => !(item.source === 'agent' && !item.referenceImage));
+            const room = Math.max(0, MAX_MATERIAL_BINDINGS - kept.length);
+            return [...kept, ...newBindings.slice(0, room)];
+          });
+          setIsMaterialBindingMode(true);
+        }
+        if (newLightCallouts.length || newLightStrokes.length) {
+          setViewportAnnotations((prev) => ({
+            strokes: [...prev.strokes, ...newLightStrokes],
+            texts: [...prev.texts, ...newLightCallouts],
+          }));
+        }
         setSelectedMaterialRegions([]);
-        setIsMaterialBindingMode(true);
         setDccCameraChangedNotice(false);
       });
-      return { ok: true, count: newBindings.length, pins: summary };
+      return {
+        ok: true,
+        count: newBindings.length,
+        lightingLines: newLightStrokes.length,
+        lightingCallouts: newLightCallouts.length,
+        pins: summary,
+      };
     }
     if (name === 'set_prompt') {
-      if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw new Error(t('提示词格式无效。', 'Invalid prompt format.'));
-      flushSync(() => setPrompt(args.prompt as string));
-      return { ok: true, prompt: args.prompt };
+      const chatImages = Array.isArray(args.__chatImages) ? (args.__chatImages as string[]) : [];
+      const styleChatIdx = Number(args.styleReferenceChatImageIndex);
+      let nextStyleRef: StyleReference | null | undefined;
+      if (args.clearStyleReference === true) {
+        nextStyleRef = null;
+      } else if (Number.isInteger(styleChatIdx) && styleChatIdx >= 1 && chatImages[styleChatIdx - 1]) {
+        const resp = await fetch(chatImages[styleChatIdx - 1]);
+        const blob = await resp.blob();
+        const file = new File([blob], `style-ref-${styleChatIdx}.png`, { type: blob.type || 'image/png' });
+        const w = typeof args.styleReferenceWeight === 'number' ? THREE.MathUtils.clamp(args.styleReferenceWeight, 0.05, 1) : styleReferenceWeight;
+        nextStyleRef = await readStyleReferenceFile(file, w);
+      } else if (typeof args.styleReferenceLibraryKeyword === 'string' && args.styleReferenceLibraryKeyword.trim()) {
+        const kw = args.styleReferenceLibraryKeyword.trim().toLowerCase();
+        type LibEntry = { name: string; imageUrl?: string; tags?: string[] };
+        const list: LibEntry[] = [];
+        for (const qs of [currentProjectId ? `?projectId=${encodeURIComponent(currentProjectId)}` : null, ''].filter((v): v is string => v !== null)) {
+          try {
+            const r = await fetch('/api/desktop/library' + qs, { signal });
+            if (r.ok) list.push(...(((await r.json()) as { items?: LibEntry[] }).items ?? []));
+          } catch {}
+        }
+        const hit = list.find((it) => it.imageUrl && (it.name.toLowerCase().includes(kw) || (it.tags ?? []).some((tg) => tg.toLowerCase().includes(kw))));
+        if (hit?.imageUrl) {
+          const r = await fetch(hit.imageUrl, { signal });
+          if (r.ok) {
+            const b = await r.blob();
+            const f = new File([b], `${hit.name}.jpg`, { type: b.type || 'image/jpeg' });
+            const w = typeof args.styleReferenceWeight === 'number' ? THREE.MathUtils.clamp(args.styleReferenceWeight, 0.05, 1) : styleReferenceWeight;
+            nextStyleRef = await readStyleReferenceFile(f, w);
+          }
+        }
+      }
+      flushSync(() => {
+        if (typeof args.prompt === 'string' && args.prompt.trim()) {
+          setPrompt(args.prompt.slice(0, 12000));
+        }
+        if (args.promptMode === 'auto' || args.promptMode === 'manual') {
+          setPromptMode(args.promptMode);
+        }
+        if (args.generationMode === 'normal_render' || args.generationMode === 'same_space_angles' || args.generationMode === 'same_style_spaces') {
+          const gm = args.generationMode;
+          setPromptSelections((prev) => ({ ...prev, generationMode: gm }));
+        }
+        if (args.structureGuides && typeof args.structureGuides === 'object') {
+          const sg = args.structureGuides as Partial<StructureGuideOptions>;
+          setStructureGuides((prev) => ({
+            depth: typeof sg.depth === 'boolean' ? sg.depth : prev.depth,
+            normal: typeof sg.normal === 'boolean' ? sg.normal : prev.normal,
+            lineart: typeof sg.lineart === 'boolean' ? sg.lineart : prev.lineart,
+            colorBlocks: typeof sg.colorBlocks === 'boolean' ? sg.colorBlocks : prev.colorBlocks,
+          }));
+        }
+        if (nextStyleRef !== undefined) {
+          setStyleReference(nextStyleRef);
+        } else if (typeof args.styleReferenceWeight === 'number' && Number.isFinite(args.styleReferenceWeight)) {
+          const w = THREE.MathUtils.clamp(args.styleReferenceWeight, 0.05, 1);
+          setStyleReferenceWeight(w);
+          setStyleReference((prev) => (prev ? { ...prev, weight: w } : null));
+        }
+        if (args.finalImageSize === '1K' || args.finalImageSize === '2K' || args.finalImageSize === '4K') {
+          setFinalImageSize(args.finalImageSize);
+        }
+        if (args.displayMode === 'textured' || args.displayMode === 'shaded' || args.displayMode === 'wireframe' || args.displayMode === 'clay') {
+          setDisplayMode(args.displayMode === 'clay' ? 'shaded' : args.displayMode);
+        }
+        if (typeof args.showModelEdges === 'boolean') {
+          setShowModelEdges(args.showModelEdges);
+        }
+      });
+      return {
+        ok: true,
+        prompt: typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt : prompt,
+        promptMode: args.promptMode || promptMode,
+        generationMode: args.generationMode || promptSelections.generationMode,
+        finalImageSize: args.finalImageSize || finalImageSize,
+        displayMode: args.displayMode || displayMode,
+      };
     }
     if (name === 'render_image') {
       if (!activeImageApiConfigured) { setDesktopSettingsSection('service-render'); throw new Error(t('请先选择三维渲染模型，再发送生成要求。', 'Please configure a 3D Render model first.')); }
@@ -4311,6 +4774,851 @@ export default function App() {
           : t(`正在生成画布图片 · ${serviceChoice.model}`, `Generating canvas image · ${serviceChoice.model}`) }].slice(-100));
       return runCanvasImageJob({ operation, prompt: args.prompt, aspectRatio: ratio > 1.25 ? '16:9' : ratio < 0.8 ? '9:16' : '1:1',
         serviceChoice, sourceNodeId: source?.id }, signal);
+    }
+    if (name === 'list_projects') {
+      return {
+        ok: true,
+        count: projects.length,
+        projects: projects.slice(0, 50).map((p) => ({
+          id: p.id,
+          name: p.name,
+          updatedAt: p.updatedAt,
+          current: p.id === currentProjectId,
+        })),
+      };
+    }
+    if (name === 'open_project') {
+      const targetId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      const targetName = typeof args.name === 'string' ? args.name.trim() : '';
+      const targetView = args.view === 'canvas' ? 'canvas' : '3d';
+      const found = targetId
+        ? projects.find((p) => p.id === targetId)
+        : (projects.find((p) => p.name === targetName)
+          || projects.find((p) => p.name.toLowerCase() === targetName.toLowerCase())
+          || projects.find((p) => p.name.toLowerCase().includes(targetName.toLowerCase())));
+      if (!found) {
+        const names = projects.slice(0, 12).map((p) => p.name).join('、') || t('暂无项目', 'None');
+        throw new Error(t(`未找到名为「${targetName || targetId}」的项目。当前已有项目：${names}`, `Project "${targetName || targetId}" not found. Existing projects: ${names}`));
+      }
+      await openProject(found.id, { updateUrl: true });
+      currentProjectIdRef.current = found.id;
+      setWorkspaceModal(null);
+      if (targetView === 'canvas') {
+        setCanvasOpened(true);
+        setActivePage('output');
+      } else {
+        setActivePage('config');
+      }
+      setAgentOpen(true);
+      return { ok: true, projectId: found.id, name: found.name, view: targetView };
+    }
+    if (name === 'switch_view') {
+      const view = typeof args.view === 'string' ? args.view : '';
+      if (view === 'home') {
+        if (isWorkspaceReadyRef.current) await saveCurrentProject();
+        setWorkspaceModal(null);
+        setProjectScreen('home');
+        setAgentOpen(true);
+        return { ok: true, view: 'home' };
+      }
+      if (!currentProjectId) {
+        throw new Error(t('请先打开或新建一个项目，再切换到该界面。', 'Open or create a project first before switching to that view.'));
+      }
+      if (view === '3d') {
+        setWorkspaceModal(null);
+        setActivePage('config');
+        return { ok: true, view: '3d' };
+      }
+      if (view === 'canvas') {
+        setWorkspaceModal(null);
+        setCanvasOpened(true);
+        setActivePage('output');
+        return { ok: true, view: 'canvas' };
+      }
+      if (view === 'community') {
+        setWorkspaceModal('community');
+        return { ok: true, view: 'community' };
+      }
+      if (view === 'library') {
+        setWorkspaceModal('library');
+        return { ok: true, view: 'library' };
+      }
+      throw new Error(t('不支持的目标界面。', 'Unsupported target view.'));
+    }
+    if (name === 'open_local_path') {
+      const res = await fetch('/api/agent/open-local-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ path: args.path }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || t('无法打开该本机路径。', 'Unable to open local path.'));
+      return data;
+    }
+    if (name === 'create_project') {
+      const projectName = typeof args.name === 'string' && args.name.trim() ? args.name.trim().slice(0, 80) : t('未命名项目', 'Untitled Project');
+      const createdId = await createProjectCardFromParent(projectName, { openAfterCreate: true });
+      if (!createdId) throw new Error(t('创建项目失败，请检查权限或重试。', 'Failed to create project.'));
+      currentProjectIdRef.current = createdId;
+      setAgentOpen(true);
+      return { ok: true, projectId: createdId, name: projectName };
+    }
+    if (name === 'find_local_files') {
+      const res = await fetch('/api/agent/find-files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          directory: args.directory,
+          keyword: args.keyword,
+          extensions: args.extensions,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || t('查找本机文件失败。', 'Failed to search local files.'));
+      return data;
+    }
+    if (name === 'import_local_model') {
+      const filePath = typeof args.filePath === 'string' ? args.filePath.trim() : '';
+      if (!filePath) throw new Error(t('请提供有效的本机模型文件路径。', 'Please provide a valid local model file path.'));
+      const fileName = filePath.split(/[\\/]/).pop() || 'model';
+      const customProjectName = typeof args.projectName === 'string' ? args.projectName.trim() : '';
+      if (/\.skp$/i.test(fileName)) {
+        const result = await importAgentSketchUpPath(filePath, customProjectName ? `${customProjectName}.skp` : fileName, signal, () => {});
+        return { ok: true, ...result };
+      }
+      if (/\.glb$/i.test(fileName)) {
+        if (!currentProjectIdRef.current) {
+          const newId = await createProjectCardFromParent(customProjectName || fileName.replace(/\.glb$/i, ''), { openAfterCreate: true });
+          if (!newId) throw new Error(t('无法自动创建项目用于导入 GLB。', 'Unable to create a project for GLB import.'));
+          currentProjectIdRef.current = newId;
+          setAgentOpen(true);
+        }
+        const fileRes = await fetch('/api/agent/read-local-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({ filePath }),
+        });
+        if (!fileRes.ok) {
+          const errData = await fileRes.json().catch(() => ({}));
+          throw new Error(errData.error || t('无法读取该 GLB 文件。', 'Unable to read GLB file.'));
+        }
+        const blob = await fileRes.blob();
+        const file = new File([blob], fileName, { type: 'model/gltf-binary' });
+        const result = await importAgentAttachments([{ id: crypto.randomUUID(), kind: 'model', file }], signal);
+        return { ok: true, ...result };
+      }
+      throw new Error(t('目前支持直接导入 .skp 或 .glb 3D 模型文件。', 'Only .skp or .glb 3D model files can be imported directly.'));
+    }
+    if (name === 'canvas_open_floorplan_workflow') {
+      if (!currentProjectId) {
+        const createdId = await createProjectCardFromParent(t('彩平图项目', 'Floor Plan Project'), { openAfterCreate: true });
+        if (!createdId) throw new Error(t('请先打开或创建一个项目再使用彩平图工作流。', 'Open or create a project first.'));
+      }
+      const api = await ensureCanvasApi();
+      const chatImages = Array.isArray(args.__chatImages) ? (args.__chatImages as string[]) : [];
+      const planIdx = Number(args.planImageIndex);
+      const refIdx = Number(args.refImageIndex);
+      const planUrl = Number.isInteger(planIdx) && planIdx >= 1 ? chatImages[planIdx - 1] : undefined;
+      const refUrl = Number.isInteger(refIdx) && refIdx >= 1 ? chatImages[refIdx - 1] : undefined;
+      const existingNodeId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined;
+      const summary = api.getCanvasStateSummary();
+      const targetId = existingNodeId || summary.floorplanPanels[summary.floorplanPanels.length - 1]?.id;
+      if (targetId && (existingNodeId || planUrl || refUrl || args.note !== undefined || args.prompt !== undefined || args.quality !== undefined)) {
+        return api.updateFloorplanPanel(targetId, {
+          ...(planUrl ? { planUrl } : {}),
+          ...(refUrl ? { refUrl } : {}),
+          ...(typeof args.note === 'string' ? { note: args.note } : {}),
+          ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+          ...(typeof args.quality === 'string' ? { quality: args.quality } : {}),
+        });
+      }
+      const created = await api.spawnFloorplanPanel({
+        ...(planUrl ? { planUrl } : {}),
+        ...(refUrl ? { refUrl } : {}),
+        ...(typeof args.note === 'string' ? { note: args.note } : {}),
+        ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+        ...(typeof args.quality === 'string' ? { quality: args.quality } : {}),
+      });
+      return { ...created, hasPlan: Boolean(planUrl), hasRef: Boolean(refUrl) };
+    }
+    if (name === 'canvas_analyze_floorplan') {
+      if (!currentProjectId) throw new Error(t('请先打开包含彩平图面板的项目。', 'Open a project with a Floor Plan panel first.'));
+      const api = await ensureCanvasApi();
+      const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
+      const res = await api.analyzeFloorplanPanel(nodeId);
+      if (!res.ok) throw new Error(res.error || t('彩平提示词分析失败。', 'Floor plan analysis failed.'));
+      return res;
+    }
+    if (name === 'canvas_generate_floorplan') {
+      if (!currentProjectId) throw new Error(t('请先打开包含彩平图面板的项目。', 'Open a project with a Floor Plan panel first.'));
+      const api = await ensureCanvasApi();
+      const nodeId = typeof args.nodeId === 'string' ? args.nodeId : undefined;
+      if (typeof args.prompt === 'string' && args.prompt.trim()) {
+        await api.updateFloorplanPanel(nodeId, { prompt: args.prompt.trim() });
+      }
+      const res = await api.generateFloorplanPanel(nodeId);
+      if (!res.ok) throw new Error(res.error || t('彩平图生成失败。', 'Floor plan generation failed.'));
+      return { ok: true, nodeId: res.nodeId, canvasNodeId: res.outputNodeId };
+    }
+    if (name === 'manage_project') {
+      const action = String(args.action || '');
+      const targetId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      const targetName = typeof args.name === 'string' ? args.name.trim() : '';
+      const found = targetId
+        ? projects.find((p) => p.id === targetId)
+        : (projects.find((p) => p.name === targetName)
+          || projects.find((p) => p.name.toLowerCase() === targetName.toLowerCase())
+          || (currentProjectId && !targetName ? projects.find((p) => p.id === currentProjectId) : undefined));
+      if (!found) throw new Error(t('未找到要操作的项目。', 'Target project not found.'));
+      if (action === 'rename') {
+        const newName = typeof args.newName === 'string' ? args.newName.trim() : '';
+        if (!newName) throw new Error(t('请提供新项目名称。', 'Please provide newName.'));
+        await renameProject(found, newName);
+        return { ok: true, projectId: found.id, newName };
+      }
+      if (action === 'delete') {
+        await deleteProject(found);
+        return { ok: true, deletedId: found.id, name: found.name };
+      }
+      throw new Error(t('不支持的项目管理操作。', 'Unsupported manage_project action.'));
+    }
+    if (name === 'control_3d_camera') {
+      if (!currentProjectIdRef.current) throw new Error(t('请先打开一个 3D 项目再调整相机。', 'Open a 3D project first.'));
+      setActivePage('config');
+      setWorkspaceModal(null);
+      const rawAction = String(args.action || '').trim().toLowerCase();
+      const actionMap: Record<string, string> = {
+        list: 'list', get: 'list', info: 'list',
+        reset: 'reset', fit: 'reset',
+        create: 'create', add: 'create', new: 'create', place: 'create', add_camera: 'create', create_camera: 'create',
+        switch: 'switch', select: 'switch', view: 'switch', enter: 'switch', use: 'switch',
+        adjust: 'adjust', update: 'adjust', move: 'adjust', set: 'adjust', modify: 'adjust', edit: 'adjust', look: 'adjust',
+        delete: 'delete', remove: 'delete',
+      };
+      let action = actionMap[rawAction] || (args.preset || args.focalLength || args.twoPointPerspective !== undefined ? 'create' : 'list');
+      if (action === 'adjust' && cameras.length === 0) action = 'create';
+      if (action === 'list') {
+        return {
+          ok: true,
+          viewedCameraId,
+          cameras: cameras.map((c) => ({
+            id: c.id,
+            name: c.name,
+            focalLength: c.focalLength,
+            twoPointPerspective: c.projectionMode === 'two-point',
+            frame: c.frame,
+            position: c.position,
+            target: c.target,
+          })),
+        };
+      }
+      if (action === 'reset') {
+        setViewedCameraId(null);
+        viewportRef.current?.resetCamera();
+        return { ok: true, action: 'reset' };
+      }
+      const findCam = () => {
+        const cid = typeof args.cameraId === 'string' ? args.cameraId.trim() : '';
+        const cname = typeof args.cameraName === 'string' ? args.cameraName.trim().toLowerCase() : '';
+        return (cid ? cameras.find((c) => c.id === cid) : undefined)
+          || (cname ? cameras.find((c) => c.name.toLowerCase() === cname || c.name.toLowerCase().includes(cname)) : undefined)
+          || (viewedCamera ?? selectedCamera ?? cameras[cameras.length - 1]);
+      };
+      if (action === 'switch') {
+        const cam = findCam();
+        if (!cam) throw new Error(t('未找到要切换的相机。', 'Target camera not found.'));
+        viewCamera(cam.id);
+        return { ok: true, cameraId: cam.id, name: cam.name, focalLength: cam.focalLength, twoPointPerspective: cam.projectionMode === 'two-point' };
+      }
+      if (action === 'delete') {
+        const cam = findCam();
+        if (!cam) throw new Error(t('未找到要删除的相机。', 'Camera not found.'));
+        deleteCamera(cam.id);
+        return { ok: true, deletedId: cam.id, name: cam.name };
+      }
+      const inspector = viewportRef.current?.getSceneInspector();
+      const center = inspector?.center ?? [0, 0, 0];
+      const radius = Math.max(1.5, inspector?.radius ?? 5);
+      const projectionMode = typeof args.twoPointPerspective === 'boolean'
+        ? (args.twoPointPerspective ? 'two-point' : 'perspective')
+        : (viewedCamera?.projectionMode ?? 'perspective');
+      const focalLength = typeof args.focalLength === 'number' && Number.isFinite(args.focalLength)
+        ? THREE.MathUtils.clamp(args.focalLength, 12, 200)
+        : (args.preset === 'diagonal_wide' ? 24 : (viewedCamera?.focalLength ?? 35));
+      const framePresetRaw = typeof args.framePreset === 'string' ? args.framePreset : '16:9';
+      const buildFrame = (base?: RenderCamera['frame']): RenderCamera['frame'] => {
+        if (framePresetRaw === 'viewport') return { mode: 'viewport', preset: '16:9', width: 1920, height: 1080 };
+        if (args.framePreset) {
+          const p = framePresetRaw as CameraFramePreset;
+          return { mode: 'preset', preset: p, ...dimensionsForPreset(p) };
+        }
+        return base ?? { mode: 'preset', preset: '16:9', width: 1920, height: 1080 };
+      };
+
+      if (action === 'create') {
+        const preset = typeof args.preset === 'string' ? args.preset : 'diagonal_wide';
+        const eyeY = center[1] + (preset === 'top_down' ? radius * 1.45 : preset === 'eye_level' ? -radius * 0.08 : radius * 0.08);
+        const dist = radius * (preset === 'diagonal_wide' || preset === 'eye_level' ? 0.68 : preset === 'top_down' ? 1.3 : 0.85);
+        let offset: Vector3Tuple = [dist * 0.72, eyeY - center[1], dist * 0.72];
+        if (preset === 'front' || preset === 'eye_level') offset = [0, eyeY - center[1], dist];
+        else if (preset === 'back') offset = [0, eyeY - center[1], -dist];
+        else if (preset === 'left') offset = [-dist, eyeY - center[1], 0];
+        else if (preset === 'right') offset = [dist, eyeY - center[1], 0];
+        else if (preset === 'top_down') offset = [dist * 0.35, radius * 1.5, dist * 0.35];
+
+        // If user did not specify a preset and already rotated viewport manually, capture current live pose
+        const anchor = !args.preset ? viewportRef.current?.getMotionAnchor() : null;
+        const position: Vector3Tuple = anchor
+          ? anchor.state.position
+          : [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]];
+        const target: Vector3Tuple = anchor
+          ? anchor.target
+          : [center[0], projectionMode === 'two-point' ? position[1] : center[1], center[2]];
+
+        cameraSequence.current += 1;
+        const camName = typeof args.cameraName === 'string' && args.cameraName.trim()
+          ? args.cameraName.trim()
+          : t(`相机 ${String(cameraSequence.current).padStart(2, '0')}`, `Camera ${String(cameraSequence.current).padStart(2, '0')}`);
+        const newCam: RenderCamera = normalizeRenderCamera({
+          ...defaultCamera,
+          id: crypto.randomUUID(),
+          name: camName,
+          position,
+          target,
+          focalLength,
+          projectionMode,
+          quaternion: quaternionLookingAtTarget(position, target, projectionMode, 0),
+          frame: buildFrame(),
+          targetLocks: { sameHeight: projectionMode === 'two-point', sameX: false },
+          rollQuarterTurns: 0,
+        });
+        flushSync(() => {
+          setCameraPlacement(null);
+          setEditorView('perspective');
+          setCameras((items) => [...items, newCam]);
+          setSelectedCameraId(newCam.id);
+          setViewedCameraId(newCam.id);
+          setLastViewedCameraId(newCam.id);
+        });
+        viewportRef.current?.setLiveCameraPose(newCam.position, newCam.target);
+        return {
+          ok: true,
+          cameraId: newCam.id,
+          name: newCam.name,
+          focalLength: newCam.focalLength,
+          twoPointPerspective: newCam.projectionMode === 'two-point',
+          frame: newCam.frame,
+        };
+      }
+
+      if (action === 'adjust') {
+        const baseCam = findCam();
+        const anchor = viewportRef.current?.getMotionAnchor();
+        const curPos = new THREE.Vector3().fromArray(baseCam?.position ?? anchor?.state.position ?? [center[0], center[1], center[2] + radius]);
+        const curTarget = new THREE.Vector3().fromArray(baseCam?.target ?? anchor?.target ?? center);
+        const rel = curPos.clone().sub(curTarget);
+        const spherical = new THREE.Spherical().setFromVector3(rel);
+        if (typeof args.yawDeltaDeg === 'number' && Number.isFinite(args.yawDeltaDeg)) {
+          spherical.theta += THREE.MathUtils.degToRad(args.yawDeltaDeg);
+        }
+        if (typeof args.pitchDeltaDeg === 'number' && Number.isFinite(args.pitchDeltaDeg)) {
+          spherical.phi = THREE.MathUtils.clamp(spherical.phi - THREE.MathUtils.degToRad(args.pitchDeltaDeg), 0.08, Math.PI - 0.08);
+        }
+        if (typeof args.distanceScale === 'number' && Number.isFinite(args.distanceScale) && args.distanceScale > 0.05) {
+          spherical.radius = Math.max(0.25, spherical.radius * args.distanceScale);
+        }
+        rel.setFromSpherical(spherical);
+        const nextPosVec = curTarget.clone().add(rel);
+        if (typeof args.heightDelta === 'number' && Number.isFinite(args.heightDelta)) {
+          nextPosVec.y += args.heightDelta;
+          curTarget.y += args.heightDelta;
+        }
+        const nextPos: Vector3Tuple = [Number(nextPosVec.x.toFixed(4)), Number(nextPosVec.y.toFixed(4)), Number(nextPosVec.z.toFixed(4))];
+        const nextTarget: Vector3Tuple = [
+          Number(curTarget.x.toFixed(4)),
+          projectionMode === 'two-point' ? nextPos[1] : Number(curTarget.y.toFixed(4)),
+          Number(curTarget.z.toFixed(4)),
+        ];
+        if (baseCam) {
+          const updated = normalizeRenderCamera({
+            ...baseCam,
+            ...(typeof args.cameraName === 'string' && args.cameraName.trim() ? { name: args.cameraName.trim() } : {}),
+            position: nextPos,
+            target: nextTarget,
+            focalLength: typeof args.focalLength === 'number' ? focalLength : baseCam.focalLength,
+            projectionMode: typeof args.twoPointPerspective === 'boolean' ? projectionMode : baseCam.projectionMode,
+            frame: buildFrame(baseCam.frame),
+            quaternion: quaternionLookingAtTarget(nextPos, nextTarget, typeof args.twoPointPerspective === 'boolean' ? projectionMode : baseCam.projectionMode, baseCam.rollQuarterTurns ?? 0),
+          });
+          flushSync(() => {
+            updateCamera(updated);
+            viewCamera(updated.id);
+          });
+          viewportRef.current?.setLiveCameraPose(updated.position, updated.target);
+          return { ok: true, cameraId: updated.id, name: updated.name, focalLength: updated.focalLength, twoPointPerspective: updated.projectionMode === 'two-point' };
+        }
+        viewportRef.current?.setLiveCameraPose(nextPos, nextTarget);
+        return { ok: true, liveOnly: true, position: nextPos, target: nextTarget };
+      }
+      throw new Error(t('不支持的相机操作。', 'Unsupported camera action.'));
+    }
+    if (name === 'bind_3d_material') {
+      if (!currentProjectIdRef.current) throw new Error(t('请先打开一个 3D 项目。', 'Open a 3D project first.'));
+      setActivePage('config');
+      setWorkspaceModal(null);
+      const action = String(args.action || 'list_surfaces');
+      const inspector = viewportRef.current?.getSceneInspector();
+      if (!inspector?.hasModel) {
+        throw new Error(t('当前项目尚未加载 3D 模型，请先导入 SKP 或 GLB 模型。', 'No 3D model loaded in this project yet.'));
+      }
+      if (action === 'list_surfaces') {
+        return {
+          ok: true,
+          surfaceCount: inspector.surfaces.length,
+          surfaces: inspector.surfaces.map((s) => ({ index: s.index, label: s.label, regionCount: s.regionCount })),
+          currentBindings: materialBindings.map((b) => ({ id: b.id, objectName: b.objectName, category: b.category, mirrorTone: b.mirrorTone, instruction: b.instruction })),
+        };
+      }
+      if (action === 'toggle_visibility') {
+        const bid = typeof args.bindingId === 'string' ? args.bindingId.trim() : '';
+        const kw = typeof args.surfaceKeyword === 'string' ? args.surfaceKeyword.trim().toLowerCase() : '';
+        const explicitHidden = typeof args.hidden === 'boolean' ? args.hidden : undefined;
+        let toggledCount = 0;
+        flushSync(() => {
+          setMaterialBindings((prev) => prev.map((b) => {
+            const matches = bid ? b.id === bid : (!kw || (b.objectName || '').toLowerCase().includes(kw) || b.instruction.toLowerCase().includes(kw));
+            if (!matches) return b;
+            toggledCount += 1;
+            return { ...b, hidden: explicitHidden ?? !b.hidden };
+          }));
+        });
+        return { ok: true, toggledCount };
+      }
+      if (action === 'clear') {
+        const kw = typeof args.surfaceKeyword === 'string' ? args.surfaceKeyword.trim().toLowerCase() : '';
+        flushSync(() => {
+          if (!kw) setMaterialBindings([]);
+          else setMaterialBindings((prev) => prev.filter((b) => !(b.objectName || '').toLowerCase().includes(kw)));
+        });
+        return { ok: true, cleared: kw || 'all' };
+      }
+      const sIdx = Number(args.surfaceIndex);
+      const sKw = typeof args.surfaceKeyword === 'string' ? args.surfaceKeyword.trim().toLowerCase() : '';
+      const matchedSurface = (Number.isInteger(sIdx) && sIdx >= 1 ? inspector.surfaces.find((s) => s.index === sIdx) : undefined)
+        || (sKw ? inspector.surfaces.find((s) => s.label.toLowerCase() === sKw || s.label.toLowerCase().includes(sKw)) : undefined);
+      if (!matchedSurface) {
+        const sampleNames = inspector.surfaces.slice(0, 20).map((s) => `[${s.index}] ${s.label}`).join('、');
+        throw new Error(t(`未匹配到目标 3D 表面，请先查看表面列表。可用表面示例：${sampleNames}`, `Target 3D surface not matched. Available surfaces: ${sampleNames}`));
+      }
+      const regions = viewportRef.current?.expandMaterialSelection(matchedSurface.regions) ?? matchedSurface.regions;
+      const maskImage = viewportRef.current?.captureMaterialMask(regions) ?? '';
+
+      if (action === 'set_mirror') {
+        const tone: MirrorTone = (['silver', 'grey', 'bronze', 'antique'].includes(String(args.mirrorTone)) ? args.mirrorTone : 'silver') as MirrorTone;
+        const meta = MIRROR_TONE_META[tone];
+        const binding: MaterialBinding = {
+          id: crypto.randomUUID(),
+          category: 'hard',
+          source: 'agent',
+          regions,
+          referenceImage: createMirrorSwatch(tone),
+          maskImage,
+          weight: 0.9,
+          mirrorTone: tone,
+          objectName: `${matchedSurface.label} · ${t(meta.zh, meta.en)}`,
+          instruction: typeof args.instruction === 'string' && args.instruction.trim() ? args.instruction.trim() : t(meta.promptZh, meta.promptEn),
+        };
+        flushSync(() => {
+          setIsMaterialBindingMode(true);
+          setMaterialBindings((prev) => [...prev.slice(0, MAX_MATERIAL_BINDINGS - 1), binding]);
+        });
+        return { ok: true, surface: matchedSurface.label, mirrorTone: tone, objectName: binding.objectName };
+      }
+
+      // action === 'bind'
+      let referenceImage = '';
+      let instruction = typeof args.instruction === 'string' ? args.instruction.trim() : '';
+      let matchedAssetName = '';
+      const chatImages = Array.isArray(args.__chatImages) ? (args.__chatImages as string[]) : [];
+      const chatIdx = Number(args.chatImageIndex);
+      if (Number.isInteger(chatIdx) && chatIdx >= 1 && chatImages[chatIdx - 1]) {
+        referenceImage = chatImages[chatIdx - 1];
+        matchedAssetName = `chatImage${chatIdx}`;
+      }
+      if (!referenceImage && (args.libraryItemId || args.libraryKeyword)) {
+        const libId = typeof args.libraryItemId === 'string' ? args.libraryItemId.trim() : '';
+        const libKw = typeof args.libraryKeyword === 'string' ? args.libraryKeyword.trim().toLowerCase() : '';
+        type LibEntry = { id: string; name: string; imageUrl?: string; promptText?: string; tags?: string[] };
+        const candidates: LibEntry[] = [];
+        for (const qs of [currentProjectId ? `?projectId=${encodeURIComponent(currentProjectId)}` : null, ''].filter((v): v is string => v !== null)) {
+          try {
+            const r = await fetch('/api/desktop/library' + qs, { signal });
+            if (r.ok) {
+              const d = await r.json() as { items?: LibEntry[] };
+              candidates.push(...(d.items ?? []));
+            }
+          } catch {}
+        }
+        const picked = (libId ? candidates.find((c) => c.id === libId) : undefined)
+          || (libKw ? candidates.find((c) => c.name.toLowerCase().includes(libKw) || (c.tags ?? []).some((tg) => tg.toLowerCase().includes(libKw))) : undefined);
+        if (picked?.imageUrl) {
+          const imgRes = await fetch(picked.imageUrl, { signal });
+          if (imgRes.ok) {
+            referenceImage = await blobAsDataUrl(await imgRes.blob());
+            matchedAssetName = picked.name;
+            if (!instruction && picked.promptText) instruction = picked.promptText;
+          }
+        }
+      }
+      if (!referenceImage && typeof args.solidColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(args.solidColor.trim())) {
+        const hex = args.solidColor.trim().toUpperCase();
+        referenceImage = createSolidColorSwatch(hex);
+        matchedAssetName = hex;
+        if (!instruction) instruction = t(`纯色材质，主色调 ${hex}`, `Solid color material, hex ${hex}`);
+      }
+      if (!referenceImage && args.category === 'light_strip') {
+        const warmHex = '#FFE4B5';
+        referenceImage = createSolidColorSwatch(warmHex);
+        matchedAssetName = t('暖光照明', 'Warm Lighting');
+        if (!instruction) instruction = t(`${matchedSurface.label}：柔和建筑暖光照明，自然洗墙过渡`, `${matchedSurface.label}: soft warm architectural lighting`);
+      }
+      if (!referenceImage) {
+        throw new Error(t('请指定项目材质库中的贴图（libraryItemId 或 libraryKeyword）、色号（solidColor #RRGGBB）或在对话中发送材质参考图。', 'Specify a library texture, solidColor (#RRGGBB), or attach a material image in chat.'));
+      }
+      const binding: MaterialBinding = {
+        id: crypto.randomUUID(),
+        category: args.category === 'soft' ? 'soft' : args.category === 'light_strip' ? 'light_strip' : 'hard',
+        source: 'agent',
+        regions,
+        referenceImage,
+        maskImage,
+        weight: 0.85,
+        objectName: matchedAssetName ? `${matchedSurface.label} · ${matchedAssetName}` : matchedSurface.label,
+        instruction: instruction || `${matchedSurface.label}：${matchedAssetName}`,
+      };
+      flushSync(() => {
+        setIsMaterialBindingMode(true);
+        setMaterialBindings((prev) => [...prev.slice(0, MAX_MATERIAL_BINDINGS - 1), binding]);
+      });
+      return { ok: true, surface: matchedSurface.label, boundTo: matchedAssetName, category: binding.category };
+    }
+    if (name === 'annotate_viewport') {
+      if (!currentProjectIdRef.current) throw new Error(t('请先打开一个项目。', 'Open a project first.'));
+      setActivePage('config');
+      setWorkspaceModal(null);
+      const action = String(args.action || 'list');
+      if (action === 'list') {
+        return {
+          ok: true,
+          cameraId: viewedCameraId,
+          annotations: currentCameraAnnotations.texts.map((item) => ({
+            id: item.id,
+            text: item.text,
+            targetX: item.targetX ?? item.x,
+            targetY: item.targetY ?? item.y,
+            hidden: Boolean(item.hidden),
+          })),
+        };
+      }
+      if (action === 'clear') {
+        flushSync(() => {
+          setViewportAnnotations((prev) => ({
+            strokes: prev.strokes.filter((s) => !isAnnotationForActiveCamera(s)),
+            texts: prev.texts.filter((item) => !isAnnotationForActiveCamera(item)),
+          }));
+        });
+        return { ok: true, cleared: 'current_camera' };
+      }
+      if (action === 'add') {
+        const isLive = Boolean(dccLiveActive && dccLiveFrame);
+        const toVp = (x: number, y: number) => (
+          !isLive && viewportRef.current?.frameToViewportPoint
+            ? viewportRef.current.frameToViewportPoint(x, y)
+            : { x: Math.min(0.96, Math.max(0.04, x)), y: Math.min(0.96, Math.max(0.04, y)) }
+        );
+        const normCoord = (v: unknown, fallback = 0.5) => {
+          const n = Number(v);
+          if (!Number.isFinite(n)) return fallback;
+          return Math.min(0.96, Math.max(0.04, n > 1 ? n / 1000 : n));
+        };
+        const rawItems = Array.isArray(args.items) ? args.items as Array<{
+          text: string; targetX?: number; targetY?: number; labelX?: number; labelY?: number;
+          color?: string; linePoints?: Array<{ x: number; y: number }>;
+        }> : [];
+        if (!rawItems.length) throw new Error(t('请提供要标注的位置与说明 items。', 'Provide items to annotate.'));
+        const created: Array<{ id: string; text: string; type: 'line' | 'callout'; targetX: number; targetY: number }> = [];
+        const newTexts: ViewportTextAnnotation[] = [];
+        const newStrokes: ViewportBrushStroke[] = [];
+        rawItems.slice(0, 12).forEach((raw, idx) => {
+          const col = typeof raw.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(raw.color) ? raw.color : '#f59e0b';
+          const cleanText = (String(raw.text || '').replace(/[：:，,。；;（(].*$/, '').trim() || String(raw.text || '').trim()).slice(0, 14) || t('灯光标注', 'Lighting');
+          const validLine = Array.isArray(raw.linePoints)
+            ? raw.linePoints
+              .filter((pt) => pt && Number.isFinite(Number(pt.x)) && Number.isFinite(Number(pt.y)))
+              .map((pt) => toVp(normCoord(pt.x), normCoord(pt.y)))
+            : [];
+          if (validLine.length >= 2) {
+            const strokeId = crypto.randomUUID();
+            newStrokes.push({
+              id: strokeId,
+              color: col,
+              size: 4,
+              points: validLine,
+              cameraId: viewedCameraId || undefined,
+            });
+            const mid = validLine[Math.floor(validLine.length / 2)];
+            const lx = typeof raw.labelX === 'number' && Number.isFinite(raw.labelX)
+              ? toVp(normCoord(raw.labelX), normCoord(raw.labelY ?? mid.y)).x
+              : Math.min(0.86, Math.max(0.03, mid.x + (idx % 2 === 0 ? -0.07 : 0.05)));
+            const ly = typeof raw.labelY === 'number' && Number.isFinite(raw.labelY)
+              ? toVp(normCoord(raw.labelX ?? mid.x), normCoord(raw.labelY)).y
+              : Math.min(0.88, Math.max(0.03, mid.y + (mid.y > 0.2 ? -0.08 : 0.07)));
+            newTexts.push({
+              id: crypto.randomUUID(),
+              text: cleanText,
+              x: Number(lx.toFixed(4)),
+              y: Number(ly.toFixed(4)),
+              targetX: Number(mid.x.toFixed(4)),
+              targetY: Number(mid.y.toFixed(4)),
+              color: col,
+              fontSize: Math.max(12, Math.min(annotationFontSize, 15)),
+              cameraId: viewedCameraId || undefined,
+            });
+            created.push({ id: strokeId, text: cleanText, type: 'line', targetX: Number(mid.x.toFixed(4)), targetY: Number(mid.y.toFixed(4)) });
+            return;
+          }
+          const vpTarget = toVp(normCoord(raw.targetX), normCoord(raw.targetY));
+          const offsetX = idx % 2 === 0 ? -0.08 : 0.05;
+          const offsetY = vpTarget.y > 0.22 ? -0.09 : 0.08;
+          const vpLabel = (typeof raw.labelX === 'number' && Number.isFinite(raw.labelX) && typeof raw.labelY === 'number' && Number.isFinite(raw.labelY))
+            ? toVp(normCoord(raw.labelX), normCoord(raw.labelY))
+            : {
+              x: Math.min(0.86, Math.max(0.03, vpTarget.x + offsetX)),
+              y: Math.min(0.88, Math.max(0.03, vpTarget.y + offsetY)),
+            };
+          const id = crypto.randomUUID();
+          created.push({ id, text: cleanText, type: 'callout', targetX: Number(vpTarget.x.toFixed(4)), targetY: Number(vpTarget.y.toFixed(4)) });
+          newTexts.push({
+            id,
+            text: cleanText,
+            x: Number(vpLabel.x.toFixed(4)),
+            y: Number(vpLabel.y.toFixed(4)),
+            targetX: Number(vpTarget.x.toFixed(4)),
+            targetY: Number(vpTarget.y.toFixed(4)),
+            color: col,
+            fontSize: Math.max(12, Math.min(annotationFontSize, 15)),
+            cameraId: viewedCameraId || undefined,
+          });
+        });
+        flushSync(() => {
+          setViewportAnnotations((prev) => ({
+            strokes: [...prev.strokes, ...newStrokes],
+            texts: [...prev.texts, ...newTexts],
+          }));
+        });
+        return { ok: true, count: created.length, lines: newStrokes.length, callouts: newTexts.length, items: created };
+      }
+      const aid = typeof args.annotationId === 'string' ? args.annotationId.trim() : '';
+      const kw = typeof args.keyword === 'string' ? args.keyword.trim().toLowerCase() : '';
+      const matchItem = (item: { id: string; text: string; cameraId?: string }) =>
+        isAnnotationForActiveCamera(item) && (aid ? item.id === aid : (!kw || item.text.toLowerCase().includes(kw)));
+      if (action === 'toggle_visibility') {
+        const explicitHidden = typeof args.hidden === 'boolean' ? args.hidden : undefined;
+        let count = 0;
+        flushSync(() => {
+          setViewportAnnotations((prev) => ({
+            strokes: prev.strokes.map((s) => {
+              if (!isAnnotationForActiveCamera(s) || aid || kw) return s;
+              return { ...s, hidden: explicitHidden ?? !s.hidden };
+            }),
+            texts: prev.texts.map((item) => {
+              if (!matchItem(item)) return item;
+              count += 1;
+              return { ...item, hidden: explicitHidden ?? !item.hidden };
+            }),
+          }));
+        });
+        return { ok: true, toggledCount: count };
+      }
+      if (action === 'update') {
+        let updatedCount = 0;
+        flushSync(() => {
+          setViewportAnnotations((prev) => ({
+            ...prev,
+            texts: prev.texts.map((item) => {
+              if (!matchItem(item)) return item;
+              updatedCount += 1;
+              const nextTx = typeof args.targetX === 'number' ? Math.min(0.95, Math.max(0.05, args.targetX > 1 ? args.targetX / 1000 : args.targetX)) : item.targetX;
+              const nextTy = typeof args.targetY === 'number' ? Math.min(0.95, Math.max(0.05, args.targetY > 1 ? args.targetY / 1000 : args.targetY)) : item.targetY;
+              return {
+                ...item,
+                ...(typeof args.newText === 'string' && args.newText.trim() ? { text: args.newText.trim().slice(0, 80) } : {}),
+                ...(nextTx !== undefined ? { targetX: nextTx } : {}),
+                ...(nextTy !== undefined ? { targetY: nextTy } : {}),
+              };
+            }),
+          }));
+        });
+        return { ok: true, updatedCount };
+      }
+      if (action === 'remove') {
+        flushSync(() => {
+          setViewportAnnotations((prev) => ({
+            ...prev,
+            texts: prev.texts.filter((item) => !matchItem(item)),
+          }));
+        });
+        return { ok: true };
+      }
+      throw new Error(t('不支持的视口标注操作。', 'Unsupported annotate_viewport action.'));
+    }
+    if (name === 'record_3d_camera_motion') {
+      if (!currentProjectIdRef.current) throw new Error(t('请先打开一个 3D 项目。', 'Open a 3D project first.'));
+      if (!viewportRef.current) throw new Error(t('3D 视口尚未就绪。', '3D viewport is not ready.'));
+      setActivePage('config');
+      setWorkspaceModal(null);
+      await new Promise((r) => window.setTimeout(r, 120));
+      const rawPreset = String(args.presetId || 'dolly_in');
+      const presetMap: Record<string, 'dolly_in' | 'dolly_out' | 'truck' | 'crane_up' | 'pan' | 'orbit'> = {
+        dolly_in: 'dolly_in', push_in: 'dolly_in',
+        dolly_out: 'dolly_out', pull_out: 'dolly_out',
+        truck: 'truck',
+        crane_up: 'crane_up', pedestal: 'crane_up',
+        pan: 'pan',
+        orbit: 'orbit',
+      };
+      const presetId = presetMap[rawPreset] ?? 'dolly_in';
+      const style = (['clay', 'textured', 'depth'].includes(String(args.style)) ? args.style : 'clay') as 'clay' | 'textured' | 'depth';
+      const durationSec: 3 | 5 = Number(args.durationSec) === 3 ? 3 : 5;
+      const direction: 'left' | 'right' = args.direction === 'left' ? 'left' : 'right';
+      const intensity: 'light' | 'medium' | 'strong' = args.intensity === 'light' || args.intensity === 'strong' ? args.intensity : 'medium';
+      const orbitAngle: 30 | 60 | 90 | 180 | 360 = [30, 60, 90, 180, 360].includes(Number(args.orbitAngle)) ? (Number(args.orbitAngle) as 30 | 60 | 90 | 180 | 360) : 60;
+      const orbitElevation: 'level' | 'rise' | 'descend' = args.orbitElevation === 'rise' || args.orbitElevation === 'descend' ? args.orbitElevation : 'level';
+      const config = {
+        presetId,
+        direction,
+        intensity,
+        keyframeCount: 3 as const,
+        ...(presetId === 'orbit' ? { orbitAngle, orbitElevation } : {}),
+      };
+      if (motionVideoExportPoints > 0 && desktop?.chargeTrialFeature) {
+        const currentBalance = trialStatus.license?.balancePoints ?? 0;
+        if (currentBalance < motionVideoExportPoints) {
+          throw new Error(t(`积分不足：导入 3D 运镜视频到画布需 ${motionVideoExportPoints} 积分。`, `Insufficient credits (${motionVideoExportPoints} pts required).`));
+        }
+      }
+      setMotionRecording(true);
+      try {
+        const { blob, aspectRatio } = await viewportRef.current.recordCameraMotionVideo(config, { style, durationSec });
+        const videoDataUrl = await blobAsDataUrl(blob);
+        const res = await fetch('/api/3d/motion-video/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({ projectId: currentProjectId, videoDataUrl }),
+        });
+        const saved = await readApiResponse<{ videoUrl: string; assetId: string }>(res);
+        const preset = CAMERA_MOTION_PRESETS.find((p) => p.id === presetId) ?? CAMERA_MOTION_PRESETS[0];
+        const baseName = presetId === 'orbit'
+          ? `${motionLabelWithDirection(preset, config.direction)} ${config.orbitAngle ?? 60}°`
+          : motionLabelWithDirection(preset, config.direction);
+        const styleLabel = style === 'clay' ? t('白模参考', 'Clay Guide') : style === 'depth' ? t('深度视频', 'Depth Pass') : t('带材质参考', 'Textured Guide');
+        if (motionVideoExportPoints > 0 && desktop?.chargeTrialFeature) {
+          await desktop.chargeTrialFeature({
+            feature: 'motion_video_export',
+            label: `3D 运镜导入画布 · ${baseName} (${durationSec}s)`,
+          });
+          void refreshTrial().catch(() => {});
+        }
+        const maxX = canvasNodes.reduce((acc, node) => Math.max(acc, node.x + (node.width ?? 320)), 80);
+        const newVideoNode: CanvasNode = {
+          id: crypto.randomUUID(),
+          nodeType: 'video',
+          source: 'render',
+          title: `${baseName} · ${styleLabel} (${durationSec}s)`,
+          videoUrl: saved.videoUrl,
+          text: '',
+          x: maxX + 80,
+          y: 120,
+          imageAspectRatio: aspectRatio || 16 / 9,
+        };
+        flushSync(() => {
+          setCanvasNodes((items) => [...items, newVideoNode]);
+          setCanvasFocus({ nodeId: newVideoNode.id });
+        });
+        return { ok: true, canvasNodeId: newVideoNode.id, title: newVideoNode.title, videoUrl: saved.videoUrl, durationSec, style };
+      } finally {
+        setMotionRecording(false);
+        setMotionProgress(0);
+      }
+    }
+    if (name === 'canvas_manage') {
+      if (!currentProjectIdRef.current) throw new Error(t('请先打开一个项目再操作无限画布。', 'Open a project first before editing the Infinite Canvas.'));
+      const api = await ensureCanvasApi();
+      const res = await api.manageCanvas(args);
+      if (res.ok === false) throw new Error(String(res.error || t('画布操作失败。', 'Canvas operation failed.')));
+      return res;
+    }
+    if (name === 'ui_interact') {
+      const action = String(args.action || 'inspect');
+      const docs: Array<{ scope: string; doc: Document }> = [{ scope: 'studio', doc: document }];
+      const canvasDoc = activePage === 'output' ? canvasApiRef.current?.getDocument?.() : null;
+      if (canvasDoc) docs.unshift({ scope: 'canvas', doc: canvasDoc });
+      const collectElements = () => {
+        const found: Array<{ el: HTMLElement; scope: string; tag: string; text: string; value?: string }> = [];
+        for (const { scope, doc } of docs) {
+          const nodes = Array.from(doc.querySelectorAll<HTMLElement>('button, input, select, textarea, [role="button"]'));
+          for (const el of nodes) {
+            if (found.length >= 90) break;
+            if (el.closest('.desktop-agent-panel')) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 4 || rect.height < 4) continue;
+            const style = doc.defaultView?.getComputedStyle(el);
+            if (style?.display === 'none' || style?.visibility === 'hidden') continue;
+            const text = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+            if (!text && !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) continue;
+            const val = 'value' in el ? String((el as HTMLInputElement).value || '').slice(0, 60) : undefined;
+            found.push({ el, scope, tag: el.tagName.toLowerCase(), text, ...(val ? { value: val } : {}) });
+          }
+        }
+        return found;
+      };
+      const elements = collectElements();
+      if (action === 'inspect') {
+        return {
+          ok: true,
+          count: elements.length,
+          elements: elements.map((item, idx) => ({ index: idx + 1, scope: item.scope, tag: item.tag, text: item.text, ...(item.value ? { value: item.value } : {}) })),
+        };
+      }
+      const idx = Number(args.index);
+      const kw = typeof args.targetText === 'string' ? args.targetText.trim().toLowerCase() : '';
+      const target = (Number.isInteger(idx) && idx >= 1 ? elements[idx - 1] : undefined)
+        || (kw ? elements.find((item) => item.text.toLowerCase() === kw || item.text.toLowerCase().includes(kw)) : undefined);
+      if (!target) throw new Error(t('未找到匹配的界面控件，请先调用 inspect 查看列表。', 'Target UI element not found. Call inspect first.'));
+      if (action === 'click') {
+        target.el.click();
+        return { ok: true, clicked: target.text || target.tag, scope: target.scope };
+      }
+      if (action === 'set_value') {
+        const val = String(args.value ?? '');
+        const input = target.el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+        const proto = target.el.tagName === 'TEXTAREA'
+          ? window.HTMLTextAreaElement.prototype
+          : target.el.tagName === 'SELECT'
+            ? window.HTMLSelectElement.prototype
+            : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(input, val);
+        else input.value = val;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true, updated: target.text || target.tag, value: val };
+      }
+      throw new Error(t('不支持的界面操作。', 'Unsupported ui_interact action.'));
     }
     throw new Error(t('暂不支持此操作。', 'Unsupported tool action.'));
   };
@@ -4365,7 +5673,7 @@ export default function App() {
             : provider === 'antigravity'
               ? (desktopPreferences?.antigravity?.currentModel || t('Antigravity 默认模型', 'Antigravity Default'))
               : undefined;
-    return desktop && <div hidden={!agentOpen}><AgentPanel key={projectId ?? 'library'}
+    return desktop && <div hidden={!agentOpen}><AgentPanel key="global-3si-agent"
     projectId={projectId} commercialMode={commercialMode} provider={provider} available={availableAgents}
     cloudAgentModels={cloudAgentModels}
     cloudAgentModel={cloudAgentModel || cloudAgentModels[0]?.id}
@@ -4448,46 +5756,42 @@ export default function App() {
     );
   }
 
-  if (projectScreen === 'home') {
-    const projectDesktop = desktop;
-    return (
-      <div className="three-app-screen notranslate h-screen min-h-[720px] w-screen min-w-[1100px] overflow-hidden" translate="no">
-        {sketchUpStatus}
-        {desktop && <DesktopProjects projects={projects} loading={isProjectsLoading} error={projectError} onRetry={() => void loadProjects()}
-          defaultFolder={desktopPreferences?.folder}
-          onCreate={(name, projectParentToken) => createProjectCardFromParent(name, { openAfterCreate: true, projectParentToken })}
-          onOpen={(id) => openProject(id, { updateUrl: true })} onRename={renameProject} onDelete={deleteProject}
-          onChooseParent={desktop.selectProjectParent} onResolveSkpParent={desktop.resolveSkpParent} onOpenFolder={desktop.openProjectFolder}
-          onOpenFromDisk={async () => {
-            const id = await projectDesktop?.openProjectFile();
-            if (id) { await loadProjects(); await openProject(id, { updateUrl: true }); }
-          }}
-          onSettings={() => setDesktopSettingsSection('general')} onAgent={() => setAgentOpen((open) => !open)} accountButton={accountButton}
-          trialStatus={trialStatus}
-          onOpenCloudAccount={() => setTrialOpen(true)}
-          onDisconnectCloudAccount={async () => {
-            if (desktopAccount?.disconnectTrial) setTrialStatus(await desktopAccount.disconnectTrial());
-          }}
-          onImportSkp={desktopPreferences?.nativeSkp ? importLibrarySkp : undefined}
-          agentOpen={agentOpen} importBusy={agentBusy || sketchUpSyncing}
-          skills={desktopSkills} activeSkillId={activeSkillId}
-          onSelectActiveSkill={setActiveSkillId} onRefreshSkills={loadDesktopSkills}
-          activeTab={homeTab} onTabChange={setHomeTab} />}
-        {renderAgentPanel(null)}
-        {desktopSettings}
-        {accountDialog}
-        {isBillingOpen && <BillingDialog data={billingData} isLoading={isBillingLoading} error={billingError} onClose={() => setIsBillingOpen(false)} />}
-        {authDialogMessage && <AuthDialog message={authDialogMessage} onClose={() => { setAuthDialogMessage(''); redirectToMagicThree(); }} onAuthenticated={handleAuthenticated} />}
-      </div>
-    );
-  }
-
+  const projectDesktop = desktop;
   return (
     <div className="three-app-screen notranslate h-screen min-h-[720px] w-screen min-w-[1100px] overflow-hidden" translate="no">
       {sketchUpStatus}
       {accountDialog}
-      {!desktop && <input ref={modelInputRef} type="file" accept=".glb,model/gltf-binary" className="hidden" onChange={handleModelUpload} />}
-      {guidePreview && <div role="dialog" aria-modal="true" aria-label={t('控制图预览', 'Control Maps Preview')} className="desktop-interface fixed inset-0 z-50 grid place-items-center bg-black/70" onKeyDown={(e) => { if (e.key === 'Escape') setGuidePreview(null); }}>
+      {desktopSettings}
+      {renderAgentPanel(projectScreen === 'home' ? null : currentProjectId)}
+      {projectScreen === 'home' ? (
+        <>
+          {desktop && <DesktopProjects projects={projects} loading={isProjectsLoading} error={projectError} onRetry={() => void loadProjects()}
+            defaultFolder={desktopPreferences?.folder}
+            onCreate={async (name, projectParentToken) => { await createProjectCardFromParent(name, { openAfterCreate: true, projectParentToken }); }}
+            onOpen={(id) => openProject(id, { updateUrl: true })} onRename={renameProject} onDelete={deleteProject}
+            onChooseParent={desktop.selectProjectParent} onResolveSkpParent={desktop.resolveSkpParent} onOpenFolder={desktop.openProjectFolder}
+            onOpenFromDisk={async () => {
+              const id = await projectDesktop?.openProjectFile();
+              if (id) { await loadProjects(); await openProject(id, { updateUrl: true }); }
+            }}
+            onSettings={() => setDesktopSettingsSection('general')} onAgent={() => setAgentOpen((open) => !open)} accountButton={accountButton}
+            trialStatus={trialStatus}
+            onOpenCloudAccount={() => setTrialOpen(true)}
+            onDisconnectCloudAccount={async () => {
+              if (desktopAccount?.disconnectTrial) setTrialStatus(await desktopAccount.disconnectTrial());
+            }}
+            onImportSkp={desktopPreferences?.nativeSkp ? importLibrarySkp : undefined}
+            agentOpen={agentOpen} importBusy={agentBusy || sketchUpSyncing}
+            skills={desktopSkills} activeSkillId={activeSkillId}
+            onSelectActiveSkill={setActiveSkillId} onRefreshSkills={loadDesktopSkills}
+            activeTab={homeTab} onTabChange={setHomeTab} />}
+          {isBillingOpen && <BillingDialog data={billingData} isLoading={isBillingLoading} error={billingError} onClose={() => setIsBillingOpen(false)} />}
+          {authDialogMessage && <AuthDialog message={authDialogMessage} onClose={() => { setAuthDialogMessage(''); redirectToMagicThree(); }} onAuthenticated={handleAuthenticated} />}
+        </>
+      ) : (
+        <>
+          {!desktop && <input ref={modelInputRef} type="file" accept=".glb,model/gltf-binary" className="hidden" onChange={handleModelUpload} />}
+          {guidePreview && <div role="dialog" aria-modal="true" aria-label={t('控制图预览', 'Control Maps Preview')} className="desktop-interface fixed inset-0 z-50 grid place-items-center bg-black/70" onKeyDown={(e) => { if (e.key === 'Escape') setGuidePreview(null); }}>
         <section className="workbench-float max-h-[90vh] w-[min(1000px,90vw)] overflow-auto rounded-lg border p-5 shadow-2xl">
           <div className="mb-3 flex justify-between"><strong>{t('当前视角 · 控制图', 'Current View · Control Maps')}</strong><button autoFocus className="secondary-button" onClick={() => setGuidePreview(null)}>{t('关闭预览', 'Close Preview')}</button></div>
           <div className="grid grid-cols-2 gap-3">
@@ -4627,15 +5931,16 @@ export default function App() {
               onCameraChange={updateCamera}
               isMaterialBindingMode={isMaterialBindingMode}
               selectedMaterialRegions={highlightedBinding?.regions ?? selectedMaterialRegions}
+              mirrorSurfaces={mirrorSurfaces}
               onMaterialRegionSelect={handleMaterialRegionSelect}
               onModelLoadError={(message) => setError(t(`模型加载失败：${message}`, `Failed to load model: ${message}`))}
               isGenerating={isGenerating}
               annotationMode={annotationMode}
-              annotations={viewportAnnotations}
+              annotations={activeViewportAnnotations}
               annotationColor={annotationColor}
               annotationSize={annotationSize}
               annotationFontSize={annotationFontSize}
-              onAnnotationsChange={setViewportAnnotations}
+              onAnnotationsChange={handleViewportAnnotationsChange}
             />
 
             {dccLiveActive && dccLiveFrame && (
@@ -4643,7 +5948,7 @@ export default function App() {
                 frame={dccLiveFrame}
                 isMaterialBindingMode={isMaterialBindingMode}
                 annotationMode={annotationMode}
-                annotations={viewportAnnotations}
+                annotations={activeViewportAnnotations}
                 annotationColor={annotationColor}
                 annotationSize={annotationSize}
                 annotationFontSize={annotationFontSize}
@@ -4671,7 +5976,7 @@ export default function App() {
                   setIsMaterialBindingMode(!isMaterialBindingMode);
                 }}
                 onOpenLibrary={desktop ? () => setWorkspaceModal('library') : undefined}
-                onAnnotationsChange={setViewportAnnotations}
+                onAnnotationsChange={handleViewportAnnotationsChange}
               />
             )}
 
@@ -4751,7 +6056,7 @@ export default function App() {
               </button>
               <button
                 className={`viewport-button ${annotationMode === 'text' ? 'viewport-button-active' : ''}`}
-                title={t('文字标注', 'Text Callout')}
+                title={t('文字与灯光标注', 'Text & Lighting Callout')}
                 aria-pressed={annotationMode === 'text'}
                 onClick={() => {
                   setIsMaterialBindingMode(false);
@@ -4761,6 +6066,18 @@ export default function App() {
               >
                 <Type size={15} />
               </button>
+              {(currentCameraAnnotations.strokes.length > 0 || currentCameraAnnotations.texts.length > 0) && (
+                <button
+                  type="button"
+                  className={`viewport-button ${allCurrentCameraAnnotationsHidden ? '' : 'viewport-button-active'}`}
+                  title={allCurrentCameraAnnotationsHidden
+                    ? t('显示当前相机标注（恢复参与出图）', 'Show annotations for this camera')
+                    : t('隐藏当前相机标注（不删除、不参与本次出图）', 'Hide annotations without deleting (excluded from render)')}
+                  onClick={toggleCurrentCameraAnnotationsHidden}
+                >
+                  {allCurrentCameraAnnotationsHidden ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              )}
               <button
                 className={`viewport-button ${isMaterialBindingMode ? 'viewport-button-active' : ''}`}
                 title={t('材质面绑定', 'Surface Material Binding')}
@@ -4882,6 +6199,17 @@ export default function App() {
                     <button type="button" className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => bindSolidColorMaterial()}>
                       {t('纯色材质', 'Solid Color')}
                     </button>
+                    {!dccLiveActive && (
+                      <button
+                        type="button"
+                        className="secondary-button h-7 px-2 text-[11px]"
+                        disabled={isRemovingMaterialBackground}
+                        title={t('将该表面设为物理平面镜，仅在预览控制图与渲染上传给 AI 时按需渲染真实镜面反射（日常浏览零卡顿）', 'Mark surface as planar mirror — renders accurate reflection on demand during Preview Control Maps and AI Render (zero viewport lag)')}
+                        onClick={() => bindMirrorMaterial('silver')}
+                      >
+                        {t('设为镜面', 'Set as Mirror')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="viewport-button h-7 w-7"
@@ -4926,8 +6254,8 @@ export default function App() {
                     <button
                       type="button"
                       className="secondary-button h-7 px-2 text-[11px]"
-                      disabled={!viewportAnnotations.strokes.length}
-                      onClick={() => setViewportAnnotations((items) => ({ ...items, strokes: items.strokes.slice(0, -1) }))}
+                      disabled={!activeViewportAnnotations.strokes.length}
+                      onClick={() => handleViewportAnnotationsChange({ ...activeViewportAnnotations, strokes: activeViewportAnnotations.strokes.slice(0, -1) })}
                     >
                       {t('撤销', 'Undo')}
                     </button>
@@ -4947,8 +6275,8 @@ export default function App() {
                     <button
                       type="button"
                       className="secondary-button h-7 px-2 text-[11px]"
-                      disabled={!viewportAnnotations.texts.length}
-                      onClick={() => setViewportAnnotations((items) => ({ ...items, texts: items.texts.slice(0, -1) }))}
+                      disabled={!activeViewportAnnotations.texts.length}
+                      onClick={() => handleViewportAnnotationsChange({ ...activeViewportAnnotations, texts: activeViewportAnnotations.texts.slice(0, -1) })}
                     >
                       {t('撤销', 'Undo')}
                     </button>
@@ -4956,11 +6284,23 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  className="secondary-button h-7 px-2 text-[11px] text-red-300"
-                  disabled={!viewportAnnotations.strokes.length && !viewportAnnotations.texts.length}
-                  onClick={() => setViewportAnnotations(emptyViewportAnnotations())}
+                  className="secondary-button h-7 px-2 text-[11px]"
+                  disabled={!currentCameraAnnotations.strokes.length && !currentCameraAnnotations.texts.length}
+                  onClick={toggleCurrentCameraAnnotationsHidden}
                 >
-                  <Trash2 size={12} />{t('清空', 'Clear')}
+                  {allCurrentCameraAnnotationsHidden ? <Eye size={12} /> : <EyeOff size={12} />}
+                  {allCurrentCameraAnnotationsHidden ? t('显示', 'Show') : t('隐藏', 'Hide')}
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button h-7 px-2 text-[11px] text-red-300"
+                  disabled={!currentCameraAnnotations.strokes.length && !currentCameraAnnotations.texts.length}
+                  onClick={() => setViewportAnnotations((prev) => ({
+                    strokes: prev.strokes.filter((s) => !isAnnotationForActiveCamera(s)),
+                    texts: prev.texts.filter((item) => !isAnnotationForActiveCamera(item)),
+                  }))}
+                >
+                  <Trash2 size={12} />{t('清空当前', 'Clear')}
                 </button>
               </div>
             )}
@@ -5509,7 +6849,7 @@ export default function App() {
         <Panel title={t('局部材质绑定', 'Local Material Binding')} hint={t('同图自动合并区域', 'Auto-merges identical textures')} className="col-span-2 col-start-1 row-start-2" blocked={workspaceBlocked}>
           <div className="flex h-full min-h-0 flex-col gap-2 p-2">
             <div className="flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-[var(--three-control-bg)] p-1">
-              {(['hard', 'soft'] as MaterialCategory[]).map((category) => {
+              {(['hard', 'soft', 'light_strip'] as MaterialCategory[]).map((category) => {
                 const count = materialBindings.filter((b) => b.category === category).length;
                 const active = activeMaterialCategory === category;
                 return (
@@ -5534,8 +6874,23 @@ export default function App() {
                   </button>
                 );
               })}
-              <span className="ml-auto rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                {t(`材质组 ${materialBindings.length}/${MAX_MATERIAL_BINDINGS}`, `Groups ${materialBindings.length}/${MAX_MATERIAL_BINDINGS}`)}
+              {materialBindings.length > 0 && (
+                <button
+                  type="button"
+                  className="ml-auto flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold transition hover:bg-white/10"
+                  style={{ color: 'var(--desktop-text, #fafafa)' }}
+                  title={t('一键隐藏或恢复全部绑定（换相机出图无需删除）', 'Hide or restore all bindings without deleting')}
+                  onClick={() => {
+                    const allHidden = materialBindings.every((b) => b.hidden);
+                    setMaterialBindings((prev) => prev.map((b) => ({ ...b, hidden: !allHidden })));
+                  }}
+                >
+                  {materialBindings.every((b) => b.hidden) ? <Eye size={11} /> : <EyeOff size={11} />}
+                  {materialBindings.every((b) => b.hidden) ? t('全部显示', 'Show All') : t('全部隐藏', 'Hide All')}
+                </button>
+              )}
+              <span className={`${materialBindings.length > 0 ? '' : 'ml-auto '}rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold`} style={{ color: 'var(--desktop-muted, #8e9099)' }}>
+                {t(`生效 ${activeMaterialBindings.length}/${materialBindings.length}`, `Active ${activeMaterialBindings.length}/${materialBindings.length}`)}
               </span>
             </div>
             <div className="flex min-h-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -5585,8 +6940,10 @@ export default function App() {
                           setRegionDialogBindingId(binding.id);
                         }
                       }}
-                      title={t('单击高亮定位，双击编辑材质与说明', 'Click to highlight · Double-click to edit texture & notes')}
-                      className="group relative flex h-16 w-48 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left transition"
+                      title={binding.hidden
+                        ? t('已隐藏（不参与本次出图）· 点击小眼睛恢复', 'Hidden (excluded from render) · Click eye icon to restore')
+                        : t('单击高亮定位，双击编辑材质与说明', 'Click to highlight · Double-click to edit texture & notes')}
+                      className={`group relative flex h-16 w-48 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left transition ${binding.hidden ? 'opacity-45' : ''}`}
                       style={{
                         borderColor: isSelected ? '#ef4444' : 'var(--desktop-border, rgba(255, 255, 255, 0.12))',
                         background: isSelected ? 'rgba(239, 68, 68, 0.08)' : 'var(--three-control-bg)',
@@ -5612,6 +6969,17 @@ export default function App() {
                           {subtitleText}
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        title={binding.hidden ? t('恢复显示（参与出图）', 'Show (include in render)') : t('隐藏（保留数据，不参与本次出图）', 'Hide (keep saved, exclude from render)')}
+                        className={`absolute right-6 top-1 grid h-4 w-4 place-items-center rounded-full bg-black/60 text-[10px] text-white transition hover:bg-zinc-700 ${binding.hidden ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMaterialBindings((prev) => prev.map((item) => (item.id === binding.id ? { ...item, hidden: !item.hidden } : item)));
+                        }}
+                      >
+                        {binding.hidden ? <EyeOff size={10} /> : <Eye size={10} />}
+                      </button>
                       <button
                         type="button"
                         title={t('删除此材质绑定', 'Delete Material Group')}
@@ -6024,7 +7392,32 @@ export default function App() {
                   />
                 </label>
 
-                {regionDialogBinding.category === 'hard' && (
+                {regionDialogBinding.category === 'hard' && !pinNumberByBindingId.has(regionDialogBinding.id) && (
+                  <div className="mt-3 grid gap-2 rounded-md border border-white/10 bg-black/15 p-2.5">
+                    <div>
+                      <div className="text-[11px] font-semibold">{t('物理镜面反射（按需单帧渲染）', 'Planar Mirror Reflection (On-Demand)')}</div>
+                      <div className="mt-0.5 text-[10px] leading-relaxed workbench-muted">
+                        {regionDialogBinding.mirrorTone
+                          ? t('预览控制图与出图时将自动计算真实镜中倒影，平时操作 3D 视口零卡顿', 'Renders true mirror reflection during Control Map preview & AI Render with zero viewport lag')
+                          : t('开启后无需上传贴图，自动在底图中渲染真实镜面反射', 'Enable to render real 3D mirror reflection into the base reference image')}
+                      </div>
+                    </div>
+                    <SelectControl
+                      value={regionDialogBinding.mirrorTone ?? ''}
+                      onChange={(nextValue) => updateMaterialBindingMirrorTone(regionDialogBinding.id, nextValue as MirrorTone | '')}
+                      className="h-8 w-full px-2 text-[11px]"
+                      options={[
+                        { value: '', label: t('普通材质', 'Standard') },
+                        { value: 'silver', label: t('高清银镜', 'Clear Silver') },
+                        { value: 'grey', label: t('灰镜', 'Smoked Grey') },
+                        { value: 'bronze', label: t('茶镜', 'Bronze Mirror') },
+                        { value: 'antique', label: t('微做旧镜', 'Antique Mirror') },
+                      ]}
+                    />
+                  </div>
+                )}
+
+                {regionDialogBinding.category === 'hard' && !regionDialogBinding.mirrorTone && (
                   <div className="mt-3 grid grid-cols-3 gap-2">
                     <label className="grid gap-1 text-[11px] workbench-muted">
                       {t('材质类型', 'Material Type')}
@@ -6165,7 +7558,6 @@ export default function App() {
         </div>
       )}
 
-      {currentProjectId && renderAgentPanel(currentProjectId)}
       {desktop && workspaceSidebarOpen && (
         <>
           {!workspaceModal && <div className="fixed inset-0 top-12 z-40 bg-black/35" onClick={() => setWorkspaceSidebarOpen(false)} />}
@@ -6288,14 +7680,16 @@ export default function App() {
             <div className="min-h-0 flex-1 overflow-y-auto">
               {workspaceModal === 'community' ? (
                 <CommunityView
+                  defaultSection="discover"
                   skills={desktopSkills}
                   activeSkillId={activeSkillId}
                   onSelectActiveSkill={setActiveSkillId}
                   onRefreshSkills={loadDesktopSkills}
                   onSkillSaved={() => void loadDesktopSkills()}
+                  onLaunchCanvasWorkflow={launchCanvasWorkflowFromCommunity}
                 />
               ) : (
-                <ResourceLibraryView />
+                <ResourceLibraryView projectId={currentProjectId} projectName={currentProjectName} />
               )}
             </div>
           </section>
@@ -6304,6 +7698,7 @@ export default function App() {
       {desktop && libraryPickerMode && (
         <LibraryPickerModal
           mode={libraryPickerMode}
+          projectId={currentProjectId}
           hasCurrentBackground={Boolean(backgroundUrl)}
           onSelectFile={async (file, description) => {
             if (libraryPickerMode === 'background') setBackgroundBlob(file);
@@ -6320,7 +7715,8 @@ export default function App() {
       {desktop && currentProjectId && (canvasOpened || activePage === 'output') && <DesktopCanvas
         key={currentProjectId} projectId={currentProjectId} name={currentProjectName || t('未命名项目', 'Untitled Project')}
         visible={activePage === 'output'} doc={webCanvasDocument} focusId={canvasFocus?.nodeId}
-        preferences={desktopPreferences} extraProfiles={cloudProfiles} cloudTextModel={cloudAgentModels[0]?.name}
+        apiRef={canvasApiRef}
+        preferences={desktopPreferences} extraProfiles={cloudProfiles} cloudTextModel={cloudAgentModels[0]?.name} cloudTextModels={cloudAgentModels.map((m) => ({ id: m.id, name: m.name }))}
         status={saveStatus === 'failed' ? t('保存失败', 'Save failed') : saveStatus === 'saving' ? t('保存中', 'Saving…') : t('本地已保存', 'Saved locally')}
         onChange={changeWebCanvas} onFocused={clearCanvasFocus} onSettings={setDesktopSettingsSection}
         onBack={() => setActivePage('config')} onSelect={setSelectedCanvasImageId}
@@ -6328,10 +7724,10 @@ export default function App() {
         onToggleAgent={() => setAgentOpen((open) => !open)}
         onOpenCommunity={() => setWorkspaceModal('community')}
         onOpenLibrary={() => setWorkspaceModal('library')} />}
-      {desktopSettings}
       {isBillingOpen && <BillingDialog data={billingData} isLoading={isBillingLoading} error={billingError} onClose={() => setIsBillingOpen(false)} />}
       {authDialogMessage && <AuthDialog message={authDialogMessage} onClose={() => setAuthDialogMessage('')} onAuthenticated={handleAuthenticated} />}
-
+        </>
+      )}
     </div>
   );
 }

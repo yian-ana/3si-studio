@@ -17,7 +17,20 @@ import { dedupeMaterialRegions, groupSlotsByMesh, pairLegacySkpMaterials, region
 import { easeInOutCubic, sampleCameraMotionPose, type CameraMotionConfig } from '../lib/cameraMotion';
 import { tGlobal, useI18n } from '../lib/i18n';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { CameraFrame, CameraState, MaterialRegion, RenderCamera, RenderInputImages, SceneObject, StructureGuideOptions, Vector3Tuple, ViewportAnnotations, ViewportAnnotationMode, ViewportBrushStroke, ViewportTextAnnotation } from '../types';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { CameraFrame, CameraState, MaterialRegion, MirrorTone, RenderCamera, RenderInputImages, SceneObject, StructureGuideOptions, Vector3Tuple, ViewportAnnotations, ViewportAnnotationMode, ViewportBrushStroke, ViewportTextAnnotation } from '../types';
+
+export interface MirrorSurfaceSpec {
+  regions: MaterialRegion[];
+  tone: MirrorTone;
+}
+
+const MIRROR_REFLECTOR_TINT: Record<MirrorTone, number> = {
+  silver: 0xf2f4f6,
+  grey: 0x8f99a6,
+  bronze: 0xba9e84,
+  antique: 0xc5bfb0,
+};
 
 export type EditorView = 'perspective' | 'top' | 'front' | 'left';
 export type ViewportDisplay = 'textured' | 'shaded' | 'wireframe';
@@ -42,6 +55,7 @@ interface Props {
   onCameraChange: (camera: RenderCamera) => void;
   isMaterialBindingMode: boolean;
   selectedMaterialRegions: MaterialRegion[];
+  mirrorSurfaces?: MirrorSurfaceSpec[];
   onMaterialRegionSelect: (region: MaterialRegion, additive: boolean) => void;
   onModelLoadError?: (message: string) => void;
   onModelReady?: (url: string | null) => void;
@@ -78,6 +92,16 @@ export interface ViewportHandle {
   ) => Promise<{ blob: Blob; aspectRatio: number }>;
   captureMaterialMask: (regions: MaterialRegion[]) => string;
   resetCamera: () => void;
+  getSceneInspector: () => {
+    hasModel: boolean;
+    center: Vector3Tuple;
+    radius: number;
+    surfaces: Array<{ index: number; label: string; regionCount: number; regions: MaterialRegion[] }>;
+  };
+  setLiveCameraPose: (position: Vector3Tuple, target: Vector3Tuple) => void;
+  pickRegionsAtNormalizedPoint: (x: number, y: number) => MaterialRegion[];
+  pickRegionsAtNormalizedPoints: (points: Array<{ x: number; y: number }>) => Array<{ regions: MaterialRegion[]; hitLabel: string | null }>;
+  frameToViewportPoint: (x: number, y: number) => { x: number; y: number };
 }
 
 const DEFAULT_CAMERA: CameraState = {
@@ -276,6 +300,159 @@ function renderOverrideMaterial(
   }
 }
 
+function mountTemporaryMirrors(
+  scene: THREE.Scene,
+  captureCamera: THREE.Camera,
+  mirrorSurfaces: MirrorSurfaceSpec[] | undefined,
+  width: number,
+  height: number,
+): () => void {
+  if (!mirrorSurfaces?.length) return () => {};
+  scene.updateMatrixWorld(true);
+  captureCamera.updateMatrixWorld(true);
+  const cameraPos = new THREE.Vector3().setFromMatrixPosition(captureCamera.matrixWorld);
+  const created: Array<{ reflector: Reflector; geometry: THREE.BufferGeometry }> = [];
+  const texW = Math.max(256, Math.min(1024, width));
+  const texH = Math.max(256, Math.min(1024, height));
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const faceCross = new THREE.Vector3();
+
+  for (const spec of mirrorSurfaces) {
+    if (!spec.regions.length) continue;
+    const slots = groupSlotsByMesh(spec.regions);
+    const tint = MIRROR_REFLECTOR_TINT[spec.tone] ?? MIRROR_REFLECTOR_TINT.silver;
+
+    scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.visible || mesh.userData.captureExcluded) return;
+      const selectedSlots = slots.get(mesh.userData.materialRegionPath);
+      if (!selectedSlots?.size) return;
+      const geom = mesh.geometry;
+      const posAttr = geom?.getAttribute('position');
+      if (!posAttr) return;
+
+      const indexAttr = geom.getIndex();
+      const ranges: Array<{ start: number; count: number }> = [];
+      if (geom.groups && geom.groups.length > 0) {
+        for (const group of geom.groups) {
+          if (selectedSlots.has(group.materialIndex ?? 0) && group.count >= 3) {
+            ranges.push({ start: group.start, count: group.count });
+          }
+        }
+      } else if (selectedSlots.has(0)) {
+        const total = indexAttr ? indexAttr.count : posAttr.count;
+        if (total >= 3) ranges.push({ start: 0, count: total });
+      }
+      if (!ranges.length) return;
+
+      // Extract world-space triangles and compute area-weighted normal & centroid
+      const worldVerts: number[] = [];
+      const normalSum = new THREE.Vector3();
+      const centroidSum = new THREE.Vector3();
+      let areaSum = 0;
+
+      for (const range of ranges) {
+        const end = range.start + range.count;
+        for (let i = range.start; i + 2 < end; i += 3) {
+          const i0 = indexAttr ? indexAttr.getX(i) : i;
+          const i1 = indexAttr ? indexAttr.getX(i + 1) : i + 1;
+          const i2 = indexAttr ? indexAttr.getX(i + 2) : i + 2;
+          vA.fromBufferAttribute(posAttr, i0).applyMatrix4(mesh.matrixWorld);
+          vB.fromBufferAttribute(posAttr, i1).applyMatrix4(mesh.matrixWorld);
+          vC.fromBufferAttribute(posAttr, i2).applyMatrix4(mesh.matrixWorld);
+
+          e1.subVectors(vB, vA);
+          e2.subVectors(vC, vA);
+          faceCross.crossVectors(e1, e2);
+          const triArea = faceCross.length() * 0.5;
+          if (triArea < 1e-8) continue;
+
+          worldVerts.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
+          normalSum.add(faceCross);
+          centroidSum.x += ((vA.x + vB.x + vC.x) / 3) * triArea;
+          centroidSum.y += ((vA.y + vB.y + vC.y) / 3) * triArea;
+          centroidSum.z += ((vA.z + vB.z + vC.z) / 3) * triArea;
+          areaSum += triArea;
+        }
+      }
+
+      if (areaSum < 1e-6 || worldVerts.length < 9) return;
+      const normal = normalSum.normalize();
+      if (normal.lengthSq() < 0.5) return;
+      const centroid = centroidSum.divideScalar(areaSum);
+
+      // Orient mirror normal toward the capture camera so double-sided faces always reflect cleanly
+      const toCamera = new THREE.Vector3().subVectors(cameraPos, centroid);
+      if (normal.dot(toCamera) < 0) normal.negate();
+
+      // Build orthonormal basis with +Z = normal and 2mm forward offset to prevent z-fighting
+      const upRef = Math.abs(normal.y) < 0.99 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+      const axisX = new THREE.Vector3().crossVectors(upRef, normal).normalize();
+      const axisY = new THREE.Vector3().crossVectors(normal, axisX).normalize();
+      const origin = centroid.clone().addScaledVector(normal, 0.002);
+
+      const basisMatrix = new THREE.Matrix4().makeBasis(axisX, axisY, normal);
+      basisMatrix.setPosition(origin);
+      const invBasis = basisMatrix.clone().invert();
+
+      // Transform triangles into mirror-local space (z ≈ 0) and enforce CCW front-facing winding
+      const localPositions = new Float32Array(worldVerts.length);
+      const localNormals = new Float32Array(worldVerts.length);
+      for (let i = 0; i < worldVerts.length; i += 9) {
+        vA.set(worldVerts[i], worldVerts[i + 1], worldVerts[i + 2]).applyMatrix4(invBasis);
+        vB.set(worldVerts[i + 3], worldVerts[i + 4], worldVerts[i + 5]).applyMatrix4(invBasis);
+        vC.set(worldVerts[i + 6], worldVerts[i + 7], worldVerts[i + 8]).applyMatrix4(invBasis);
+
+        // Flatten tiny floating-point Z deviations onto the mirror plane
+        const crossZ = (vB.x - vA.x) * (vC.y - vA.y) - (vB.y - vA.y) * (vC.x - vA.x);
+        if (crossZ < 0) {
+          // Swap B and C so front face points along +Z
+          localPositions[i] = vA.x; localPositions[i + 1] = vA.y; localPositions[i + 2] = 0;
+          localPositions[i + 3] = vC.x; localPositions[i + 4] = vC.y; localPositions[i + 5] = 0;
+          localPositions[i + 6] = vB.x; localPositions[i + 7] = vB.y; localPositions[i + 8] = 0;
+        } else {
+          localPositions[i] = vA.x; localPositions[i + 1] = vA.y; localPositions[i + 2] = 0;
+          localPositions[i + 3] = vB.x; localPositions[i + 4] = vB.y; localPositions[i + 5] = 0;
+          localPositions[i + 6] = vC.x; localPositions[i + 7] = vC.y; localPositions[i + 8] = 0;
+        }
+        localNormals[i + 2] = 1;
+        localNormals[i + 5] = 1;
+        localNormals[i + 8] = 1;
+      }
+
+      const localGeo = new THREE.BufferGeometry();
+      localGeo.setAttribute('position', new THREE.BufferAttribute(localPositions, 3));
+      localGeo.setAttribute('normal', new THREE.BufferAttribute(localNormals, 3));
+
+      const reflector = new Reflector(localGeo, {
+        color: tint,
+        textureWidth: texW,
+        textureHeight: texH,
+        clipBias: 0.003,
+      });
+      reflector.matrixAutoUpdate = false;
+      reflector.matrix.copy(basisMatrix);
+      reflector.matrixWorld.copy(basisMatrix);
+      reflector.userData.temporaryMirror = true;
+      scene.add(reflector);
+      created.push({ reflector, geometry: localGeo });
+    });
+  }
+
+  return () => {
+    for (const item of created) {
+      scene.remove(item.reflector);
+      item.reflector.dispose();
+      item.geometry.dispose();
+    }
+  };
+}
+
 function renderMaterialMask(
   runtime: CaptureRuntime,
   camera: ViewCamera,
@@ -344,6 +521,95 @@ function renderMaterialMask(
     renderer.setClearColor(previousClearColor, previousClearAlpha);
     maskScene.clear();
     maskMaterials.forEach(material => material.dispose());
+    target.dispose();
+  }
+}
+
+function renderMaterialIdBuffer(
+  runtime: CaptureRuntime,
+  camera: ViewCamera,
+  width: number,
+  height: number,
+) {
+  const { renderer, scene } = runtime;
+  const target = new THREE.WebGLRenderTarget(width, height, {
+    depthBuffer: true,
+    stencilBuffer: false,
+    type: THREE.UnsignedByteType,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+  });
+  const idScene = scene.clone(true);
+  const previousTarget = renderer.getRenderTarget();
+  const previousClearColor = renderer.getClearColor(new THREE.Color());
+  const previousClearAlpha = renderer.getClearAlpha();
+  const pixels = new Uint8Array(width * height * 4);
+  const idToRegion: Array<MaterialRegion | null> = [null];
+  const createdMaterials: THREE.ShaderMaterial[] = [];
+
+  const createIdMaterial = (id: number, source: THREE.Material) => {
+    const r = ((id >> 16) & 255) / 255;
+    const g = ((id >> 8) & 255) / 255;
+    const b = (id & 255) / 255;
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uIdColor: { value: new THREE.Vector3(r, g, b) } },
+      vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'uniform vec3 uIdColor; void main() { gl_FragColor = vec4(uIdColor, 1.0); }',
+      side: source.side,
+      visible: source.visible,
+      toneMapped: false,
+      depthTest: true,
+      depthWrite: true,
+    });
+    createdMaterials.push(mat);
+    return mat;
+  };
+
+  try {
+    idScene.background = null;
+    idScene.environment = null;
+    idScene.fog = null;
+    idScene.overrideMaterial = null;
+    idScene.traverse((object) => {
+      if (object.userData.captureExcluded || (object as THREE.Light).isLight || !object.visible) {
+        object.visible = false;
+        return;
+      }
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map((source, idx) => {
+          const region = materialRegionForMesh(mesh, idx);
+          if (!region) return createIdMaterial(0, source);
+          const id = idToRegion.length;
+          idToRegion.push(region);
+          return createIdMaterial(id, source);
+        });
+      } else {
+        const region = materialRegionForMesh(mesh, 0);
+        if (!region) {
+          mesh.material = createIdMaterial(0, mesh.material);
+        } else {
+          const id = idToRegion.length;
+          idToRegion.push(region);
+          mesh.material = createIdMaterial(id, mesh.material);
+        }
+      }
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+    });
+    idScene.updateMatrixWorld(true);
+    renderer.setRenderTarget(target);
+    renderer.setClearColor(0x000000, 1);
+    renderer.clear(true, true, true);
+    renderer.render(idScene, camera);
+    renderer.readRenderTargetPixels(target, 0, 0, width, height, pixels);
+    return { pixels, idToRegion };
+  } finally {
+    renderer.setRenderTarget(previousTarget);
+    renderer.setClearColor(previousClearColor, previousClearAlpha);
+    idScene.clear();
+    createdMaterials.forEach((m) => m.dispose());
     target.dispose();
   }
 }
@@ -1756,6 +2022,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   onCameraChange,
   isMaterialBindingMode,
   selectedMaterialRegions,
+  mirrorSurfaces,
   onMaterialRegionSelect,
   onModelLoadError,
   isGenerating = false,
@@ -1969,6 +2236,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     const previousRatio = renderer.getPixelRatio();
     const previousTarget = renderer.getRenderTarget();
     const restoreVisibility = hideCaptureExcluded(scene);
+    const unmountMirrors = mountTemporaryMirrors(scene, captureCamera, mirrorSurfaces, width, height);
     try {
       // The screen framebuffer applies the same tone mapping and output color space as the viewport.
       renderer.setRenderTarget(null);
@@ -1981,6 +2249,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       if (includeModelEdges) renderModelEdgeOverlay(renderer, edgeOverlay, captureCamera);
       ctx.drawImage(glCanvas, 0, 0);
     } finally {
+      unmountMirrors();
       restoreVisibility();
       renderer.setDrawingBufferSize(previousSize.x, previousSize.y, previousRatio);
       renderer.render(scene, camera);
@@ -1989,7 +2258,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     }
     drawAnnotationsOnCanvas(tempCanvas, annotations, displayWidth, displayHeight, frameRect);
     return tempCanvas.toDataURL('image/jpeg', 0.92);
-  }, [activeCamera, annotations, edgeOverlay, includeModelEdges]);
+  }, [activeCamera, annotations, edgeOverlay, includeModelEdges, mirrorSurfaces]);
 
   const captureStructureImages = useCallback((options: StructureGuideOptions) => {
     const runtime = captureRuntimeRef.current;
@@ -2362,6 +2631,157 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         controls.target.copy(center);
         controls.update();
       }
+    },
+    getSceneInspector: () => {
+      const uniqueGroups = fit ? Array.from(new Set(fit.materialGroups.values())) : [];
+      const surfaces = uniqueGroups
+        .filter((g) => g.length > 0)
+        .slice(0, 120)
+        .map((regions, idx) => {
+          const sample = regions[0];
+          const label = sample?.label || sample?.meshPath || `Surface ${idx + 1}`;
+          return {
+            index: idx + 1,
+            label,
+            regionCount: regions.length,
+            regions: dedupeMaterialRegions(regions),
+          };
+        });
+      return {
+        hasModel: Boolean(fit),
+        center: fit?.center ?? [0, 0, 0],
+        radius: fit?.radius ?? 5,
+        surfaces,
+      };
+    },
+    setLiveCameraPose: (position, target) => {
+      const camera = cameraRef.current;
+      if (!camera) return;
+      camera.position.set(position[0], position[1], position[2]);
+      camera.lookAt(target[0], target[1], target[2]);
+      camera.updateMatrixWorld();
+      const controls = controlsRef.current;
+      if (controls) {
+        controls.target.set(target[0], target[1], target[2]);
+        controls.update();
+      }
+      const runtime = captureRuntimeRef.current;
+      if (runtime) runtime.renderer.render(runtime.scene, runtime.camera);
+    },
+    frameToViewportPoint: (x, y) => {
+      const glCanvas = canvasRef.current;
+      const displayWidth = Math.max(1, containerRef.current?.clientWidth || glCanvas?.clientWidth || 1);
+      const displayHeight = Math.max(1, containerRef.current?.clientHeight || glCanvas?.clientHeight || 1);
+      const frameRect = getFrameRect(displayWidth, displayHeight, activeCamera?.frame ?? null);
+      return {
+        x: clamp01((frameRect.x + clamp01(x) * frameRect.width) / displayWidth),
+        y: clamp01((frameRect.y + clamp01(y) * frameRect.height) / displayHeight),
+      };
+    },
+    pickRegionsAtNormalizedPoints: (points) => {
+      const runtime = captureRuntimeRef.current;
+      const glCanvas = canvasRef.current;
+      if (!runtime || !glCanvas || !points.length) {
+        return points.map(() => ({ regions: [], hitLabel: null }));
+      }
+      const displayWidth = Math.max(1, containerRef.current?.clientWidth || glCanvas.clientWidth || 1);
+      const displayHeight = Math.max(1, containerRef.current?.clientHeight || glCanvas.clientHeight || 1);
+      const frameRect = getFrameRect(displayWidth, displayHeight, activeCamera?.frame ?? null);
+      const aspect = Math.max(0.1, frameRect.width / Math.max(1, frameRect.height));
+      const pickLongEdge = 512;
+      const pickW = aspect >= 1 ? pickLongEdge : Math.max(16, Math.round(pickLongEdge * aspect));
+      const pickH = aspect >= 1 ? Math.max(16, Math.round(pickLongEdge / aspect)) : pickLongEdge;
+
+      const captureCamera = runtime.camera.clone();
+      runtime.scene.updateMatrixWorld(true);
+      captureCamera.updateMatrixWorld(true);
+      if (activeCamera && captureCamera instanceof THREE.PerspectiveCamera) {
+        applyCameraProjection(captureCamera, activeCamera);
+      }
+      const cropProjection = new THREE.Matrix4().set(
+        displayWidth / frameRect.width, 0, 0, (displayWidth - 2 * frameRect.x - frameRect.width) / frameRect.width,
+        0, displayHeight / frameRect.height, 0, (2 * frameRect.y + frameRect.height - displayHeight) / frameRect.height,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+      );
+      captureCamera.projectionMatrix.premultiply(cropProjection);
+      captureCamera.projectionMatrixInverse.copy(captureCamera.projectionMatrix).invert();
+
+      const { pixels, idToRegion } = renderMaterialIdBuffer(runtime, captureCamera, pickW, pickH);
+      const sampleIdAt = (cx: number, cy: number, radius: number) => {
+        const votes = new Map<number, number>();
+        for (let dy = -radius; dy <= radius; dy += 1) {
+          const py = cy + dy;
+          if (py < 0 || py >= pickH) continue;
+          for (let dx = -radius; dx <= radius; dx += 1) {
+            const px = cx + dx;
+            if (px < 0 || px >= pickW) continue;
+            const offset = (py * pickW + px) * 4;
+            const id = (pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2];
+            if (id <= 0 || id >= idToRegion.length || !idToRegion[id]) continue;
+            const weight = dx === 0 && dy === 0 ? 3 : 1;
+            votes.set(id, (votes.get(id) ?? 0) + weight);
+          }
+        }
+        let bestId = 0;
+        let bestScore = 0;
+        for (const [id, score] of votes.entries()) {
+          if (score > bestScore) {
+            bestScore = score;
+            bestId = id;
+          }
+        }
+        return bestId;
+      };
+
+      return points.map((pt) => {
+        const px = Math.min(pickW - 1, Math.max(0, Math.round(clamp01(pt.x) * (pickW - 1))));
+        // WebGL readRenderTargetPixels origin is bottom-left while normalized y=0 is top.
+        const py = Math.min(pickH - 1, Math.max(0, Math.round((1 - clamp01(pt.y)) * (pickH - 1))));
+        const id = sampleIdAt(px, py, 1) || sampleIdAt(px, py, 3);
+        const region = id > 0 ? idToRegion[id] : null;
+        if (!region) return { regions: [], hitLabel: null };
+        const group = fit?.modelUrl === modelUrl ? fit.materialGroups.get(regionKey(region)) : undefined;
+        return {
+          regions: dedupeMaterialRegions(group ? [region, ...group] : [region]),
+          hitLabel: region.label || region.meshPath || null,
+        };
+      });
+    },
+    pickRegionsAtNormalizedPoint: (x, y) => {
+      const runtime = captureRuntimeRef.current;
+      const glCanvas = canvasRef.current;
+      if (!runtime || !glCanvas) return [];
+      const displayWidth = Math.max(1, containerRef.current?.clientWidth || glCanvas.clientWidth || 1);
+      const displayHeight = Math.max(1, containerRef.current?.clientHeight || glCanvas.clientHeight || 1);
+      const frameRect = getFrameRect(displayWidth, displayHeight, activeCamera?.frame ?? null);
+      const aspect = Math.max(0.1, frameRect.width / Math.max(1, frameRect.height));
+      const pickLongEdge = 512;
+      const pickW = aspect >= 1 ? pickLongEdge : Math.max(16, Math.round(pickLongEdge * aspect));
+      const pickH = aspect >= 1 ? Math.max(16, Math.round(pickLongEdge / aspect)) : pickLongEdge;
+      const captureCamera = runtime.camera.clone();
+      runtime.scene.updateMatrixWorld(true);
+      captureCamera.updateMatrixWorld(true);
+      if (activeCamera && captureCamera instanceof THREE.PerspectiveCamera) {
+        applyCameraProjection(captureCamera, activeCamera);
+      }
+      const cropProjection = new THREE.Matrix4().set(
+        displayWidth / frameRect.width, 0, 0, (displayWidth - 2 * frameRect.x - frameRect.width) / frameRect.width,
+        0, displayHeight / frameRect.height, 0, (2 * frameRect.y + frameRect.height - displayHeight) / frameRect.height,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+      );
+      captureCamera.projectionMatrix.premultiply(cropProjection);
+      captureCamera.projectionMatrixInverse.copy(captureCamera.projectionMatrix).invert();
+      const { pixels, idToRegion } = renderMaterialIdBuffer(runtime, captureCamera, pickW, pickH);
+      const px = Math.min(pickW - 1, Math.max(0, Math.round(clamp01(x) * (pickW - 1))));
+      const py = Math.min(pickH - 1, Math.max(0, Math.round((1 - clamp01(y)) * (pickH - 1))));
+      const offset = (py * pickW + px) * 4;
+      const id = (pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2];
+      const region = id > 0 && id < idToRegion.length ? idToRegion[id] : null;
+      if (!region) return [];
+      const group = fit?.modelUrl === modelUrl ? fit.materialGroups.get(regionKey(region)) : undefined;
+      return dedupeMaterialRegions(group ? [region, ...group] : [region]);
     },
   }), [activeCamera, captureMaterialMask, captureReferenceImage, captureStructureImages, fit, modelUrl]);
 

@@ -81,7 +81,7 @@
     if (name.includes("flux-3")) {
       return { kind: "image", resolutions: ["1K", "2K", "4K"], defaultResolution: "2K", aspectRatios: ["16:9", "4:3", "3:2", "5:4", "1:1", "3:4", "2:3", "9:16", "21:9"], defaultAspectRatio: "16:9", maxReferences: 9 };
     }
-    if (name.includes("nano-banana") || name.includes("gpt-image-2.6")) {
+    if (name.includes("nano-banana") || name.includes("image-nb-") || name.includes("gpt-image-2.6") || name.includes("image-g-v2.6") || name.includes("gemini-3")) {
       return { kind: "image", resolutions: ["1K", "2K", "4K"], defaultResolution: "2K", aspectRatios: ["16:9", "4:3", "3:2", "5:4", "1:1", "3:4", "2:3", "9:16", "21:9"], defaultAspectRatio: "16:9", maxReferences: 14 };
     }
     if (proto === "openai") {
@@ -92,7 +92,7 @@
     }
     return {
       kind: "image",
-      resolutions: name === "gemini-2.5-flash-image" ? ["1K"] : ["1K", "2K"],
+      resolutions: name === "gemini-2.5-flash-image" ? ["1K"] : ["1K", "2K", "4K"],
       defaultResolution: name === "gemini-2.5-flash-image" ? "1K" : "2K",
       aspectRatios: [...nativeGenerationRatios],
       defaultAspectRatio: "16:9",

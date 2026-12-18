@@ -8,21 +8,25 @@ interface Props {
   searchQuery?: string;
   skills?: DesktopSkill[];
   activeSkillId?: string | null;
+  defaultSection?: 'packs' | 'discover';
   onSelectActiveSkill?: (id: string | null) => void;
   onRefreshSkills?: () => Promise<void>;
   onSkillSaved?: () => void;
+  onLaunchCanvasWorkflow?: (workflowId: string, meta?: { title?: string }) => void;
 }
 
 export function CommunityView({
   searchQuery = '',
   skills = [],
   activeSkillId = null,
+  defaultSection = 'packs',
   onSelectActiveSkill,
   onRefreshSkills,
   onSkillSaved,
+  onLaunchCanvasWorkflow,
 }: Props) {
   const { t, tr } = useI18n();
-  const [section, setSection] = useState<'packs' | 'discover'>('packs');
+  const [section, setSection] = useState<'packs' | 'discover'>(defaultSection);
   const [category, setCategory] = useState<'all' | CommunityCategory>('all');
   const [q, setQ] = useState(searchQuery);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
@@ -43,17 +47,44 @@ export function CommunityView({
   const categories: ReadonlyArray<{ id: 'all' | CommunityCategory; label: string }> = [
     { id: 'all', label: t('全部', 'All') },
     { id: 'skill', label: t('技能包', 'Skills') },
-    { id: 'comfyui', label: t('ComfyUI 工作流', 'ComfyUI Workflows') },
+    { id: 'canvas_workflow', label: t('工作流', 'Workflows') },
     { id: 'render_recipe', label: t('效果图配方', 'Render Recipes') },
   ];
 
   const catLabel: Record<string, string> = {
+    canvas_workflow: t('工作流', 'Workflow'),
     skill: t('技能包', 'Skill'),
     prompt: t('技能包', 'Skill'),
-    comfyui: t('ComfyUI 工作流', 'ComfyUI Workflow'),
+    comfyui: t('工作流', 'Workflow'),
     render_recipe: t('效果图配方', 'Render Recipe'),
     asset_pack: t('效果图配方', 'Render Recipe'),
   };
+
+  const builtinFloorplanPost: CommunityPost = {
+    id: 'official-floorplan-panel',
+    authorLabel: '3SI 官方',
+    category: 'canvas_workflow',
+    title: t('彩平图工作流', 'Colored Floor Plan Workflow'),
+    description: t(
+      '单面板合并工作流：放入平面布局图与风格参考图，一键分析可编辑提示词，确认后直出高质量彩色平面图。',
+      'All-in-one canvas panel: drop a floor plan & style reference, analyze editable prompt parameters, then render a colored floor plan.',
+    ),
+    payload: {
+      canvasWorkflow: 'floorplan',
+      tags: [t('彩平图', 'Floor Plan'), t('锁结构', 'Layout Lock'), t('官方精选', 'Official')],
+    },
+    status: 'approved',
+    downloadsCount: 0,
+    createdAt: '',
+  };
+
+  const visiblePosts = (() => {
+    const hasFloorplanFromCloud = posts.some((p) => p.category === 'canvas_workflow' && p.payload?.canvasWorkflow === 'floorplan');
+    const keyword = q.trim().toLowerCase();
+    const matchesBuiltin = (category === 'all' || category === 'canvas_workflow')
+      && (!keyword || `${builtinFloorplanPost.title} ${builtinFloorplanPost.description} 彩平 floorplan`.toLowerCase().includes(keyword));
+    return !hasFloorplanFromCloud && matchesBuiltin ? [builtinFloorplanPost, ...posts] : posts;
+  })();
 
   useEffect(() => { setQ(searchQuery); }, [searchQuery]);
 
@@ -89,6 +120,15 @@ export function CommunityView({
   }
 
   async function saveToLocal(post: CommunityPost) {
+    if (post.category === 'canvas_workflow' || post.payload?.canvasWorkflow) {
+      if (!onLaunchCanvasWorkflow) {
+        flash(t('请先打开一个项目，再从云端广场将工作流小面板放入无限画布。', 'Open a project first to place this workflow panel onto the Infinite Canvas.'));
+        return;
+      }
+      if (post.id !== 'official-floorplan-panel') void markUsed(post.id);
+      onLaunchCanvasWorkflow(post.payload?.canvasWorkflow || 'floorplan', { title: post.title });
+      return;
+    }
     if (post.category === 'comfyui') {
       const wfData = post.payload?.comfyWorkflow
         ?? (() => { try { return JSON.parse(post.payload?.prompt || ''); } catch { return null; } })();
@@ -274,13 +314,13 @@ export function CommunityView({
 
           {loading ? (
             <p className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 size={16} className="animate-spin" /> {t('正在加载公社内容…', 'Loading community posts…')}</p>
-          ) : !posts.length ? (
+          ) : !visiblePosts.length ? (
             <div className="rounded-xl border border-dashed border-white/15 p-12 text-center text-sm text-zinc-400">
               {t('暂无匹配的公社内容。点击右上角「投稿分享」发布第一个技能或工作流。', 'No matching community posts yet. Click "Share Post" to publish the first skill or recipe.')}
             </div>
           ) : (
             <div className="grid grid-cols-3 gap-5">
-              {posts.map((post) => (
+              {visiblePosts.map((post) => (
                 <article key={post.id} className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[var(--desktop-card)] transition hover:border-white/[0.18]">
                   {post.coverUrl ? (
                     <img src={post.coverUrl} alt={post.title} className="h-44 w-full object-cover" />
@@ -305,7 +345,7 @@ export function CommunityView({
                     )}
                     <div className="mt-auto flex flex-wrap gap-2 pt-5">
                       <button type="button" className="primary-button !py-1.5" onClick={() => void saveToLocal(post)}>
-                        <Sparkles size={14} /> {t('在软件中使用', 'Enable in Studio')}
+                        <Sparkles size={14} /> {post.category === 'canvas_workflow' ? t('立即使用', 'Use Now') : t('在软件中使用', 'Enable in Studio')}
                       </button>
                     </div>
                   </div>
