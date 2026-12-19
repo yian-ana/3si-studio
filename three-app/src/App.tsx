@@ -1253,6 +1253,12 @@ export default function App() {
   const [sketchUpSyncing, setSketchUpSyncing] = useState(false);
   const [sketchUpNotice, setSketchUpNotice] = useState('');
   const [dccLiveFrame, setDccLiveFrame] = useState<DccLiveFrame | null>(null);
+  const dccLiveFrameRef = useRef<DccLiveFrame | null>(null);
+  dccLiveFrameRef.current = dccLiveFrame;
+  const dccAutoProjectBusyRef = useRef(false);
+  const dccProjectsRef = useRef<ProjectSummary[]>([]);
+  const dccOpenProjectRef = useRef<((id: string, opts?: { updateUrl?: boolean }) => Promise<void>) | null>(null);
+  const dccCreateProjectRef = useRef<((name: string, opts?: { openAfterCreate?: boolean }) => Promise<string | null | undefined>) | null>(null);
   const [dccLiveActive, setDccLiveActive] = useState(false);
   const [dccLiveRefreshing, setDccLiveRefreshing] = useState(false);
   const [dccGuideLoading, setDccGuideLoading] = useState(false);
@@ -1348,7 +1354,7 @@ export default function App() {
   const activeRenderChoice = projectRenderChoice ?? defaultRenderChoice;
   const activeRenderOption = configuredRenderOptions.find(item => choiceKey(item.choice) === choiceKey(activeRenderChoice));
   const activeRenderResolutions = (activeRenderOption?.capabilities?.resolutions?.filter(
-    (r): r is GeminiImageSize => r === '1K' || r === '2K' || r === '4K',
+    (r): r is GeminiImageSize => r === '1K' || r === '2K' || r === '4K' || r === '8K',
   ) ?? ['1K', '2K']);
   const activeRenderDefaultRes = (activeRenderResolutions.includes(activeRenderOption?.capabilities?.defaultResolution as GeminiImageSize)
     ? activeRenderOption?.capabilities?.defaultResolution as GeminiImageSize
@@ -1841,7 +1847,7 @@ export default function App() {
     setRenderModelChoice(renderModels.find(({ value }) => value === workspace.renderModel)?.value ?? null);
     setRenderServiceChoice(workspace.renderChoice ?? null);
     setAgentProvider(workspace.agentProvider ?? null);
-    setFinalImageSize(workspace.finalImageSize === '1K' || workspace.finalImageSize === '4K' ? workspace.finalImageSize : DEFAULT_FINAL_IMAGE_SIZE);
+    setFinalImageSize(workspace.finalImageSize === '1K' || workspace.finalImageSize === '4K' || workspace.finalImageSize === '8K' ? workspace.finalImageSize : DEFAULT_FINAL_IMAGE_SIZE);
     setStructureGuides(normalizeStructureGuides(workspace.structureGuides));
     setPromptSelections(normalizePromptSelections(
       workspace.promptSelections,
@@ -3508,9 +3514,32 @@ export default function App() {
             }
             if (camSig) dccLastCameraSigRef.current = camSig;
             dccLiveSeqRef.current = payload.frame.seq;
-            setDccLiveFrame(payload.frame);
-            setDccLiveActive(true);
-            setProjectScreen('workspace');
+            // Ensure a real local project is open so renders, material pins, and Infinite Canvas are persisted to disk.
+            if (!currentProjectIdRef.current && !dccAutoProjectBusyRef.current) {
+              dccAutoProjectBusyRef.current = true;
+              try {
+                const providerLabel = payload.frame.provider === '3ds-max'
+                  ? '3ds Max'
+                  : payload.frame.provider === 'blender'
+                    ? 'Blender'
+                    : 'SketchUp';
+                const sceneLabel = (payload.frame.sceneName || '').trim() || tGlobal('实时联动', 'Live Sync');
+                const liveProjectName = `${providerLabel} · ${sceneLabel}`.slice(0, 80);
+                const existing = dccProjectsRef.current.find((p) => p.name === liveProjectName);
+                if (existing && dccOpenProjectRef.current) {
+                  await dccOpenProjectRef.current(existing.id, { updateUrl: true });
+                } else if (dccCreateProjectRef.current) {
+                  await dccCreateProjectRef.current(liveProjectName, { openAfterCreate: true });
+                }
+              } finally {
+                dccAutoProjectBusyRef.current = false;
+              }
+            }
+            if (!disposed) {
+              setDccLiveFrame(payload.frame);
+              setDccLiveActive(true);
+              setProjectScreen('workspace');
+            }
           }
         }
       } catch {
@@ -4073,12 +4102,18 @@ export default function App() {
     }
   }, []);
 
+  dccProjectsRef.current = projects;
+  dccOpenProjectRef.current = openProject;
+  dccCreateProjectRef.current = createProjectCardFromParent;
+
   const returnToProjectHome = useCallback(async () => {
     if (desktop) {
       if (!await flushDesktopProject()) return;
       activeProjectRef.current = null;
       isWorkspaceReadyRef.current = false;
+      currentProjectIdRef.current = null;
       setCurrentProjectId(null);
+      setDccLiveActive(false);
       setProjectScreen('home');
       window.history.replaceState(null, '', '/3d');
       return;
@@ -4172,7 +4207,7 @@ export default function App() {
       throw new Error(t('请等待当前任务完成后再使用助手。', 'Please wait for the active task to finish before using 3SI Agent.'));
     }
     const images: Record<string, string> = {};
-    if (!currentProjectId || !includeImages) return { context: projectForAgent(), images };
+    if (!includeImages) return { context: projectForAgent(), images };
     const resize = async (source: string) => {
       const bitmap = await createImageBitmap(await (await fetch(source)).blob());
       try {
@@ -4186,14 +4221,15 @@ export default function App() {
         return canvas.toDataURL('image/jpeg', 0.82);
       } finally { bitmap.close(); }
     };
-    const liveActive = Boolean(dccLiveActive && dccLiveFrame?.image);
-    if (liveActive && dccLiveFrame?.image) {
+    const latestLiveFrame = dccLiveFrameRef.current ?? dccLiveFrame;
+    const liveActive = Boolean((dccLiveActive || !currentProjectIdRef.current) && latestLiveFrame?.image);
+    if (liveActive && latestLiveFrame?.image) {
       try {
-        images.viewport = await resize(dccLiveFrame.image);
+        images.viewport = await resize(latestLiveFrame.image);
       } catch {
         // Fallback if live viewport image cannot be decoded.
       }
-    } else if (modelBlob || sketchUpLink?.nativeAssetId || sceneObjects.length || backgroundBlob) {
+    } else if (currentProjectIdRef.current && (modelBlob || sketchUpLink?.nativeAssetId || sceneObjects.length || backgroundBlob)) {
       try {
         const inputs = viewportRef.current?.captureRenderInputs({ depth: false, normal: false, lineart: false, colorBlocks: false }, 1280);
         if (inputs?.referenceImage) images.viewport = inputs.referenceImage;
@@ -4201,13 +4237,13 @@ export default function App() {
         // The reference image is usable while the new project's viewport initializes.
       }
     }
-    if (styleReference?.image) images.styleReference = await resize(styleReference.image);
+    if (currentProjectIdRef.current && styleReference?.image) images.styleReference = await resize(styleReference.image);
     return {
       context: {
         ...projectForAgent(),
         viewportAvailable: Boolean(images.viewport),
         liveViewportActive: liveActive,
-        ...(liveActive && dccLiveFrame ? { liveProvider: dccLiveFrame.provider, liveSceneName: dccLiveFrame.sceneName } : {}),
+        ...(liveActive && latestLiveFrame ? { liveProvider: latestLiveFrame.provider, liveSceneName: latestLiveFrame.sceneName } : {}),
       },
       images,
     };
@@ -4729,7 +4765,7 @@ export default function App() {
           setStyleReferenceWeight(w);
           setStyleReference((prev) => (prev ? { ...prev, weight: w } : null));
         }
-        if (args.finalImageSize === '1K' || args.finalImageSize === '2K' || args.finalImageSize === '4K') {
+        if (args.finalImageSize === '1K' || args.finalImageSize === '2K' || args.finalImageSize === '4K' || args.finalImageSize === '8K') {
           setFinalImageSize(args.finalImageSize);
         }
         if (args.displayMode === 'textured' || args.displayMode === 'shaded' || args.displayMode === 'wireframe' || args.displayMode === 'clay') {
@@ -4845,16 +4881,89 @@ export default function App() {
       }
       throw new Error(t('不支持的目标界面。', 'Unsupported target view.'));
     }
-    if (name === 'open_local_path') {
-      const res = await fetch('/api/agent/open-local-path', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({ path: args.path }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || t('无法打开该本机路径。', 'Unable to open local path.'));
-      return data;
+    if (name === 'dcc_modeling') {
+      const action = String(args.action || 'status').trim().toLowerCase();
+      const fetchDccStatus = async () => {
+        const r = await fetch('/api/dcc/status', { signal });
+        const d = await r.json().catch(() => ({})) as {
+          running?: boolean;
+          providers?: Array<{ provider: string; online?: boolean; sceneName?: string; version?: string; capabilities?: string[] }>;
+        };
+        if (!r.ok) throw new Error(t('无法读取建模软件连接状态。', 'Failed to read DCC bridge status.'));
+        return d;
+      };
+      if (action === 'status') {
+        const st = await fetchDccStatus();
+        const providers = Array.isArray(st.providers) ? st.providers : [];
+        const onlineProviders = providers.filter((p) => p.online);
+        return {
+          ok: true,
+          bridgeRunning: Boolean(st.running),
+          onlineCount: onlineProviders.length,
+          providers,
+          hint: onlineProviders.length
+            ? undefined
+            : t('当前没有在线连接的建模软件。请先打开 SketchUp / Blender / 3ds Max（如首次使用或刚升级，请在「公社 → 连接器」点一次「一键安装/更新插件」并重启软件；3ds Max 需打开顶部菜单 3SI → 实时视口联动面板）。', 'No modeling software is currently connected. Install/update plugins in Community -> Connectors and launch SketchUp / Blender / 3ds Max.'),
+        };
+      }
+      let provider = typeof args.provider === 'string' ? args.provider.trim().toLowerCase() : '';
+      if (!['sketchup', 'blender', '3ds-max'].includes(provider)) {
+        const st = await fetchDccStatus();
+        const firstOnline = (st.providers ?? []).find((p) => p.online);
+        if (!firstOnline) {
+          throw new Error(t('未检测到在线的 SketchUp / Blender / 3ds Max，请先在「公社 → 连接器」安装/更新插件并打开软件。', 'No online SketchUp / Blender / 3ds Max detected. Open Community -> Connectors first.'));
+        }
+        provider = firstOnline.provider;
+      }
+      const refreshLiveFrame = async () => {
+        try {
+          const vpRes = await fetch('/api/dcc/viewport/latest', { signal });
+          if (vpRes.ok) {
+            const vpData = await vpRes.json() as { frame?: DccLiveFrame | null };
+            if (vpData.frame?.image) {
+              dccLiveFrameRef.current = vpData.frame;
+              setDccLiveFrame(vpData.frame);
+              return true;
+            }
+          }
+        } catch {}
+        return false;
+      };
+      const sendDccCommand = async (cmdAction: string, cmdParams: Record<string, unknown> = {}, timeoutMs = 25000) => {
+        const r = await fetch('/api/dcc/commands', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({ provider, action: cmdAction, params: cmdParams, timeoutMs }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || t(`建模软件 ${provider} 执行 ${cmdAction} 失败。`, `DCC command ${cmdAction} failed on ${provider}.`));
+        return d;
+      };
+      if (action === 'scene_info') {
+        const res = await sendDccCommand('get_scene_info', {}, 15000);
+        return { ok: true, provider, scene: res.data ?? res };
+      }
+      if (action === 'capture_viewport') {
+        const res = await sendDccCommand('capture_viewport', {}, 20000);
+        const refreshed = await refreshLiveFrame();
+        return { ok: true, provider, captured: refreshed, result: res.data ?? res };
+      }
+      if (action === 'run_script') {
+        const script = typeof args.script === 'string' ? args.script : '';
+        if (!script.trim()) throw new Error(t('请提供要执行的建模脚本。', 'Please provide modeling script.'));
+        const description = typeof args.description === 'string' ? args.description.trim() : '3SI Agent 建模';
+        const res = await sendDccCommand('run_script', { script, description }, 35000);
+        let captured = false;
+        if (args.autoCapture !== false) {
+          try {
+            await sendDccCommand('capture_viewport', {}, 15000);
+            captured = await refreshLiveFrame();
+          } catch {}
+        }
+        return { ok: true, provider, description, result: res.data ?? res, viewportCaptured: captured };
+      }
+      throw new Error(t('不支持的建模软件操作。', 'Unsupported dcc_modeling action.'));
     }
     if (name === 'create_project') {
       const projectName = typeof args.name === 'string' && args.name.trim() ? args.name.trim().slice(0, 80) : t('未命名项目', 'Untitled Project');
@@ -4865,6 +4974,17 @@ export default function App() {
       return { ok: true, projectId: createdId, name: projectName };
     }
     if (name === 'find_local_files') {
+      if (args.openInExplorer === true) {
+        const res = await fetch('/api/agent/open-local-path', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({ path: args.directory }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || t('无法打开该本机路径。', 'Unable to open local path.'));
+        return data;
+      }
       const res = await fetch('/api/agent/find-files', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -58,6 +58,10 @@
       if (name.includes("kling-v4")) {
         return { kind: "video", resolutions: ["720p", "1080p"], defaultResolution: "1080p", aspectRatios: ["16:9", "9:16", "1:1"], defaultAspectRatio: "16:9", durations: [3, 5, 8, 10, 15, 20, 30], defaultDuration: 5, supportsLastFrame: true };
       }
+      if (name.includes("seedance-2.6")) {
+        const isFlash = name.includes("flash");
+        return { kind: "video", resolutions: isFlash ? ["720p", "1080p"] : ["720p", "1080p", "4k"], defaultResolution: "1080p", aspectRatios: ["auto", "16:9", "9:16", "1:1", "21:9", "4:3", "3:4"], defaultAspectRatio: "auto", durations: [4, 5, 8, 10, 15, 20, 30], defaultDuration: 5, supportsLastFrame: true };
+      }
       if (name.includes("seedance-2.5") || name.includes("seedance-2.0") || proto === "seedance") {
         return { kind: "video", resolutions: ["480p", "720p", "1080p"], defaultResolution: "1080p", aspectRatios: ["auto", "16:9", "9:16", "1:1", "21:9"], defaultAspectRatio: "auto", durations: [5, 8, 10], defaultDuration: 5, supportsLastFrame: true };
       }
@@ -80,6 +84,12 @@
     }
     if (name.includes("flux-3")) {
       return { kind: "image", resolutions: ["1K", "2K", "4K"], defaultResolution: "2K", aspectRatios: ["16:9", "4:3", "3:2", "5:4", "1:1", "3:4", "2:3", "9:16", "21:9"], defaultAspectRatio: "16:9", maxReferences: 9 };
+    }
+    if (name.includes("layer-decomposition")) {
+      return { kind: "image", resolutions: ["1K", "2K", "4K"], defaultResolution: "2K", aspectRatios: ["auto"], defaultAspectRatio: "auto", maxReferences: 1, isLayerDecomposition: true };
+    }
+    if (name.includes("image-nb-3") || name.includes("nano-banana-3")) {
+      return { kind: "image", resolutions: ["1K", "2K", "4K", "8K"], defaultResolution: "2K", aspectRatios: ["16:9", "4:3", "3:2", "5:4", "1:1", "3:4", "2:3", "9:16", "21:9"], defaultAspectRatio: "16:9", maxReferences: 14 };
     }
     if (name.includes("nano-banana") || name.includes("image-nb-") || name.includes("gpt-image-2.6") || name.includes("image-g-v2.6") || name.includes("gemini-3")) {
       return { kind: "image", resolutions: ["1K", "2K", "4K"], defaultResolution: "2K", aspectRatios: ["16:9", "4:3", "3:2", "5:4", "1:1", "3:4", "2:3", "9:16", "21:9"], defaultAspectRatio: "16:9", maxReferences: 14 };

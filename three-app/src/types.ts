@@ -136,7 +136,7 @@ export interface ViewportAnnotations {
 
 export type GeminiImageModel = 'gemini-3-pro-image-preview' | 'gemini-3.1-flash-image-preview' | 'gemini-2.5-flash-image';
 export type GeminiRenderMode = GeminiImageModel | 'preview' | 'final';
-export type GeminiImageSize = '1K' | '2K' | '4K';
+export type GeminiImageSize = '1K' | '2K' | '4K' | '8K';
 export type RenderProvider = 'gemini' | 'gpt';
 
 export interface PromptSelections {

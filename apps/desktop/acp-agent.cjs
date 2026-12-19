@@ -69,8 +69,12 @@ function openAcp(command, args, cwd, signal, launch = spawn) {
     const deferred = pending.get(message.id);
     if (!deferred) return;
     pending.delete(message.id);
-    if (message.error) deferred.reject(Object.assign(new Error('ACP 请求失败。'), { rpcCode: message.error.code }));
-    else deferred.resolve(message.result);
+    if (message.error) {
+      const detail = typeof message.error.message === 'string' && message.error.message.trim()
+        ? `：${message.error.message.trim().slice(0, 200)}`
+        : '';
+      deferred.reject(Object.assign(new Error(`ACP 请求失败${detail}`), { rpcCode: message.error.code }));
+    } else deferred.resolve(message.result);
   });
   return {
     request(method, params) {
@@ -103,13 +107,14 @@ function sessionModels(session) {
 
 function responseFromText(text, attachments) {
   const reply = text.trim();
-  if (!reply || reply.length > 20000) throw new Error('智能体没有返回可用的回复。');
+  if (!reply) throw new Error('智能体返回了空回复，可继续发送下一步指令。');
+  if (reply.length > 80000) throw new Error('智能体单次输出的建模脚本过长，请让它分步建模（例如先建硬装再建家具）。');
   const fenced = /\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60/i.exec(reply)?.[1];
   const json = fenced ?? reply;
   let output;
-  try { output = JSON.parse(json); } catch { return { role: 'assistant', content: reply, tool_calls: [] }; }
+  try { output = JSON.parse(json); } catch { return { role: 'assistant', content: reply.slice(0, 20000), tool_calls: [] }; }
   if (!output || typeof output !== 'object' || !Object.hasOwn(output, 'actions')) {
-    return { role: 'assistant', content: reply, tool_calls: [] };
+    return { role: 'assistant', content: reply.slice(0, 20000), tool_calls: [] };
   }
   return structuredOutput(output, attachments, '智能体返回的 3SI 操作格式无效。');
 }
@@ -196,7 +201,7 @@ function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, la
         let answer = '';
         peer.listen(sessionId, update => {
           if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
-            answer = (answer + String(update.content.text ?? '')).slice(0, 20001);
+            answer = (answer + String(update.content.text ?? '')).slice(0, 80001);
           }
         });
         const result = await peer.request('session/prompt', { sessionId, prompt });

@@ -689,7 +689,7 @@ struct ThreeSI_LiveBridgeImpl
             "\"version\":" + (jsonQuote ("3ds Max " + maxVer)) + "," + \
             "\"sceneName\":" + (jsonQuote sceneName) + "," + \
             "\"sourcePath\":" + (jsonQuote sourcePath) + "," + \
-            "\"capabilities\":[\"live-viewport\",\"scene-info\"]," + \
+            "\"capabilities\":[\"live-viewport\",\"scene-info\",\"run-script\"]," + \
             "\"camera\":" + (getCameraJson w h) + "," + \
             "\"image\":" + (jsonQuote dataUrl) + \
         "}"
@@ -715,13 +715,44 @@ struct ThreeSI_LiveBridgeImpl
                     resultJson = "{\"ok\":true,\"data\":{\"synced\":true}}"
                 )
                 "get_scene_info": (
-                    local names = ""
-                    local count = amin objects.count 80
+                    local items = ""
+                    local count = amin objects.count 100
                     for i = 1 to count do (
-                        if i > 1 do names += ","
-                        names += jsonQuote objects[i].name
+                        local obj = objects[i]
+                        if i > 1 do items += ","
+                        local sz = [0, 0, 0]
+                        try (sz = obj.max - obj.min) catch ()
+                        local pos = [0, 0, 0]
+                        try (pos = obj.pos) catch ()
+                        local matName = if obj.material != undefined then obj.material.name else ""
+                        items += "{" + \
+                            "\"name\":" + (jsonQuote obj.name) + "," + \
+                            "\"type\":" + (jsonQuote ((classOf obj) as string)) + "," + \
+                            "\"size\":[" + (sz.x as string) + "," + (sz.y as string) + "," + (sz.z as string) + "]," + \
+                            "\"position\":[" + (pos.x as string) + "," + (pos.y as string) + "," + (pos.z as string) + "]," + \
+                            "\"material\":" + (jsonQuote matName) + \
+                        "}"
                     )
-                    resultJson = "{\"ok\":true,\"data\":{\"objectCount\":" + (objects.count as string) + ",\"objects\":[" + names + "]}}"
+                    local sceneName = if maxFileName != "" then (getFilenameFile maxFileName) else "未保存场景"
+                    resultJson = "{\"ok\":true,\"data\":{\"sceneName\":" + (jsonQuote sceneName) + ",\"unitHint\":\"3ds Max MAXScript 使用当前系统单位(通常为mm或cm)\",\"objectCount\":" + (objects.count as string) + ",\"objects\":[" + items + "]}}"
+                )
+                "run_script": (
+                    local b64Match = regexClass.Match resp "\"scriptB64\"\\s*:\\s*\"([A-Za-z0-9+/=]+)\""
+                    if (not b64Match.Success) do throw "缺少建模脚本内容 (scriptB64)。"
+                    local convertClass = dotNetClass "System.Convert"
+                    local encodingClass = dotNetClass "System.Text.Encoding"
+                    local scriptBytes = convertClass.FromBase64String b64Match.Groups.Item[1].Value
+                    local scriptText = encodingClass.UTF8.GetString scriptBytes
+                    local dangerMatch = regexClass.Match scriptText "(?i)\\b(DOSCommand|ShellLaunch|HiddenDOSCommand|deleteFile|removeDir|sysInfo)\\b"
+                    if dangerMatch.Success do throw "脚本包含被禁止的系统命令。"
+                    local execResult = undefined
+                    undo "3SI Agent 建模" on (
+                        execResult = execute scriptText
+                    )
+                    redrawViews()
+                    local outStr = if execResult == undefined then "ok" else (execResult as string)
+                    if outStr.count > 1500 do outStr = substring outStr 1 1500
+                    resultJson = "{\"ok\":true,\"data\":{\"output\":" + (jsonQuote outStr) + ",\"objectCount\":" + (objects.count as string) + "}}"
                 )
                 default: (
                     resultJson = "{\"ok\":false,\"error\":\"暂不支持的指令：" + (jsonEscape action) + "\"}"
@@ -794,7 +825,7 @@ rollout ThreeSI_LiveBridgeRollout "3SI 实时视口联动" width:240 height:158 
         busy = true
         try (
             local ran = ThreeSI_Live.pollAndRunCommand()
-            if ran do lblStatus.text = "状态：已响应 3SI 远程抓图 " + localTime
+            if ran do lblStatus.text = "状态：已响应 3SI 指令 " + localTime
         ) catch ()
         busy = false
     )

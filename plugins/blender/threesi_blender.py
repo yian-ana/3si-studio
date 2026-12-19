@@ -403,37 +403,103 @@ def _ensure_poll_thread():
     _STATE["poll_thread"] = t
 
 
+def _collect_scene_info():
+    scene = bpy.context.scene
+    objs = []
+    for obj in list(scene.objects)[:100]:
+        loc = [round(v * 1000.0, 1) for v in obj.location]
+        dim = [round(v * 1000.0, 1) for v in obj.dimensions]
+        objs.append({
+            "name": obj.name,
+            "type": obj.type,
+            "locationMm": loc,
+            "sizeMm": dim,
+            "visible": obj.visible_get(),
+            "materials": [m.name for m in getattr(obj.data, "materials", []) if m][:8],
+        })
+    cam = scene.camera
+    return {
+        "sceneName": os.path.splitext(os.path.basename(bpy.data.filepath))[0] if bpy.data.filepath else scene.name,
+        "sourcePath": bpy.data.filepath or "",
+        "version": f"Blender {bpy.app.version_string}",
+        "unitHint": "Blender bpy 内部默认单位为米(m)，例如 3000mm = 3.0；返回尺寸均为毫米(mm)",
+        "objectCount": len(scene.objects),
+        "selected": [o.name for o in bpy.context.selected_objects][:30],
+        "objects": objs,
+        "collections": [c.name for c in bpy.data.collections][:40],
+        "materials": [m.name for m in bpy.data.materials][:60],
+        "activeCamera": cam.name if cam else None,
+    }
+
+
+def _run_modeling_script(params):
+    import base64
+    import io
+    import re
+    import contextlib
+
+    script = str(params.get("script") or "")
+    if not script.strip() and params.get("scriptB64"):
+        script = base64.b64decode(str(params.get("scriptB64"))).decode("utf-8", errors="replace")
+    if not script.strip():
+        raise ValueError("建模脚本不能为空。")
+    if re.search(r"\b(subprocess|os\.system|os\.remove|os\.unlink|shutil\.rmtree|eval\s*\(|__import__\s*\(\s*['\"]subprocess)", script):
+        raise ValueError("脚本包含被禁止的系统命令。")
+
+    desc = str(params.get("description") or "3SI Agent 建模").strip()[:60] or "3SI Agent 建模"
+    try:
+        bpy.ops.ed.undo_push(message=desc)
+    except Exception:
+        pass
+
+    stdout_buf = io.StringIO()
+    ns = {"bpy": bpy, "math": math, "bmesh": __import__("bmesh"), "mathutils": __import__("mathutils")}
+    with contextlib.redirect_stdout(stdout_buf):
+        exec(compile(script, "<3si-agent>", "exec"), ns, ns)
+
+    try:
+        bpy.ops.ed.undo_push(message=desc)
+    except Exception:
+        pass
+    _tag_redraw_view3d()
+    out = stdout_buf.getvalue().strip()
+    return {
+        "output": (out or str(ns.get("result", "ok")))[:2000],
+        "objectCount": len(bpy.context.scene.objects),
+    }
+
+
 def _main_timer_tick():
     if _STATE["poll_stop"]:
         return None
 
-    # 1. 处理 3SI 远程发来的抓图指令
+    # 1. 处理 3SI 远程发来的指令（抓图 / 查场景 / 执行建模脚本）
     try:
         while True:
             cmd = _STATE["cmd_queue"].get_nowait()
             cmd_id = cmd.get("id")
             action = cmd.get("action")
-            if action == "capture_viewport":
-                ok, msg = _sync_viewport_now()
-                try:
-                    _http_json(
-                        "POST",
-                        "/v1/dcc/commands/result",
-                        {"id": cmd_id, "ok": ok, "error": None if ok else msg, "result": {"status": msg}},
-                        timeout=3.0,
-                    )
-                except Exception:
-                    pass
-            else:
-                try:
-                    _http_json(
-                        "POST",
-                        "/v1/dcc/commands/result",
-                        {"id": cmd_id, "ok": False, "error": f"暂不支持的指令：{action}"},
-                        timeout=3.0,
-                    )
-                except Exception:
-                    pass
+            params = cmd.get("params") if isinstance(cmd.get("params"), dict) else {}
+            try:
+                if action == "capture_viewport":
+                    ok, msg = _sync_viewport_now()
+                    payload = {"id": cmd_id, "ok": ok, "error": None if ok else msg, "result": {"status": msg}}
+                elif action == "get_scene_info":
+                    data = _collect_scene_info()
+                    payload = {"id": cmd_id, "ok": True, "data": data}
+                elif action == "run_script":
+                    data = _run_modeling_script(params)
+                    _STATE["status"] = f"Agent 建模完成 {datetime.datetime.now().strftime('%H:%M:%S')}"
+                    _tag_redraw_view3d()
+                    payload = {"id": cmd_id, "ok": True, "data": data}
+                else:
+                    payload = {"id": cmd_id, "ok": False, "error": f"暂不支持的指令：{action}"}
+            except Exception as exc:
+                payload = {"id": cmd_id, "ok": False, "error": str(exc)[:1000]}
+            try:
+                _http_json("POST", "/v1/dcc/commands/result", payload, timeout=4.0)
+            except Exception:
+                pass
     except queue.Empty:
         pass
 

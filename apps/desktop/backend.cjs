@@ -433,7 +433,8 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const { projectId, ...request } = payload;
         const result = await trial.canvasImage({ ...request, model: payload.serviceChoice.model }, signal);
         let image = result.image;
-        if (payload.quality === '2K' && typeof image === 'string' && image.includes(',')) {
+        const isMultiLayer = Array.isArray(result.images) && result.images.length > 1;
+        if (!isMultiLayer && payload.quality === '2K' && typeof image === 'string' && image.includes(',')) {
           const base64 = image.slice(image.indexOf(',') + 1);
           const resized = await ensureCanvasImageResolution(Buffer.from(base64, 'base64'), '2K');
           if (resized.upscaled) image = `data:${resized.mimeType};base64,${resized.imageBytes.toString('base64')}`;
@@ -685,7 +686,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const onClose = () => { if (!res.writableEnded) abort.abort(); };
         res.once('close', onClose);
         try {
-          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(240000)]);
+          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(480000)]);
           if (commercialMode && body.provider && body.provider !== 'cloud') {
             throw httpError(403, '正式版仅支持 3SI 官方云端智能体。');
           }
@@ -883,7 +884,19 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       case 'POST /api/dcc/commands': {
         if (!dccBridge) throw httpError(503, 'DCC 实时桥接服务未启动。');
         const body = await readJson(req, 1024 * 1024);
-        const result = await dccBridge.enqueueCommand(body.provider, body.action, body.params, body.timeoutMs);
+        const action = String(body.action || '').trim();
+        const params = body.params && typeof body.params === 'object' ? { ...body.params } : {};
+        if (action === 'run_script') {
+          const script = typeof params.script === 'string' ? params.script : '';
+          if (!script.trim()) throw httpError(400, '建模脚本不能为空。');
+          if (script.length > 64 * 1024) throw httpError(400, '单次建模脚本过长，请分段执行。');
+          if (/\b(DOSCommand|ShellLaunch|HiddenDOSCommand|deleteFile|removeDir|subprocess|os\.system|os\.remove|os\.unlink|shutil\.rmtree|FileUtils\.rm|File\.delete|File\.unlink|Dir\.rmdir|Kernel\.system|Kernel\.exec|Process\.spawn)\b/i.test(script)) {
+            throw httpError(400, '安全策略已拦截：建模脚本禁止调用删除文件或执行系统命令的接口。');
+          }
+          params.scriptB64 = Buffer.from(script, 'utf8').toString('base64');
+        }
+        const defaultTimeout = action === 'run_script' ? 30_000 : 15_000;
+        const result = await dccBridge.enqueueCommand(body.provider, action, params, body.timeoutMs || defaultTimeout);
         return json(res, result);
       }
       case 'GET /api/3d/prompt-presets':

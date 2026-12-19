@@ -102,6 +102,7 @@
     // Node Controls & Buttons
     "图生图": "Img2Img",
     "图生视频": "Img2Video",
+    "拆图层": "Split Layers",
     "模式": "Mode",
     "模型": "Model",
     "画质": "Quality",
@@ -168,6 +169,7 @@
     "设为 3D 风格参考图": "Set as 3D Style Reference",
     "创建图生图": "Create Img2Img Workflow",
     "创建生视频": "Create Img2Video Workflow",
+    "一键拆透明图层 (PNG)": "Split into Transparent Layers (PNG)",
     "刷新节点": "Refresh Node",
     "复制节点": "Duplicate Node",
     "删除节点": "Delete Node",

@@ -186,13 +186,14 @@ const tools = [
   } },
   { type: 'function', function: {
     name: 'find_local_files',
-    description: '在用户明确指定的本机文件夹路径中按关键词查找 3D 模型（.skp/.glb）或图片文件。若找到多个候选请列出让用户确认；若精准匹配唯一文件可直接导入。',
+    description: '在用户明确指定的本机文件夹路径中按关键词查找 3D 模型（.skp/.glb）或图片文件；若设 openInExplorer=true 则直接在 Windows 资源管理器中打开该文件夹或定位文件。',
     parameters: {
       type: 'object',
       properties: {
         directory: { type: 'string', maxLength: 400 },
         keyword: { type: 'string', maxLength: 120 },
         extensions: { type: 'array', items: { type: 'string', maxLength: 12 }, maxItems: 8 },
+        openInExplorer: { type: 'boolean' },
       },
       required: ['directory'],
       additionalProperties: false,
@@ -379,14 +380,18 @@ const tools = [
     },
   } },
   { type: 'function', function: {
-    name: 'open_local_path',
-    description: '在 Windows 资源管理器中打开用户指定的本机文件夹，或定位选中指定文件。',
+    name: 'dcc_modeling',
+    description: '操控电脑上已连接的外部三维建模软件（SketchUp / Blender / 3ds Max）进行 AI 建模：查在线软件(status)、读当前场景物体与尺寸(scene_info)、执行建模脚本(run_script，SketchUp 用 Ruby 长度如 3000.mm，Blender 用 bpy Python 单位米如 3.0，3ds Max 用 MAXScript；自动包在原生 Ctrl+Z 撤销事务内)、抓取建模软件最新视口图回来核对(capture_viewport)。',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', maxLength: 500 },
+        action: { type: 'string', enum: ['status', 'scene_info', 'run_script', 'capture_viewport'] },
+        provider: { type: 'string', enum: ['sketchup', 'blender', '3ds-max'] },
+        script: { type: 'string', maxLength: 30000 },
+        description: { type: 'string', maxLength: 80 },
+        autoCapture: { type: 'boolean' },
       },
-      required: ['path'],
+      required: ['action'],
       additionalProperties: false,
     },
   } },
@@ -410,10 +415,16 @@ const instructions = `你是 3SI Studio 软件内的全能智能设计助手，�
 5. 【无限画布全控 & 彩平图工作流】：
    - 彩平图：用 canvas_open_floorplan_workflow 打开合并小面板并填图（缺图则自然向用户索要）→ 图齐后调 canvas_analyze_floorplan 展示提示词给用户检查确认（未经确认不要直接出图）→ 用户确认后调 canvas_generate_floorplan。
    - 其他任意画布节点创建、连线、修改、运行均可用 canvas_manage，简单单张生图/改图可用 generate_canvas_image / edit_canvas_image。
-6. 【本机文件与通用界面兜底】：
-   - 查找本机文件用 find_local_files，导入 .skp/.glb 用 import_local_model，资源管理器打开用 open_local_path。
+6. 【操控本机三维软件 AI 建模（SketchUp / Blender / 3ds Max）】：
+   - 当用户要求你在电脑上的 SketchUp、Blender 或 3ds Max 中建模、改尺寸、建墙/门窗/柜体/家具、调整镜头时，使用 dcc_modeling：
+     ① 先调用 dcc_modeling(action="status") 确认哪个软件已在线连接（若未连接，引导用户在「公社 → 连接器」一键安装/更新插件并打开软件）；
+     ② 调用 dcc_modeling(action="scene_info", provider=...) 读取当前场景物体与尺寸（统一按室内建筑毫米 mm 思维核对尺寸）；
+     ③ 调用 dcc_modeling(action="run_script", provider=..., script=..., description=..., autoCapture=true) 执行建模脚本（SketchUp 用 Ruby，长度写 .mm 如 3000.mm；Blender 用 bpy Python，单位米如 3.0；3ds Max 用 MAXScript）。脚本要尽量简洁模块化（用通用函数+数组坐标批量建墙/开洞，避免写上千行冗长重复代码；整套复杂户型可分 2~3 步先建地面外墙再建内墙门窗）。脚本会自动包在原生 Ctrl+Z 撤销事务中，且禁止系统文件删除命令；
+     ④ 执行完后会自动抓一张建模软件最新视口图，请你观察画面确认比例、穿模与位置是否正确，有问题继续微调。
+7. 【本机文件与通用界面兜底】：
+   - 查找本机文件或打开资源管理器用 find_local_files（打开文件夹设 openInExplorer=true），导入 .skp/.glb 用 import_local_model。
    - 若遇到某个界面小开关没有专属工具，可用 ui_interact(inspect -> click/set_value) 直接操作界面。
-7. 【安全准则】：只有工具返回成功才声称已完成；计费生成操作（render_image / generate_canvas_image / edit_canvas_image / canvas_generate_floorplan / 视频生成）仅在用户明确要求或确认时执行。`;
+8. 【安全准则】：只有工具返回成功才声称已完成；计费生成操作（render_image / generate_canvas_image / edit_canvas_image / canvas_generate_floorplan / 视频生成）仅在用户明确要求或确认时执行。`;
 
 function invalid(message) { return Object.assign(new Error(message), { status: 400 }); }
 
@@ -494,7 +505,7 @@ function cleanTool(call, attachments = []) {
     'canvas_open_floorplan_workflow', 'canvas_analyze_floorplan', 'canvas_generate_floorplan', 'canvas_manage',
     'list_projects', 'open_project', 'manage_project', 'switch_view', 'create_project',
     'control_3d_camera', 'bind_3d_material', 'annotate_viewport', 'record_3d_camera_motion',
-    'find_local_files', 'import_local_model', 'open_local_path', 'ui_interact',
+    'find_local_files', 'import_local_model', 'dcc_modeling', 'ui_interact',
   ].includes(name)) {
     // Allow structured arguments validated at execution time
     args = { ...args };
@@ -547,7 +558,7 @@ function prepareAgentInput(body) {
   }
   for (const [name, data] of Object.entries(body.images ?? {})) {
     if (!/^(viewport|styleReference|chatImage[1-4])$/.test(name) || typeof data !== 'string'
-      || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data) || data.length > 5_000_000) continue;
+      || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data) || data.length > 8_000_000) continue;
     const label = name === 'viewport' ? '当前视口' : name === 'styleReference' ? '空间风格参考图' : `用户发送的图片 ${name.replace('chatImage', '')}`;
     visual.push({ type: 'text', text: label });
     visual.push({ type: 'image_url', image_url: { url: data } });

@@ -1,14 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Plus, RefreshCw, Search, Sparkles, Upload, X } from 'lucide-react';
+import { CheckCircle2, Loader2, Plug, Plus, RefreshCw, Search, Sparkles, Upload, X } from 'lucide-react';
 import type { CommunityCategory, CommunityPost, DesktopSkill } from '../types';
 import { SkillsView } from './SkillsView';
+import { desktop } from './DesktopSettings';
 import { useI18n } from '../lib/i18n';
+
+interface DccProviderStatus {
+  provider: string;
+  online?: boolean;
+  sceneName?: string;
+  version?: string;
+  capabilities?: string[];
+  lastSeenAt?: string;
+}
 
 interface Props {
   searchQuery?: string;
   skills?: DesktopSkill[];
   activeSkillId?: string | null;
-  defaultSection?: 'packs' | 'discover';
+  defaultSection?: 'packs' | 'discover' | 'connectors';
   onSelectActiveSkill?: (id: string | null) => void;
   onRefreshSkills?: () => Promise<void>;
   onSkillSaved?: () => void;
@@ -26,7 +36,12 @@ export function CommunityView({
   onLaunchCanvasWorkflow,
 }: Props) {
   const { t, tr } = useI18n();
-  const [section, setSection] = useState<'packs' | 'discover'>(defaultSection);
+  const [section, setSection] = useState<'packs' | 'discover' | 'connectors'>(defaultSection);
+  const [dccProviders, setDccProviders] = useState<DccProviderStatus[]>([]);
+  const [dccLoading, setDccLoading] = useState(false);
+  const [dccInstalling, setDccInstalling] = useState(false);
+  const [dccMessage, setDccMessage] = useState('');
+  const [dccTesting, setDccTesting] = useState<string | null>(null);
   const [category, setCategory] = useState<'all' | CommunityCategory>('all');
   const [q, setQ] = useState(searchQuery);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
@@ -108,6 +123,70 @@ export function CommunityView({
   }, [category, q, t, tr]);
 
   useEffect(() => { void loadPosts(); }, [loadPosts]);
+
+  const loadDccStatus = useCallback(async () => {
+    setDccLoading(true);
+    try {
+      const res = await fetch('/api/dcc/status');
+      if (res.ok) {
+        const data = await res.json() as { providers?: DccProviderStatus[] };
+        setDccProviders(Array.isArray(data.providers) ? data.providers : []);
+      }
+    } catch {
+      // Ignore transient bridge status polling errors
+    } finally {
+      setDccLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'connectors') return;
+    void loadDccStatus();
+    const timer = window.setInterval(() => { void loadDccStatus(); }, 4000);
+    return () => window.clearInterval(timer);
+  }, [section, loadDccStatus]);
+
+  async function installAllConnectors() {
+    if (!desktop?.installDccPlugins) {
+      setDccMessage(t('请在 3SI 桌面客户端中使用一键安装插件。', 'One-click plugin install is available in the 3SI desktop app.'));
+      return;
+    }
+    setDccInstalling(true);
+    setDccMessage('');
+    try {
+      const res = await desktop.installDccPlugins();
+      const okText = res.installed.length
+        ? t(`已安装/更新到：${res.installed.join('、')}（重启对应软件后生效）`, `Installed/updated: ${res.installed.join(', ')} (restart 3D apps to apply)`)
+        : t('未检测到已安装的 SketchUp / Blender / 3ds Max 目录', 'No SketchUp / Blender / 3ds Max installation found');
+      const missText = res.notFound.length ? t(`；未检测到：${res.notFound.join('、')}`, `; not found: ${res.notFound.join(', ')}`) : '';
+      setDccMessage(okText + missText);
+    } catch (err) {
+      setDccMessage(err instanceof Error ? tr(err.message) : t('插件安装失败。', 'Plugin installation failed.'));
+    } finally {
+      setDccInstalling(false);
+    }
+  }
+
+  async function testConnector(provider: string) {
+    setDccTesting(provider);
+    setDccMessage('');
+    try {
+      const res = await fetch('/api/dcc/commands', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, action: 'get_scene_info', params: {}, timeoutMs: 10000 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || t('连接测试失败。', 'Connection test failed.'));
+      const count = data.data?.entityCount ?? data.data?.objectCount ?? 0;
+      const sceneName = data.data?.sceneName || t('当前场景', 'Current Scene');
+      setDccMessage(t(`测试成功：已连通 ${provider}（${sceneName}，共 ${count} 个对象），可直接让 3SI Agent 操控建模！`, `Connected to ${provider} (${sceneName}, ${count} objects). Ready for 3SI Agent modeling!`));
+    } catch (err) {
+      setDccMessage(err instanceof Error ? tr(err.message) : t('测试失败，请确认已更新插件并重启建模软件。', 'Test failed. Update plugins and restart the 3D app.'));
+    } finally {
+      setDccTesting(null);
+    }
+  }
 
   function flash(msg: string) {
     setNotice(msg);
@@ -254,10 +333,110 @@ export function CommunityView({
           >
             {t('云端广场', 'Discover')}
           </button>
+          <button
+            type="button"
+            onClick={() => setSection('connectors')}
+            className={`flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-[13px] transition ${
+              section === 'connectors' ? 'bg-white font-medium text-zinc-950' : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Plug size={13} />
+            {t('连接器', 'Connectors')}
+            {dccProviders.some((p) => p.online) && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
         </div>
       </div>
 
-      {section === 'packs' ? (
+      {section === 'connectors' ? (
+        <div>
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[var(--desktop-card)] p-5">
+            <div>
+              <h2 className="text-[15px] font-semibold text-white">{t('本机三维软件 AI 建模连接器', 'Local 3D Software AI Modeling Connectors')}</h2>
+              <p className="mt-1 text-[13px] text-zinc-400">
+                {t('安装并打开对应软件后，直接对右侧 3SI Agent 说话即可操控软件建墙、改尺寸、摆家具并自动抓图自检（支持原生 Ctrl+Z 一键撤销）。', 'Install plugins and open your 3D app — then chat with 3SI Agent to build models, edit dimensions, and auto-verify with viewport snapshots (full native Ctrl+Z undo).')}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button type="button" className="secondary-button" onClick={() => void loadDccStatus()} disabled={dccLoading}>
+                <RefreshCw size={14} className={dccLoading ? 'animate-spin' : ''} /> {t('刷新状态', 'Refresh')}
+              </button>
+              <button type="button" className="primary-button" onClick={() => void installAllConnectors()} disabled={dccInstalling}>
+                {dccInstalling ? <Loader2 size={14} className="animate-spin" /> : <Plug size={14} />}
+                {t('一键安装 / 更新插件', 'Install / Update Plugins')}
+              </button>
+            </div>
+          </div>
+
+          {dccMessage && (
+            <p className="mb-5 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-3 text-sm text-zinc-100">{dccMessage}</p>
+          )}
+
+          <div className="grid grid-cols-3 gap-5">
+            {([
+              {
+                id: 'sketchup',
+                name: 'SketchUp',
+                lang: 'Ruby · mm',
+                desc: t('支持 Agent 直接用毫米单位创建群组、墙体、门窗、柜体与调整材质，并实时回传视口截图。', 'Agent models groups, walls, openings, cabinetry in mm via Ruby API and inspects viewport snapshots.'),
+                hint: t('用法：点上方「一键安装/更新插件」→ 重启 SketchUp 即可自动在线待命。', 'Setup: Install/Update plugins above, then restart SketchUp to auto-connect.'),
+              },
+              {
+                id: 'blender',
+                name: 'Blender',
+                lang: 'Python (bpy)',
+                desc: t('支持 Agent 通过 bpy/bmesh 脚本建模、修改器、布置灯光与相机，自动写入撤销历史。', 'Agent creates meshes, modifiers, lights & cameras via bpy/bmesh with full undo support.'),
+                hint: t('用法：安装后在 Blender 偏好设置 → 插件启用「3SI Studio 实时联动」即自动待命。', 'Setup: Enable "3SI Studio" add-on in Blender Preferences to auto-connect.'),
+              },
+              {
+                id: '3ds-max',
+                name: '3ds Max',
+                lang: 'MAXScript',
+                desc: t('支持 Agent 执行 MAXScript 建模与修改参数、读取场景对象列表并同步实时视口画面。', 'Agent runs MAXScript modeling commands, reads scene hierarchy, and captures live viewports.'),
+                hint: t('用法：安装后重启 Max → 点顶部菜单「3SI → 实时视口联动」保持面板打开即在线。', 'Setup: Restart 3ds Max and open top menu "3SI -> Live Viewport" to stay online.'),
+              },
+            ] as const).map((card) => {
+              const st = dccProviders.find((p) => p.provider === card.id);
+              const online = Boolean(st?.online);
+              return (
+                <article key={card.id} className="flex flex-col rounded-xl border border-white/[0.08] bg-[var(--desktop-card)] p-5 transition hover:border-white/[0.18]">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`h-2 w-2 rounded-full ${online ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-zinc-600'}`} />
+                      <h3 className="text-[16px] font-semibold text-white">{card.name}</h3>
+                    </div>
+                    <span className="rounded-md border border-white/10 px-2 py-0.5 text-[11px] text-zinc-400">{card.lang}</span>
+                  </div>
+                  <div className="mb-3 text-xs">
+                    {online ? (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                        <CheckCircle2 size={13} />
+                        {t(`已连接 · ${st?.sceneName || st?.version || '待命中'}`, `Connected · ${st?.sceneName || st?.version || 'Ready'}`)}
+                      </span>
+                    ) : (
+                      <span className="text-zinc-500">{t('未连接（未检测到软件运行）', 'Offline (app not detected)')}</span>
+                    )}
+                  </div>
+                  <p className="text-[13px] leading-relaxed text-zinc-300">{card.desc}</p>
+                  <p className="mt-3 rounded-lg bg-white/[0.03] px-3 py-2 text-xs leading-relaxed text-zinc-400">{card.hint}</p>
+                  <div className="mt-auto flex items-center gap-2 pt-4">
+                    <button
+                      type="button"
+                      className={online ? 'primary-button !py-1.5' : 'secondary-button !py-1.5'}
+                      disabled={!online || dccTesting === card.id}
+                      onClick={() => void testConnector(card.id)}
+                    >
+                      {dccTesting === card.id ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                      {online ? t('测试连通性', 'Test Connection') : t('等待软件打开', 'Waiting for App')}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      ) : section === 'packs' ? (
         <SkillsView
           embedded
           skills={skills}

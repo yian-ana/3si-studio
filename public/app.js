@@ -814,7 +814,7 @@ function canvasImageModelOptions(node, hasReferences) {
 
 function normalizeCanvasImageQuality(value, allowed = null, fallback = "2K") {
   const quality = String(value || "").toUpperCase();
-  const normalized = quality === "4K" ? "4K" : (quality === "2K" || quality.includes("高清") ? "2K" : "1K");
+  const normalized = quality === "8K" ? "8K" : quality === "4K" ? "4K" : (quality === "2K" || quality.includes("高清") ? "2K" : "1K");
   if (Array.isArray(allowed) && allowed.length) {
     if (allowed.includes(normalized)) return normalized;
     if (allowed.includes(fallback)) return fallback;
@@ -2228,6 +2228,7 @@ function renderNode(node) {
     imageFooter.innerHTML = `
       <button data-node-action="image-to-image">图生图</button>
       <button data-node-action="image-to-video">图生视频</button>
+      ${desktopCanvas ? '<button data-node-action="decompose-layers" title="一键拆成 3-6 张透明 PNG 图层">拆图层</button>' : ""}
     `;
 
     wrap.append(createNodePort("input"), imageTitle, imageActionBar, card, imageFooter, createNodePort("output"), ...resizeHandles);
@@ -3073,6 +3074,13 @@ async function requestImageGeneration(configNode, prompt, refImages = []) {
       operation, prompt, aspectRatio, quality, referenceImages: refImages,
       requestId: crypto.randomUUID(),
     }, configNode.data.model);
+    if (Array.isArray(data.images) && data.images.length > 1) {
+      const persisted = [];
+      for (const rawImg of data.images) {
+        persisted.push(await persistImageSource(rawImg));
+      }
+      return { url: persisted[0], images: persisted };
+    }
     return persistImageSource(data.image);
   }
   const body = buildImageGenerationBody(configNode, prompt, refImages);
@@ -3335,10 +3343,14 @@ async function generateImage(configId) {
 
   try {
     const refImages = (await Promise.all(refImageNodes.map((node) => resolveImageForApi(node.data.url)))).filter(Boolean);
-    const url = await requestImageGeneration(config, prompt, refImages);
+    const genResult = await requestImageGeneration(config, prompt, refImages);
+    const isMulti = genResult && typeof genResult === "object" && Array.isArray(genResult.images);
+    const url = isMulti ? genResult.url : genResult;
+    const extraImages = isMulti ? genResult.images.slice(1) : [];
     updateNode(imageId, {
       loading: false,
       url,
+      label: extraImages.length ? "图层 1 · 背景" : (getNode(imageId)?.data?.label || "图像生成结果"),
       model: config.data.model,
       gradient: generateGradient(prompt || config.data.model),
       error: "",
@@ -3346,12 +3358,103 @@ async function generateImage(configId) {
       naturalHeight: null,
       aspectRatio: null,
     });
+    if (extraImages.length) {
+      const basePos = getNode(imageId)?.position || { x: config.position.x + 390, y: config.position.y };
+      extraImages.forEach((layerUrl, idx) => {
+        const layerNodeId = addNode("image", {
+          x: basePos.x + ((idx + 1) % 3) * 320,
+          y: basePos.y + Math.floor((idx + 1) / 3) * 300,
+        }, {
+          label: `图层 ${idx + 2}`,
+          url: layerUrl,
+          model: config.data.model,
+        });
+        addEdge(configId, layerNodeId, "output", { label: `图层 ${idx + 2}` });
+      });
+    }
     updateNode(configId, { executed: true });
-    hideProcessing("图片生成成功");
+    hideProcessing(extraImages.length ? `已拆出 ${extraImages.length + 1} 张透明 PNG 图层` : "图片生成成功");
   } catch (error) {
     updateNode(imageId, { loading: false, url: false, error: error.message });
     processing.hidden = true;
     showToast(`图片生成失败：${error.message}`);
+  }
+}
+
+async function decomposeImageLayers(sourceId) {
+  if (!desktopCanvas) return;
+  if (!guardPaidAction("image_generation")) return;
+  const source = getNode(sourceId);
+  if (!source || source.type !== "image" || !source.data?.url) {
+    showToast("请先等待图片加载完成再拆图层");
+    return;
+  }
+  const editOptions = desktopOptions("edit");
+  const layerOpt = editOptions.find((opt) => /layer-decomposition.*lowprice/i.test(String(opt.choice?.model || opt.label || "")))
+    || editOptions.find((opt) => /layer-decomposition/i.test(String(opt.choice?.model || opt.label || "")));
+  if (!layerOpt) {
+    showToast("尚未启用图层拆分模型：请在 AI 服务或 3SI Cloud 中启用 Nano Banana 3 一键拆透明图层模型");
+    return;
+  }
+
+  const baseLabel = String(source.data.label || "图片").replace(/\s*·\s*图层\s*\d+.*$/, "").slice(0, 18);
+  const startX = source.position.x + (source.size?.width || 280) + 110;
+  const startY = source.position.y;
+  const placeholderId = addNode("image", { x: startX, y: startY }, {
+    label: `${baseLabel} · 拆图层中`,
+    loading: true,
+    model: layerOpt.value,
+  });
+  addEdge(sourceId, placeholderId, "output", { label: "拆图层" });
+  showProcessing("正在使用 Nano Banana 3 拆分透明 PNG 图层...");
+
+  try {
+    const refImg = await resolveImageForApi(source.data.url);
+    if (!refImg) throw new Error("无法读取原图数据");
+    const data = await desktopCanvasRequest("images", "edit", {
+      operation: "edit",
+      prompt: "decompose image into aligned transparent PNG layers",
+      aspectRatio: "auto",
+      quality: "2K",
+      referenceImages: [refImg],
+      requestId: crypto.randomUUID(),
+    }, layerOpt.value);
+    const rawLayers = Array.isArray(data.images) && data.images.length
+      ? data.images
+      : (data.image ? [data.image] : []);
+    if (!rawLayers.length) throw new Error("模型未返回任何图层图片");
+
+    const savedUrls = [];
+    for (const raw of rawLayers) {
+      savedUrls.push(await persistImageSource(raw));
+    }
+    updateNode(placeholderId, {
+      loading: false,
+      url: savedUrls[0],
+      label: `${baseLabel} · 图层 1 (背景)`,
+      error: "",
+      naturalWidth: null,
+      naturalHeight: null,
+      aspectRatio: null,
+    });
+    for (let i = 1; i < savedUrls.length; i += 1) {
+      const col = i % 3;
+      const row = Math.floor(i / 3);
+      const layerId = addNode("image", {
+        x: startX + col * 320,
+        y: startY + row * 300,
+      }, {
+        label: `${baseLabel} · 图层 ${i + 1}`,
+        url: savedUrls[i],
+        model: layerOpt.value,
+      });
+      addEdge(sourceId, layerId, "output", { label: `图层 ${i + 1}` });
+    }
+    hideProcessing(`已拆出 ${savedUrls.length} 张对齐透明 PNG 图层`);
+  } catch (error) {
+    updateNode(placeholderId, { loading: false, url: false, error: error.message });
+    processing.hidden = true;
+    showToast(`拆图层失败：${error.message}`);
   }
 }
 
@@ -3796,6 +3899,7 @@ function renderContextMenu() {
     items.push({ kind: "separator" });
     items.push({ action: "image-to-image", label: "创建图生图" });
     items.push({ action: "image-to-video", label: "创建生视频" });
+    if (desktopCanvas && node.type === "image") items.push({ action: "decompose-layers", label: "一键拆透明图层 (PNG)" });
     return items.map(renderContextMenuItem).join("");
   }
 
@@ -3871,6 +3975,7 @@ function handleContextAction(action) {
   if (action === "image-to-image" && nodeId) createImageToImage(nodeId);
   if (action === "edit-image" && nodeId) openImageEditor(nodeId);
   if (action === "image-to-video" && nodeId) createImageToVideo(nodeId);
+  if (action === "decompose-layers" && nodeId) void decomposeImageLayers(nodeId);
   if (action === "preview-image" && imageSource) openImagePreview(imageSource);
   if (action === "save-image" && imageSource) saveImageSource(imageSource);
   if (action === "use-style-reference" && imageSource) void useCanvasStyleReference(nodeId, imageSource);
@@ -5344,6 +5449,7 @@ document.addEventListener("click", async (event) => {
     if (nodeAction === "generate-video") await generateVideo(id);
     if (nodeAction === "image-to-image") createImageToImage(id);
     if (nodeAction === "image-to-video") createImageToVideo(id);
+    if (nodeAction === "decompose-layers") await decomposeImageLayers(id);
     if (nodeAction === "compare-swap") swapComparisonImages(id);
     if (nodeAction === "compare-reset") resetComparisonView(id);
     if (nodeAction === "run-llm") {

@@ -79,7 +79,7 @@ const actions = {
   ui_interact: { label: '操作软件界面', labelEn: 'Interacting with UI', doneEn: 'UI action completed', action: 'read' },
   find_local_files: { label: '查找本机文件', labelEn: 'Searching local files', doneEn: 'Local files searched', action: 'read' },
   import_local_model: { label: '导入本机模型', labelEn: 'Importing local model', doneEn: 'Local model imported', action: 'import' },
-  open_local_path: { label: '打开本机路径', labelEn: 'Opening local path', doneEn: 'Local path opened', action: 'read' },
+  dcc_modeling: { label: '操控建模软件', labelEn: 'Modeling in DCC software', doneEn: 'DCC modeling step done', action: 'import' },
 } as const;
 
 const actionIcons = { read: FileText, prompt: PencilLine, render: Image, canvas: Image, import: Paperclip, annotate: MapPin, error: AlertCircle, stopped: Square };
@@ -91,6 +91,31 @@ function blobToDataUrl(blob: Blob): Promise<string> {
     reader.onerror = () => reject(new Error(tGlobal('无法读取录音数据。', 'Failed to read audio recording.')));
     reader.readAsDataURL(blob);
   });
+}
+
+async function compressImageForAgentVision(file: Blob, maxLongEdge = 1024): Promise<string> {
+  const raw = await blobToDataUrl(file);
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = Math.min(1, maxLongEdge / Math.max(bitmap.width, bitmap.height, 1));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return raw;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', 0.8);
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return raw;
+  }
 }
 
 // 浏览器录出的 WebM 不带时长信息，部分语音识别服务（Whisper 兼容接口）会因此报错；
@@ -466,15 +491,17 @@ export function AgentPanel(props: Props) {
             ? t('准备附件信息…', 'Preparing attachments…')
             : t('读取当前软件状态…', 'Reading workspace context…'));
       const chatImageDataUrls: string[] = [];
+      const chatImageVisionUrls: string[] = [];
       for (const item of imageAttachments.slice(0, 4)) {
         chatImageDataUrls.push(await blobToDataUrl(item.file));
+        chatImageVisionUrls.push(await compressImageForAgentVision(item.file, 1024));
       }
       if (imageAttachments.length) {
         setAttachments((prev) => prev.filter((item) => item.kind !== 'styleReference'));
       }
       const baseContext = local ? { context: {}, images: {} } : await current.current.context(!modelAttachments.length && current.current.acceptsImages !== false);
       const mergedImages: Record<string, string> = { ...(baseContext.images ?? {}) };
-      chatImageDataUrls.forEach((dataUrl, idx) => {
+      chatImageVisionUrls.forEach((dataUrl, idx) => {
         mergedImages[`chatImage${idx + 1}`] = dataUrl;
       });
       let context = {
@@ -567,12 +594,12 @@ export function AgentPanel(props: Props) {
             projectId: renderResult.projectId,
           });
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
-          if (['control_3d_camera', 'open_project', 'switch_view', 'import_local_model', 'bind_3d_material', 'annotate_viewport'].includes(name)) {
+          if (['control_3d_camera', 'open_project', 'switch_view', 'import_local_model', 'bind_3d_material', 'annotate_viewport', 'dcc_modeling'].includes(name)) {
             await new Promise((r) => window.setTimeout(r, 150));
             try {
               const refreshed = await current.current.context(current.current.acceptsImages !== false);
               const nextImages: Record<string, string> = { ...(refreshed.images ?? {}) };
-              chatImageDataUrls.forEach((dataUrl, idx) => { nextImages[`chatImage${idx + 1}`] = dataUrl; });
+              chatImageVisionUrls.forEach((dataUrl, idx) => { nextImages[`chatImage${idx + 1}`] = dataUrl; });
               context = {
                 context: {
                   ...(refreshed.context ?? {}),

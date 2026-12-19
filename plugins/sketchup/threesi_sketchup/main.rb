@@ -310,7 +310,7 @@ module ThreeSI
           sceneName: scene_name,
           sourcePath: model.path.to_s,
           version: "SketchUp #{Sketchup.version}",
-          capabilities: ['viewport', 'camera'],
+          capabilities: ['viewport', 'camera', 'scene-info', 'run-script'],
           camera: camera_hash,
           image: "data:image/jpeg;base64,#{b64}"
         }
@@ -433,21 +433,128 @@ module ThreeSI
       end
     end
 
+    def collect_scene_info
+      model = Sketchup.active_model
+      raise '未找到打开的 SketchUp 模型。' unless model
+      inch_to_mm = 25.4
+      entities = model.active_entities
+      items = []
+      entities.each do |ent|
+        break if items.length >= 100
+        next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance) || ent.is_a?(Sketchup::Face)
+        bb = ent.bounds
+        min_p = bb.min
+        max_p = bb.max
+        name = if ent.respond_to?(:name) && !ent.name.to_s.strip.empty?
+                 ent.name.to_s.strip
+               elsif ent.is_a?(Sketchup::ComponentInstance) && ent.definition
+                 ent.definition.name.to_s.strip
+               else
+                 ent.typename
+               end
+        items << {
+          id: ent.entityID,
+          type: ent.typename,
+          name: name,
+          layer: ent.layer ? ent.layer.name : '',
+          material: ent.material ? ent.material.display_name : '',
+          sizeMm: [
+            ((max_p.x - min_p.x).to_f * inch_to_mm).round(1),
+            ((max_p.y - min_p.y).to_f * inch_to_mm).round(1),
+            ((max_p.z - min_p.z).to_f * inch_to_mm).round(1)
+          ],
+          minMm: [
+            (min_p.x.to_f * inch_to_mm).round(1),
+            (min_p.y.to_f * inch_to_mm).round(1),
+            (min_p.z.to_f * inch_to_mm).round(1)
+          ]
+        }
+      end
+      mats = model.materials.map(&:display_name).first(60)
+      layers = model.layers.map(&:name).first(60)
+      cam_hash, = live_camera_info(model.active_view)
+      {
+        sceneName: model.path.empty? ? (model.title.to_s.strip.empty? ? 'SketchUpScene' : model.title) : File.basename(model.path, File.extname(model.path)),
+        sourcePath: model.path.to_s,
+        version: "SketchUp #{Sketchup.version}",
+        unitHint: 'SketchUp Ruby 内部长度支持 .mm / .m（例如 3000.mm），返回尺寸均为毫米(mm)',
+        entityCount: entities.length,
+        selectionCount: model.selection.length,
+        objects: items,
+        materials: mats,
+        layers: layers,
+        camera: cam_hash
+      }
+    end
+
+    def run_modeling_script(params)
+      model = Sketchup.active_model
+      raise '未找到打开的 SketchUp 模型。' unless model
+      script = params['script'].to_s
+      if script.strip.empty? && params['scriptB64']
+        script = Base64.decode64(params['scriptB64'].to_s).force_encoding('UTF-8')
+      end
+      raise '建模脚本不能为空。' if script.strip.empty?
+      raise '脚本包含被禁止的系统命令。' if script.match?(/\b(system|exec|spawn|popen|fork|FileUtils\.rm|File\.delete|File\.unlink|Dir\.rmdir|`)/i)
+
+      op_name = params['description'].to_s.strip
+      op_name = '3SI Agent 建模' if op_name.empty?
+      op_name = op_name[0, 60]
+
+      result_val = nil
+      model.start_operation(op_name, true)
+      begin
+        sandbox = Object.new
+        sandbox.instance_variable_set(:@model, model)
+        sandbox.instance_variable_set(:@entities, model.active_entities)
+        sandbox.instance_variable_set(:@selection, model.selection)
+        sandbox.instance_variable_set(:@materials, model.materials)
+        sandbox.instance_variable_set(:@view, model.active_view)
+        result_val = sandbox.instance_eval("model = @model; entities = @entities; selection = @selection; materials = @materials; view = @view;\n#{script}")
+        model.commit_operation
+        model.active_view&.invalidate
+      rescue StandardError => e
+        model.abort_operation
+        raise e
+      end
+      {
+        output: result_val.nil? ? 'ok' : result_val.to_s[0, 2000],
+        entityCount: model.active_entities.length
+      }
+    end
+
     def handle_remote_command(cmd)
       result_path = "/v1/dcc/commands/#{cmd['id']}/result"
-      if cmd['action'] == 'capture_viewport'
-        ok = sync_live_viewport(silent: true, preview: false, async: false)
-        bridge_http(:post, result_path, {
-          id: cmd['id'],
-          ok: ok,
-          error: ok ? nil : 'SketchUp 视口抓图失败'
-        }, 2.0)
-      else
+      action = cmd['action'].to_s
+      params = cmd['params'].is_a?(Hash) ? cmd['params'] : {}
+      begin
+        if action == 'capture_viewport'
+          ok = sync_live_viewport(silent: true, preview: false, async: false)
+          bridge_http(:post, result_path, {
+            id: cmd['id'],
+            ok: ok,
+            error: ok ? nil : 'SketchUp 视口抓图失败'
+          }, 3.0)
+        elsif action == 'get_scene_info'
+          data = collect_scene_info
+          bridge_http(:post, result_path, { id: cmd['id'], ok: true, data: data }, 4.0)
+        elsif action == 'run_script'
+          data = run_modeling_script(params)
+          Sketchup.set_status_text("3SI Agent 已执行建模操作 (#{Time.now.strftime('%H:%M:%S')})")
+          bridge_http(:post, result_path, { id: cmd['id'], ok: true, data: data }, 4.0)
+        else
+          bridge_http(:post, result_path, {
+            id: cmd['id'],
+            ok: false,
+            error: "暂不支持的指令：#{action}"
+          }, 2.0)
+        end
+      rescue StandardError => e
         bridge_http(:post, result_path, {
           id: cmd['id'],
           ok: false,
-          error: "暂不支持的指令：#{cmd['action']}"
-        }, 2.0)
+          error: e.message.to_s[0, 1000]
+        }, 3.0) rescue nil
       end
     rescue StandardError
       # Ignore transient post-result failures.
