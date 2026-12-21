@@ -713,7 +713,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       }
       case 'POST /api/agent/find-files': {
         const body = await readJson(req, 16_384);
-        const rawDir = String(body.directory || '').trim().replace(/^["']|["']$/g, '');
+        const rawDir = String(body.directory || body.path || body.folder || body.dir || body.folderPath || '').trim().replace(/^["']|["']$/g, '');
         if (!rawDir) throw httpError(400, '请提供要查找的文件夹路径。');
         const home = os.homedir();
         const aliasMap = new Map([

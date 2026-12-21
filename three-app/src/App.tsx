@@ -4966,7 +4966,8 @@ export default function App() {
       throw new Error(t('不支持的建模软件操作。', 'Unsupported dcc_modeling action.'));
     }
     if (name === 'create_project') {
-      const projectName = typeof args.name === 'string' && args.name.trim() ? args.name.trim().slice(0, 80) : t('未命名项目', 'Untitled Project');
+      const rawName = args.name ?? args.projectName ?? args.title;
+      const projectName = typeof rawName === 'string' && rawName.trim() ? rawName.trim().slice(0, 80) : t('未命名项目', 'Untitled Project');
       const createdId = await createProjectCardFromParent(projectName, { openAfterCreate: true });
       if (!createdId) throw new Error(t('创建项目失败，请检查权限或重试。', 'Failed to create project.'));
       currentProjectIdRef.current = createdId;
@@ -4974,12 +4975,13 @@ export default function App() {
       return { ok: true, projectId: createdId, name: projectName };
     }
     if (name === 'find_local_files') {
+      const targetDir = args.directory ?? args.path ?? args.folder ?? args.dir ?? args.folderPath ?? '';
       if (args.openInExplorer === true) {
         const res = await fetch('/api/agent/open-local-path', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal,
-          body: JSON.stringify({ path: args.directory }),
+          body: JSON.stringify({ path: targetDir }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || t('无法打开该本机路径。', 'Unable to open local path.'));
@@ -4990,8 +4992,8 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         signal,
         body: JSON.stringify({
-          directory: args.directory,
-          keyword: args.keyword,
+          directory: targetDir,
+          keyword: args.keyword ?? args.query,
           extensions: args.extensions,
         }),
       });
@@ -5000,7 +5002,8 @@ export default function App() {
       return data;
     }
     if (name === 'import_local_model') {
-      const filePath = typeof args.filePath === 'string' ? args.filePath.trim() : '';
+      const rawPath = args.filePath ?? args.path ?? args.file ?? args.modelPath;
+      const filePath = typeof rawPath === 'string' ? rawPath.trim() : '';
       if (!filePath) throw new Error(t('请提供有效的本机模型文件路径。', 'Please provide a valid local model file path.'));
       const fileName = filePath.split(/[\\/]/).pop() || 'model';
       const customProjectName = typeof args.projectName === 'string' ? args.projectName.trim() : '';
