@@ -953,18 +953,18 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         return json(res, await runCanvasVideo(scoped, await readJson(req, query ? 4096 : 64_000_000), query));
       }
       case 'POST /api/3d/motion-video/save': {
-        const body = await readJson(req, 48 * 1024 * 1024);
+        const body = await readJson(req, 112 * 1024 * 1024);
         if (!body.projectId || db.loadProject(user, body.projectId)?.kind !== '3d') {
-          throw httpError(404, '请先打开一个本地 3D 项目再保存运镜视频。');
+          throw httpError(404, '请先打开一个本地 3D 项目再保存视频。');
         }
         const match = typeof body.videoDataUrl === 'string'
-          ? /^data:(video\/(?:webm|mp4))(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(body.videoDataUrl)
+          ? /^data:(video\/(?:webm|mp4|quicktime|x-m4v))(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(body.videoDataUrl)
           : null;
-        if (!match) throw httpError(400, '运镜视频格式无效。');
-        const mimeType = match[1];
+        if (!match) throw httpError(400, '视频格式不受支持（支持 MP4 / WebM / MOV）。');
+        const mimeType = match[1] === 'video/x-m4v' ? 'video/mp4' : match[1];
         const bytes = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
-        if (!bytes.length || bytes.length > 44 * 1024 * 1024) {
-          throw httpError(413, '运镜视频体积超过 44 MB 限制。');
+        if (!bytes.length || bytes.length > 80 * 1024 * 1024) {
+          throw httpError(413, '视频体积超过 80 MB 限制。');
         }
         const asset = db.saveAssetBytes(user, bytes, mimeType, body.projectId);
         return json(res, {

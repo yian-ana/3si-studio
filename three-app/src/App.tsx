@@ -1095,6 +1095,12 @@ export default function App() {
   const [sceneObjects, setSceneObjects] = useState<SceneObject[]>([]);
   const [cameras, setCameras] = useState<RenderCamera[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
+  const [focalLengthDraft, setFocalLengthDraft] = useState<string | null>(null);
+  const [nearClipDraft, setNearClipDraft] = useState<string | null>(null);
+  useEffect(() => {
+    setFocalLengthDraft(null);
+    setNearClipDraft(null);
+  }, [selectedCameraId]);
   const [viewedCameraId, setViewedCameraId] = useState<string | null>(null);
   const [lastViewedCameraId, setLastViewedCameraId] = useState<string | null>(null);
   const [editorView, setEditorView] = useState<EditorView>('perspective');
@@ -1985,12 +1991,15 @@ export default function App() {
     setViewedCameraId(null);
   };
 
-  const handleModelUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
+  const importModelFileToWorkspace = async (file: File) => {
+    if (desktop && /\.skp$/i.test(file.name)) {
+      await importLibrarySkp(file);
+      return;
+    }
     if (!file.name.toLowerCase().endsWith('.glb')) {
-      setError(t('请选择单文件 .glb 模型。', 'Please select a single-file .glb 3D model.'));
+      setError(desktop
+        ? t('请选择 .skp 或 .glb 三维模型文件。', 'Please select a .skp or .glb 3D model file.')
+        : t('请选择单文件 .glb 模型。', 'Please select a single-file .glb 3D model.'));
       return;
     }
     setError(null);
@@ -2017,6 +2026,13 @@ export default function App() {
     } finally {
       setIsOptimizingModel(false);
     }
+  };
+
+  const handleModelUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    await importModelFileToWorkspace(file);
   };
 
   const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -2312,11 +2328,15 @@ export default function App() {
   const handleCameraPropertyChange = (property: 'focalLength' | 'nearClip', value: string) => {
     if (!selectedCamera) return;
     const parsed = Number.parseFloat(value);
-    if (!Number.isFinite(parsed) || parsed <= 0) return;
-    const nextValue = property === 'focalLength'
-      ? parsed
-      : THREE.MathUtils.clamp(parsed, 0.01, 2000);
-    updateCamera({ ...selectedCamera, [property]: nextValue });
+    if (!Number.isFinite(parsed)) return;
+    if (property === 'nearClip') {
+      if (parsed < 0) return;
+      const nextValue = parsed === 0 ? 0.01 : THREE.MathUtils.clamp(parsed, 0.01, 2000);
+      updateCamera({ ...selectedCamera, nearClip: nextValue });
+      return;
+    }
+    if (parsed <= 0) return;
+    updateCamera({ ...selectedCamera, focalLength: THREE.MathUtils.clamp(parsed, 1, 500) });
   };
 
   const handleCameraRoll = (direction: -1 | 1) => {
@@ -2383,18 +2403,22 @@ export default function App() {
       return;
     }
 
-    const quaternion = new THREE.Quaternion().fromArray(selectedCamera.quaternion);
-    const rotation = new THREE.Euler().setFromQuaternion(quaternion, 'YXZ');
-    rotation.x = 0;
-    rotation.z = 0;
-    quaternion.setFromEuler(rotation);
     const position = new THREE.Vector3().fromArray(selectedCamera.position);
-    const targetDistance = Math.max(position.distanceTo(new THREE.Vector3().fromArray(selectedCamera.target)), 0.01);
-    const target = position
-      .clone()
-      .add(new THREE.Vector3(0, 0, -1).applyQuaternion(quaternion).multiplyScalar(targetDistance))
-      .toArray() as CameraState['position'];
-    target[1] = selectedCamera.position[1];
+    const curTarget = new THREE.Vector3().fromArray(selectedCamera.target);
+    const dx = curTarget.x - position.x;
+    const dz = curTarget.z - position.z;
+    const targetDistance = Math.max(Math.hypot(dx, dz), position.distanceTo(curTarget), 0.1);
+    const target: CameraState['position'] = [
+      selectedCamera.position[0],
+      selectedCamera.position[1],
+      selectedCamera.position[2],
+    ];
+    // Snap look direction strictly onto the nearest horizontal world axis (Red X or Blue Z) for frontal 2-point view.
+    if (Math.abs(dz) >= Math.abs(dx)) {
+      target[2] = selectedCamera.position[2] + (dz >= 0 ? 1 : -1) * targetDistance;
+    } else {
+      target[0] = selectedCamera.position[0] + (dx >= 0 ? 1 : -1) * targetDistance;
+    }
     ensureTargetOffset(selectedCamera.position, target, targetDistance);
     updateCamera({
       ...selectedCamera,
@@ -5913,7 +5937,7 @@ export default function App() {
         </>
       ) : (
         <>
-          {!desktop && <input ref={modelInputRef} type="file" accept=".glb,model/gltf-binary" className="hidden" onChange={handleModelUpload} />}
+          <input ref={modelInputRef} type="file" accept={desktop ? '.skp,.glb,model/gltf-binary' : '.glb,model/gltf-binary'} className="hidden" onChange={handleModelUpload} />
           {guidePreview && <div role="dialog" aria-modal="true" aria-label={t('控制图预览', 'Control Maps Preview')} className="desktop-interface fixed inset-0 z-50 grid place-items-center bg-black/70" onKeyDown={(e) => { if (e.key === 'Escape') setGuidePreview(null); }}>
         <section className="workbench-float max-h-[90vh] w-[min(1000px,90vw)] overflow-auto rounded-lg border p-5 shadow-2xl">
           <div className="mb-3 flex justify-between"><strong>{t('当前视角 · 控制图', 'Current View · Control Maps')}</strong><button autoFocus className="secondary-button" onClick={() => setGuidePreview(null)}>{t('关闭预览', 'Close Preview')}</button></div>
@@ -6026,7 +6050,24 @@ export default function App() {
           blocked={workspaceBlocked}
         >
           <div className="relative h-full">
-          <div className={`three-viewport-host relative h-full overflow-hidden ${activePage === 'output' ? 'invisible' : ''}`} aria-hidden={activePage === 'output'}>
+          <div
+            className={`three-viewport-host relative h-full overflow-hidden ${activePage === 'output' ? 'invisible' : ''}`}
+            aria-hidden={activePage === 'output'}
+            onDragOver={(event) => {
+              if (activePage !== 'config' || (dccLiveActive && dccLiveFrame)) return;
+              if (Array.from(event.dataTransfer.types || []).includes('Files')) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'copy';
+              }
+            }}
+            onDrop={(event) => {
+              if (activePage !== 'config' || (dccLiveActive && dccLiveFrame)) return;
+              const file = event.dataTransfer.files?.[0];
+              if (!file || !/\.(skp|glb)$/i.test(file.name)) return;
+              event.preventDefault();
+              void importModelFileToWorkspace(file);
+            }}
+          >
             <ThreeViewport
               modelEdgesUrl={modelEdgesUrl}
               showModelEdges={showModelEdges}
@@ -6143,14 +6184,18 @@ export default function App() {
                   <option value="wireframe">{t('线框', 'Wireframe')}</option>
                 </select>
               </div>
-              {!desktop && <button
+              <button
                 className="viewport-button"
-                title={isOptimizingModel ? t('正在优化模型...', 'Optimizing model…') : t('上传 GLB，保留材质并 Draco 压缩', 'Upload GLB with Draco compression')}
-                disabled={isOptimizingModel}
+                title={isOptimizingModel || sketchUpSyncing
+                  ? t('正在导入模型...', 'Importing model…')
+                  : desktop
+                    ? t('导入 3D 模型（.skp / .glb）到当前项目', 'Import 3D model (.skp / .glb) into this project')
+                    : t('上传 GLB，保留材质并 Draco 压缩', 'Upload GLB with Draco compression')}
+                disabled={isOptimizingModel || sketchUpSyncing}
                 onClick={() => modelInputRef.current?.click()}
               >
-                {isOptimizingModel ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
-              </button>}
+                {isOptimizingModel || sketchUpSyncing ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
+              </button>
               <button
                 className={`viewport-button ${backgroundUrl ? 'viewport-button-active' : ''}`}
                 title={desktop
@@ -6863,8 +6908,33 @@ export default function App() {
                     onClick={() => viewCamera(selectedCamera.id)}><Eye size={13} />{t('进入相机视角', 'Enter Camera View')}</button>}
                   <label className="field-label">
                     {t('焦距（mm）', 'Focal Length (mm)')}
-                    <input type="number" min="0.0001" step="1" value={selectedCamera.focalLength}
-                      onChange={event => handleCameraPropertyChange('focalLength', event.target.value)} className="field-control" />
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={focalLengthDraft ?? String(selectedCamera.focalLength)}
+                      onChange={event => {
+                        const raw = event.target.value;
+                        if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                        setFocalLengthDraft(raw);
+                        const parsed = Number.parseFloat(raw);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          handleCameraPropertyChange('focalLength', raw);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (focalLengthDraft !== null) {
+                          const parsed = Number.parseFloat(focalLengthDraft);
+                          if (Number.isFinite(parsed) && parsed > 0) {
+                            handleCameraPropertyChange('focalLength', String(parsed));
+                          }
+                        }
+                        setFocalLengthDraft(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') (event.currentTarget as HTMLInputElement).blur();
+                      }}
+                      className="field-control"
+                    />
                   </label>
                 </div>
                 <div className="mb-2 grid gap-1">
@@ -6919,12 +6989,39 @@ export default function App() {
                   <label className="grid gap-1 text-[10px] text-zinc-500">
                     {t('裁切 unit', 'Near Clip (m)')}
                     <input
-                      type="number"
-                      min="0.01"
-                      max="2000"
-                      step="0.01"
-                      value={selectedCamera.nearClip}
-                      onChange={(event) => handleCameraPropertyChange('nearClip', event.target.value)}
+                      type="text"
+                      inputMode="decimal"
+                      value={nearClipDraft ?? String(selectedCamera.nearClip)}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                        setNearClipDraft(raw);
+                        if (raw.trim() === '0') {
+                          handleCameraPropertyChange('nearClip', '0');
+                          return;
+                        }
+                        const parsed = Number.parseFloat(raw);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          handleCameraPropertyChange('nearClip', raw);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (nearClipDraft !== null) {
+                          const trimmed = nearClipDraft.trim();
+                          if (trimmed === '0' || trimmed === '') {
+                            handleCameraPropertyChange('nearClip', '0');
+                          } else {
+                            const parsed = Number.parseFloat(trimmed);
+                            if (Number.isFinite(parsed) && parsed >= 0) {
+                              handleCameraPropertyChange('nearClip', String(parsed));
+                            }
+                          }
+                        }
+                        setNearClipDraft(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') (event.currentTarget as HTMLInputElement).blur();
+                      }}
                       className="h-7 w-full rounded border border-white/10 bg-[var(--three-control-bg)] px-2 text-zinc-200 outline-none focus:border-emerald-400/50"
                     />
                   </label>

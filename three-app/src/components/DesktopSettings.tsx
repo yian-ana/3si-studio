@@ -90,6 +90,7 @@ export interface DesktopPreferences {
 }
 
 interface DesktopBridge {
+  survey?: import('./survey/types').SurveyApi;
   getTrialStatus?(): Promise<TrialStatus>;
   getTrialUsage?(): Promise<TrialUsageData>;
   chargeTrialFeature?(body: { feature: string; label?: string }): Promise<{ ok: boolean; feature: string; chargedPoints: number; balancePoints: number }>;

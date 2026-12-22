@@ -9,6 +9,8 @@ import { CommunityView } from './CommunityView';
 import { ResourceLibraryView } from './ResourceLibraryView';
 import { LanguageToggleButton, useI18n } from '../lib/i18n';
 
+let surveyStartupHandled = false;
+
 export type HomeTab = 'projects' | 'community' | 'library';
 
 interface Props {
@@ -60,6 +62,21 @@ export function DesktopProjects({
   };
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const survey: any = undefined;
+  const [surveyEntry, setSurveyEntry] = useState<{ title: string; initial?: boolean } | null>(null);
+  const [showSurvey, setShowSurvey] = useState(false);
+  useEffect(() => {
+    let active = true;
+    survey?.list().then(entry => {
+      if (!active) return;
+      setSurveyEntry(entry);
+      if (entry?.initial && !surveyStartupHandled) {
+        surveyStartupHandled = true;
+        setShowSurvey(true);
+      }
+    }).catch(error => console.error('量房项目读取失败', error));
+    return () => { active = false; };
+  }, [survey]);
   const [editor, setEditor] = useState<'new' | ProjectSummary | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -257,11 +274,13 @@ export function DesktopProjects({
   );
 
   const navItems: ReadonlyArray<{ id: HomeTab; label: string; Icon: typeof Folder; badge?: number }> = [
-    { id: 'projects', label: t('项目', 'Projects'), Icon: Folder, badge: projects.length || undefined },
+    { id: 'projects', label: t('项目', 'Projects'), Icon: Folder, badge: (projects.length + Number(!!surveyEntry)) || undefined },
     { id: 'community', label: t('公社', 'Community'), Icon: Users },
     { id: 'library', label: t('资源库', 'Library'), Icon: BookOpen },
   ];
 
+  
+  const surveyMatch = surveyEntry && (surveyEntry.title + ' 量房 原始结构 平面').includes(searchQuery.trim());
   return (
     <div
       className="desktop-interface desktop-studio-shell flex h-full flex-col bg-[var(--desktop-surface)]"
@@ -338,7 +357,11 @@ export function DesktopProjects({
 
             <div className="mb-2 mt-7 px-3 text-xs font-medium tracking-wide text-zinc-500">{t('我的项目', 'MY PROJECTS')}</div>
             <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-              {projects.length === 0 ? (
+              {surveyEntry && <button type="button" disabled={busy} onClick={() => setShowSurvey(true)}
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] text-zinc-400 hover:bg-white/[0.05]">
+                <Folder size={14} />{surveyEntry.title}
+              </button>}
+              {projects.length === 0 && !surveyEntry ? (
                 <p className="px-3 text-[13px] text-zinc-600">{t('暂无项目', 'No projects yet')}</p>
               ) : (
                 <div className="grid gap-0.5">
@@ -549,7 +572,7 @@ export function DesktopProjects({
                 </div>
               )}
               {loading && <p className="flex items-center gap-2 text-sm text-zinc-400"><Loader2 size={16} className="animate-spin" /> {t('正在加载项目…', 'Loading projects…')}</p>}
-              {!loading && !error && !filteredProjects.length && !editor && (
+              {!loading && !error && !filteredProjects.length && !surveyMatch && !editor && (
                 <p className="rounded-xl border border-dashed border-white/15 p-12 text-center text-sm text-zinc-400">
                   {searchQuery.trim()
                     ? t('没有匹配的项目，请尝试其他关键词。', 'No matching projects found.')
@@ -559,6 +582,12 @@ export function DesktopProjects({
                 </p>
               )}
               <div className="grid grid-cols-3 gap-5">
+                {surveyEntry && surveyMatch && <button type="button" data-survey-entry disabled={busy} onClick={() => setShowSurvey(true)}
+                  className="flex min-w-0 flex-col items-start gap-2 rounded-xl border border-[var(--desktop-border)] bg-[var(--desktop-card)] p-5 text-left hover:border-teal-600">
+                  <strong className="flex items-center gap-2 text-[15px] text-[var(--desktop-text)]"><Folder size={17}/>{surveyEntry.title}</strong>
+                  <span className="text-[13px] text-[var(--desktop-muted)]">原始结构 · 平面与现场核对</span>
+                  <span className="primary-button mt-3 !py-1.5">打开项目</span>
+                </button>}
                 {filteredProjects.map((project) => (
                   <article key={project.id} className="flex min-w-0 flex-col rounded-xl border border-white/[0.08] bg-[var(--desktop-card)] p-5 transition hover:border-white/[0.18]">
                     <button type="button" disabled={busy || project.storageMissing} onClick={() => void perform(() => onOpen(project.id))} className="flex w-full items-center gap-2.5 text-left text-[15px] font-semibold text-white hover:opacity-85">

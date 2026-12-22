@@ -103,6 +103,8 @@
     "图生图": "Img2Img",
     "图生视频": "Img2Video",
     "拆图层": "Split Layers",
+    "上传本地视频": "Upload Local Video",
+    "释放以添加视频节点": "Drop to Add Video Node",
     "模式": "Mode",
     "模型": "Model",
     "画质": "Quality",

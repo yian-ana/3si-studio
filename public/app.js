@@ -1655,6 +1655,75 @@ async function importImageFiles(files, event) {
   showToast(`已添加 ${count} 张图片`);
 }
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("读取本地文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function persistVideoFile(file) {
+  if (file.size > 80 * 1024 * 1024) {
+    throw new Error("单个视频不能超过 80 MB");
+  }
+  if (desktopCanvas && desktopContext.projectId) {
+    const dataUrl = await readFileAsDataUrl(file);
+    const saved = await apiFetch("/api/3d/motion-video/save", {
+      method: "POST",
+      body: JSON.stringify({ projectId: desktopContext.projectId, videoDataUrl: dataUrl }),
+    });
+    if (!saved?.videoUrl) throw new Error("保存本地视频失败");
+    return saved.videoUrl;
+  }
+  return URL.createObjectURL(file);
+}
+
+async function importVideoFiles(files, event) {
+  const videoFiles = files.filter(isVideoFile);
+  if (!videoFiles.length) return;
+  const origin = event ? screenToWorld(event.clientX, event.clientY) : getViewportCenter();
+  let added = 0;
+  showProcessing("正在导入本地视频...");
+  try {
+    for (let i = 0; i < videoFiles.length; i += 1) {
+      const file = videoFiles[i];
+      const videoUrl = await persistVideoFile(file);
+      const label = (file.name || `视频 ${i + 1}`).replace(/\.[^.]+$/, "").slice(0, 40) || "本地视频";
+      addNode("video", { x: origin.x + i * 320, y: origin.y }, { label, url: videoUrl, loading: false, error: "" });
+      added += 1;
+    }
+    hideProcessing(added ? `已导入 ${added} 个视频节点` : "");
+  } catch (error) {
+    processing.hidden = true;
+    showToast(`视频导入失败：${error.message}`);
+  }
+}
+
+async function uploadVideoToNode(nodeId) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    updateNode(nodeId, { loading: true, error: "" });
+    showProcessing("正在导入本地视频...");
+    try {
+      const videoUrl = await persistVideoFile(file);
+      const label = (file.name || "本地视频").replace(/\.[^.]+$/, "").slice(0, 40) || "本地视频";
+      updateNode(nodeId, { label, url: videoUrl, loading: false, error: "" });
+      hideProcessing("视频已导入");
+    } catch (error) {
+      updateNode(nodeId, { loading: false, error: error.message });
+      processing.hidden = true;
+      showToast(`视频导入失败：${error.message}`);
+    }
+  };
+  input.click();
+}
+
 function renderTemplateLibrary() {
   const activeCategory = getActiveTemplateCategory();
   templateCategories.innerHTML = templateLibrary.categories.map((category) => {
@@ -1781,6 +1850,10 @@ function isImageFile(file) {
   return String(file?.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file?.name || "");
 }
 
+function isVideoFile(file) {
+  return String(file?.type || "").startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(file?.name || "");
+}
+
 function getClipboardImageFiles(event) {
   const files = [];
   const seen = new Set();
@@ -1805,12 +1878,18 @@ function hasExternalImageItems(event) {
   return Array.from(event.dataTransfer?.items || []).some((item) => String(item.type || "").startsWith("image/"));
 }
 
+function hasExternalVideoItems(event) {
+  return Array.from(event.dataTransfer?.items || []).some((item) => String(item.type || "").startsWith("video/"));
+}
+
 function showDropOverlay(event) {
-  const message = projectHome.hidden && hasExternalImageItems(event)
-    ? "释放以添加图片节点"
-    : projectHome.hidden
-      ? "释放以导入工作流 JSON"
-      : "释放以导入项目 JSON";
+  const message = projectHome.hidden && hasExternalVideoItems(event)
+    ? "释放以添加视频节点"
+    : projectHome.hidden && hasExternalImageItems(event)
+      ? "释放以添加图片节点"
+      : projectHome.hidden
+        ? "释放以导入工作流 JSON"
+        : "释放以导入项目 JSON";
   dropOverlay.firstElementChild.textContent = message;
   dropOverlay.hidden = false;
   templatePanel.classList.add("is-drop-target");
@@ -2420,7 +2499,8 @@ function renderNodeBody(node) {
       ${media}
       ${node.data.error ? `<div class="node-tip">${escapeHtml(node.data.error)}</div>` : ""}
       ${node.data.url ? '<button class="node-button" data-node-action="save-video">下载视频</button>'
-        : node.data.taskId && node.data.serviceChoice && !node.data.loading ? '<button class="node-button" data-node-action="refresh">继续查询</button>' : ""}
+        : node.data.taskId && node.data.serviceChoice && !node.data.loading ? '<button class="node-button" data-node-action="refresh">继续查询</button>'
+        : !node.data.loading ? '<button class="node-button" data-node-action="upload-video">上传本地视频</button>' : ""}
     `;
     return `
       ${media}
@@ -5200,10 +5280,12 @@ document.addEventListener("drop", async (event) => {
   }
   const files = getTransferFiles(event);
   const imageFiles = files.filter(isImageFile);
+  const videoFiles = files.filter(isVideoFile);
   const file = files.find(isJsonFile);
   hideDropOverlay();
-  if (projectHome.hidden && imageFiles.length) {
-    await importImageFiles(imageFiles, event);
+  if (projectHome.hidden && (imageFiles.length || videoFiles.length)) {
+    if (imageFiles.length) await importImageFiles(imageFiles, event);
+    if (videoFiles.length) await importVideoFiles(videoFiles, event);
     return;
   }
   if (projectHome.hidden) await importWorkflowFile(file);
@@ -5447,6 +5529,7 @@ document.addEventListener("click", async (event) => {
     if (nodeAction === "generate-image") await generateImage(id);
     if (nodeAction === "replace-image") await generateImage(id);
     if (nodeAction === "generate-video") await generateVideo(id);
+    if (nodeAction === "upload-video") await uploadVideoToNode(id);
     if (nodeAction === "image-to-image") createImageToImage(id);
     if (nodeAction === "image-to-video") createImageToVideo(id);
     if (nodeAction === "decompose-layers") await decomposeImageLayers(id);

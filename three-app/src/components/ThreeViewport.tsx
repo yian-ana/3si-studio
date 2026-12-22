@@ -1692,22 +1692,39 @@ const TargetCameraHelper = ({ camera, fitRadius, onCameraChange, editorView }: T
   useEffect(() => () => connectorGeometry.dispose(), [connectorGeometry]);
   useEffect(() => setActiveHandle('camera'), [camera.id]);
 
+  const isTwoPoint = camera.projectionMode === 'two-point';
+  const twoPointAlignZ = Math.abs(camera.target[2] - camera.position[2]) >= Math.abs(camera.target[0] - camera.position[0]);
+
   const handleObjectChange = useCallback(() => {
     const nextPosition = cameraAnchor.position.toArray() as Vector3Tuple;
     const nextTarget = targetAnchor.position.toArray() as Vector3Tuple;
     const sameHeight = hasSameHeightLock(camera);
     const sameXOffset = camera.target[0] - camera.position[0];
     if (activeHandle === 'camera') {
-      if (camera.targetLocks.sameX) nextTarget[0] = nextPosition[0] + sameXOffset;
-      if (sameHeight) nextTarget[1] = nextPosition[1];
+      if (isTwoPoint) {
+        nextTarget[1] = nextPosition[1];
+        if (twoPointAlignZ) nextTarget[0] = nextPosition[0];
+        else nextTarget[2] = nextPosition[2];
+      } else {
+        if (camera.targetLocks.sameX) nextTarget[0] = nextPosition[0] + sameXOffset;
+        if (sameHeight) nextTarget[1] = nextPosition[1];
+      }
       targetAnchor.position.fromArray(nextTarget);
     } else {
-      if (camera.targetLocks.sameX) nextPosition[0] = nextTarget[0] - sameXOffset;
-      if (sameHeight) nextPosition[1] = nextTarget[1];
-      cameraAnchor.position.fromArray(nextPosition);
+      if (isTwoPoint) {
+        nextTarget[1] = nextPosition[1];
+        if (twoPointAlignZ) nextTarget[0] = nextPosition[0];
+        else nextTarget[2] = nextPosition[2];
+        targetAnchor.position.fromArray(nextTarget);
+      } else {
+        if (camera.targetLocks.sameX) nextPosition[0] = nextTarget[0] - sameXOffset;
+        if (sameHeight) nextPosition[1] = nextTarget[1];
+        cameraAnchor.position.fromArray(nextPosition);
+      }
     }
     if (new THREE.Vector3().fromArray(nextPosition).distanceToSquared(new THREE.Vector3().fromArray(nextTarget)) < 0.0001) {
-      nextTarget[2] -= 0.01;
+      if (isTwoPoint && !twoPointAlignZ) nextTarget[0] += 0.05;
+      else nextTarget[2] -= 0.05;
     }
     onCameraChange({
       ...camera,
@@ -1715,7 +1732,7 @@ const TargetCameraHelper = ({ camera, fitRadius, onCameraChange, editorView }: T
       target: nextTarget,
       quaternion: quaternionLookingAt(nextPosition, nextTarget, camera.projectionMode, camera.rollQuarterTurns),
     });
-  }, [activeHandle, camera, cameraAnchor, onCameraChange, targetAnchor]);
+  }, [activeHandle, camera, cameraAnchor, isTwoPoint, onCameraChange, targetAnchor, twoPointAlignZ]);
 
   return (
     <group userData={{ captureExcluded: true }}>
@@ -1761,13 +1778,13 @@ const TargetCameraHelper = ({ camera, fitRadius, onCameraChange, editorView }: T
         </mesh>
       </primitive>
       <TransformControls
-        key={`${camera.id}-${activeHandle}`}
+        key={`${camera.id}-${activeHandle}-${isTwoPoint ? (twoPointAlignZ ? 'z' : 'x') : 'free'}`}
         object={activeHandle === 'camera' ? cameraAnchor : targetAnchor}
         mode="translate"
         space="world"
-        showX={editorView !== 'left'}
-        showY={editorView !== 'top' && (activeHandle === 'camera' || camera.projectionMode !== 'two-point')}
-        showZ={editorView !== 'front'}
+        showX={editorView !== 'left' && !(isTwoPoint && activeHandle === 'target' && twoPointAlignZ)}
+        showY={editorView !== 'top' && (activeHandle === 'camera' || !isTwoPoint)}
+        showZ={editorView !== 'front' && !(isTwoPoint && activeHandle === 'target' && !twoPointAlignZ)}
         onObjectChange={handleObjectChange}
       />
     </group>
@@ -2479,11 +2496,18 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const srcDom = runtime.renderer.domElement;
       const srcW = Math.max(320, srcDom.width || 1280);
       const srcH = Math.max(240, srcDom.height || 720);
-      const aspectRatio = srcW / srcH;
+      const displayW = Math.max(1, containerRef.current?.clientWidth || srcDom.clientWidth || srcW);
+      const displayH = Math.max(1, containerRef.current?.clientHeight || srcDom.clientHeight || srcH);
+      const frameRect = getFrameRect(displayW, displayH, activeCamera?.frame ?? null);
+      const cropX = Math.max(0, Math.round((frameRect.x / displayW) * srcW));
+      const cropY = Math.max(0, Math.round((frameRect.y / displayH) * srcH));
+      const cropW = Math.max(16, Math.min(srcW - cropX, Math.round((frameRect.width / displayW) * srcW)));
+      const cropH = Math.max(16, Math.min(srcH - cropY, Math.round((frameRect.height / displayH) * srcH)));
+      const aspectRatio = cropW / cropH;
       const longEdge = 1280;
-      const scale = Math.min(1, longEdge / Math.max(srcW, srcH));
-      const outW = Math.max(320, Math.round((srcW * scale) / 2) * 2);
-      const outH = Math.max(240, Math.round((srcH * scale) / 2) * 2);
+      const scale = Math.min(1, longEdge / Math.max(cropW, cropH));
+      const outW = Math.max(160, Math.round((cropW * scale) / 2) * 2);
+      const outH = Math.max(160, Math.round((cropH * scale) / 2) * 2);
 
       const offCanvas = document.createElement('canvas');
       offCanvas.width = outW;
@@ -2604,7 +2628,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         camera.updateMatrixWorld();
         runtime.renderer.render(runtime.scene, runtime.camera);
         offCtx.clearRect(0, 0, outW, outH);
-        offCtx.drawImage(srcDom, 0, 0, outW, outH);
+        offCtx.drawImage(srcDom, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
         onProgress?.(rawT);
 
         if (elapsed < durationMs) {
