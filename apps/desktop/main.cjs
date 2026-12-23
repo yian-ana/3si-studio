@@ -335,6 +335,7 @@ function registerSettings() {
     return publicSettings();
   }));
   allowRenderer('desktop:claude-usage', () => { assertNotCommercial(); return shell.openExternal('https://claude.ai/settings/usage'); });
+  allowRenderer('desktop:codebuddy-usage', () => { assertNotCommercial(); return shell.openExternal('https://copilot.tencent.com/'); });
   allowRenderer('desktop:connect-codebuddy', () => serializeChange(async () => { assertNotCommercial(); await ensureTrialActive(); return refreshAgent('codebuddy'); }));
   allowRenderer('desktop:disconnect-codebuddy', () => serializeChange(async () => {
     assertNotCommercial();
@@ -925,6 +926,14 @@ async function launch() {
     });
     antigravity = antigravityBridge(path.join(dataPath, 'antigravity-agent'), {
       locate: () => locateAgent('antigravity'), selectedModel: () => preferences.agentModels?.antigravity, version: app.getVersion(),
+      onUsage(usage) {
+        if (!preferences.antigravity) return;
+        antigravityStatus = { ...antigravityStatus, usage };
+        window?.webContents.send('desktop:antigravity-status', {
+          ...antigravityStatus,
+          enabled: preferences.antigravity === true && antigravityStatus.state === 'connected',
+        });
+      },
     });
     const restoreStatus = (id, bridge) => preferences[id]
       ? bridge.status(AbortSignal.timeout(12000)).catch(() => ({ state: 'unavailable' }))

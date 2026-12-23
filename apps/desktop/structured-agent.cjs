@@ -1,5 +1,11 @@
 const { randomUUID } = require('node:crypto');
-const { prepareAgentInput, cleanTool, instructions } = require('./agent.cjs');
+const { prepareAgentInput, cleanTool, instructions, tools } = require('./agent.cjs');
+
+const allStructuredToolNames = ['import_attachments', ...tools.map((t) => t.function.name)];
+const structuredToolCatalog = tools.map((t) => {
+  const fn = t.function;
+  return `- ${fn.name}: ${fn.description}\n  参数 JSON Schema: ${JSON.stringify(fn.parameters)}`;
+}).join('\n');
 
 const schema = {
   type: 'object',
@@ -15,7 +21,8 @@ const schema = {
         additionalProperties: false,
         required: ['name'],
         properties: {
-          name: { enum: ['read_project', 'set_prompt', 'render_image', 'import_attachments', 'generate_canvas_image', 'edit_canvas_image', 'search_library', 'annotate_live_viewport'] },
+          name: { enum: allStructuredToolNames },
+          argumentsJson: { type: 'string' },
           prompt: { type: 'string' },
           attachmentIds: { type: 'array', items: { type: 'string' } },
           query: { type: 'string' },
@@ -29,9 +36,19 @@ const schema = {
               required: ['objectName', 'category', 'x', 'y'],
               properties: {
                 objectName: { type: 'string' },
-                category: { type: 'string', enum: ['hard', 'soft'] },
+                category: { type: 'string', enum: ['hard', 'soft', 'light_strip'] },
                 x: { type: 'number' },
                 y: { type: 'number' },
+                linePoints: {
+                  type: 'array',
+                  maxItems: 8,
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['x', 'y'],
+                    properties: { x: { type: 'number' }, y: { type: 'number' } },
+                  },
+                },
                 instruction: { type: 'string' },
                 solidColor: { type: 'string' },
                 libraryItemId: { type: 'string' },
@@ -63,9 +80,9 @@ function structuredOutput(output, attachments, errorMessage) {
   }
   const toolCalls = output.actions.map(action => {
     if (!action || typeof action !== 'object' || Array.isArray(action)) throw new Error(errorMessage);
-    let { name, arguments: rawArgs, args: altArgs, parameters: paramArgs, ...rest } = action;
+    let { name, argumentsJson, arguments: rawArgs, args: altArgs, parameters: paramArgs, ...rest } = action;
     let merged = { ...rest };
-    const nested = rawArgs ?? altArgs ?? paramArgs;
+    const nested = argumentsJson ?? rawArgs ?? altArgs ?? paramArgs;
     if (nested !== undefined) {
       let parsedNested = nested;
       if (typeof nested === 'string') {
@@ -82,5 +99,7 @@ function structuredOutput(output, attachments, errorMessage) {
 
 module.exports = {
   schema, structuredInput, structuredOutput,
-  structuredInstructions: instructions + '\n仅返回结构化回复。通过 actions 请求 3SI 处理操作。导入只能使用当轮提供的附件编号。',
+  structuredInstructions: instructions
+    + '\n仅返回结构化回复。通过 actions 请求 3SI 执行操作（复杂参数可放在 argumentsJson 字符串中，或直接平铺在 action 内）。导入只能使用当轮提供的附件编号。'
+    + `\n\n【全部可用 3SI 工具清单（共 ${tools.length} 个）】\n${structuredToolCatalog}`,
 };

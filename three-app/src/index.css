@@ -237,6 +237,7 @@ body.desktop-app.magic-theme-white .desktop-studio-shell [class*="bg-black/"] {
 .desktop-service-form { display: grid; gap: 13px; border-top: 1px solid var(--desktop-border); padding: 16px 17px; }
 .desktop-agent-quota { display: grid; gap: 9px; padding: 13px 0 0 30px; }
 .desktop-agent-quota-row { display: grid; grid-template-columns: 62px minmax(45px, 1fr) minmax(160px, auto); align-items: center; gap: 12px; font-size: 12px; }
+.desktop-agent-quota-row.grouped { grid-template-columns: minmax(118px, 146px) minmax(45px, 1fr) minmax(160px, auto); }
 .desktop-agent-quota-row progress { width: 100%; height: 6px; appearance: none; border: 0; border-radius: 6px; overflow: hidden; background: var(--desktop-control); }
 .desktop-agent-quota-row progress::-webkit-progress-bar { background: var(--desktop-border); }
 .desktop-agent-quota-row progress::-webkit-progress-value { background: var(--desktop-focus); border-radius: 6px; }

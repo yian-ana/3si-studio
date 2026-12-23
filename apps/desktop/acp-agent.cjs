@@ -119,7 +119,7 @@ function responseFromText(text, attachments) {
   return structuredOutput(output, attachments, '智能体返回的 3SI 操作格式无效。');
 }
 
-function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, launch, version = '0.5.7', readVersion = async (command, signal) => {
+function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, launch, readUsage, onUsage, version = '0.5.7', readVersion = async (command, signal) => {
   const { stdout } = await execute(command.executable, [...(command.script ? [command.script] : []), '--version'], {
     windowsHide: true, signal, cwd: folder, maxBuffer: 65536, env: agentEnvironment(command),
   });
@@ -149,10 +149,15 @@ function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, la
     try {
       await mkdir(folder, { recursive: true });
       version = await readVersion(command, signal);
-      return await withSession(command, signal, (_peer, hello, session) => ({
+      const info = await withSession(command, signal, (_peer, hello, session) => ({
         state: 'connected', version: version ?? hello.agentInfo?.version, ...sessionModels(session),
         acceptsImages: hello.agentCapabilities?.promptCapabilities?.image === true,
       }));
+      if (readUsage) {
+        const usage = await readUsage(command, folder, signal).catch(() => []);
+        return { ...info, usage: Array.isArray(usage) ? usage : [] };
+      }
+      return info;
     } catch (error) {
       return { state: error.rpcCode === -32000 ? 'signed-out' : 'unavailable', version };
     }
@@ -206,7 +211,13 @@ function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, la
         });
         const result = await peer.request('session/prompt', { sessionId, prompt });
         if (result?.stopReason === 'cancelled') throw new Error('智能体已停止。');
-        return responseFromText(answer, attachments);
+        const reply = responseFromText(answer, attachments);
+        if (readUsage && onUsage) {
+          void readUsage(command, folder, AbortSignal.timeout(8000))
+            .then(usage => { if (Array.isArray(usage) && usage.length) onUsage(usage); })
+            .catch(() => {});
+        }
+        return reply;
       });
     } catch (error) {
       if (error.rpcCode === -32000) throw Object.assign(new Error(`请先登录 ${name}，再在 3SI 中重新检测。`), { status: 409 });

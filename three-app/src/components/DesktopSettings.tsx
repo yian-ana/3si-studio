@@ -21,6 +21,7 @@ interface ServiceSettings {
 }
 
 interface AgentUsageWindow {
+  group?: string;
   minutes: number;
   usedPercent: number;
   resetsAt: number | null;
@@ -41,24 +42,28 @@ interface AcpStatus {
   models?: { id: string; name: string }[];
   currentModel?: string;
   desktopFound?: boolean;
+  usage?: AgentUsageWindow[];
 }
 
-function quotaLabel(minutes: number, isEn: boolean) {
-  if (minutes === 10080) return isEn ? 'This Week' : '本周';
-  return minutes % 60 === 0
-    ? (isEn ? `${minutes / 60}h` : `${minutes / 60} 小时`)
-    : (isEn ? `${minutes}m` : `${minutes} 分钟`);
+function quotaLabel(minutes: number, isEn: boolean, group?: string) {
+  const base = minutes === 10080
+    ? (isEn ? 'This Week' : '本周')
+    : minutes % 60 === 0
+      ? (isEn ? `${minutes / 60}h` : `${minutes / 60} 小时`)
+      : (isEn ? `${minutes}m` : `${minutes} 分钟`);
+  return group ? `${group} · ${base}` : base;
 }
 
 function AgentQuota({ agent, usage = [], empty }: { agent: string; usage?: AgentUsageWindow[]; empty: string }) {
   const { isEn, t } = useI18n();
   const quotaReset = new Intl.DateTimeFormat(isEn ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   const windows = usage.filter(item => item.resetsAt === null || item.resetsAt > Date.now());
+  const grouped = windows.some(item => Boolean(item.group));
   return <div className="desktop-agent-quota">
-    {windows.length ? windows.map(({ minutes, usedPercent, resetsAt }, index) => (
-      <div className="desktop-agent-quota-row" key={`${minutes}-${index}`}>
-        <span>{quotaLabel(minutes, isEn)}</span>
-        <progress max={100} value={usedPercent} aria-label={`${quotaLabel(minutes, isEn)} ${agent}`} />
+    {windows.length ? windows.map(({ group, minutes, usedPercent, resetsAt }, index) => (
+      <div className={grouped ? 'desktop-agent-quota-row grouped' : 'desktop-agent-quota-row'} key={`${group ?? ''}-${minutes}-${index}`}>
+        <span className="truncate" title={quotaLabel(minutes, isEn, group)}>{quotaLabel(minutes, isEn, group)}</span>
+        <progress max={100} value={usedPercent} aria-label={`${quotaLabel(minutes, isEn, group)} ${agent}`} />
         <span className="desktop-agent-quota-info">
           <strong>{t(`已用 ${Math.round(usedPercent)}%`, `${Math.round(usedPercent)}% used`)}</strong>
           {resetsAt !== null && <span>{t(`${quotaReset.format(resetsAt)} 重置`, `Resets ${quotaReset.format(resetsAt)}`)}</span>}
@@ -104,6 +109,7 @@ interface DesktopBridge {
   detectClaude(): Promise<DesktopPreferences>;
   disconnectClaude(): Promise<DesktopPreferences>;
   openClaudeUsage(): Promise<void>;
+  openCodeBuddyUsage?(): Promise<void>;
   connectCodeBuddy(): Promise<DesktopPreferences>;
   disconnectCodeBuddy(): Promise<DesktopPreferences>;
   connectAntigravity(): Promise<DesktopPreferences>;
@@ -114,6 +120,7 @@ interface DesktopBridge {
   setAgentModel(id: AcpAgent, model: string): Promise<DesktopPreferences>;
   openOfficialApiKeys(kind: 'openai' | 'google' | 'magi'): Promise<void>;
   onClaudeStatus(callback: (status: ClaudeStatus) => void): () => void;
+  onAntigravityStatus?(callback: (status: AcpStatus) => void): () => void;
   nextSketchUp(): Promise<SketchUpImport | null>;
   dismissSketchUp(id: string, provider?: SketchUpImport['provider']): Promise<void>;
   chooseSketchUp(): Promise<DesktopPreferences>;
@@ -718,11 +725,26 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                       <strong className="text-sm font-semibold">{name}</strong>
                       <p className="desktop-settings-muted mt-1 text-xs" role="status">{stateLabel}</p>
                     </div>
+                    {id === 'codebuddy' && status?.enabled && desktop?.openCodeBuddyUsage && (
+                      <button type="button" className="secondary-button" disabled={busy}
+                        onClick={() => void run(() => desktop.openCodeBuddyUsage!())}>{t('查看用量', 'View Usage')}</button>
+                    )}
                     <button type="button" className={status?.enabled ? 'secondary-button' : 'primary-button'} disabled={busy}
-                      onClick={() => void run(async () => onSaved(await connect()))}>{status?.enabled ? t('重新检测', 'Re-check') : t('检测并启用', 'Detect & Enable')}</button>
+                      onClick={() => void run(async () => onSaved(await connect()), id === 'antigravity' && status?.enabled ? t('已刷新 Antigravity 连接和额度。', 'Refreshed Antigravity connection and quota.') : '')}>
+                      {status?.enabled ? (id === 'antigravity' ? t('刷新额度', 'Refresh Quota') : t('重新检测', 'Re-check')) : t('检测并启用', 'Detect & Enable')}
+                    </button>
                     {status?.enabled && <button type="button" className="secondary-button" disabled={busy}
                       onClick={() => void run(async () => onSaved(await disconnect()))}>{t('断开连接', 'Disconnect')}</button>}
                   </div>
+                  {id === 'antigravity' && status?.enabled && (
+                    <AgentQuota agent="Google Antigravity" usage={status.usage}
+                      empty={t('当前额度暂不可用，可点击“刷新额度”重试。', 'Quota info currently unavailable. Click Refresh Quota to retry.')} />
+                  )}
+                  {id === 'codebuddy' && status?.enabled && (
+                    <div className="desktop-agent-quota">
+                      <p className="desktop-settings-muted text-xs">{t('CodeBuddy CLI 暂未开放实时额度接口，可点击上方“查看用量”前往官方控制台查看。', 'CodeBuddy CLI does not expose live quota data yet. Click View Usage to check your quota in the official console.')}</p>
+                    </div>
+                  )}
                   {status?.enabled && models.length > 0 && <label className="field-label mt-3">{t('对话模型', 'Chat Model')}
                     <select className="field-control" value={model} disabled={busy}
                       onChange={event => {

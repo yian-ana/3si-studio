@@ -1521,6 +1521,8 @@ export default function App() {
           labelX: region.pinLabelX ?? Math.min(0.92, Math.max(0.02, rx - 0.02)),
           labelY: region.pinLabelY ?? Math.max(0.03, ry - 0.08),
           objectName: binding.objectName,
+          instruction: binding.instruction,
+          hasReference: Boolean(binding.referenceImage),
           active,
           bound: true,
         });
@@ -1683,6 +1685,10 @@ export default function App() {
 
   useEffect(() => desktop?.onClaudeStatus(status => {
     setDesktopPreferences(current => current ? { ...current, claude: status } : current);
+  }), []);
+
+  useEffect(() => desktop?.onAntigravityStatus?.(status => {
+    setDesktopPreferences(current => current ? { ...current, antigravity: { ...current.antigravity, ...status } } : current);
   }), []);
 
   useEffect(() => {
@@ -2717,7 +2723,8 @@ export default function App() {
 
   const handleGenerate = async (signal?: AbortSignal) => {
     if (desktop && (desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current)) return;
-    if (trialStatus.required && (trialStatus.error || trialStatus.license?.state !== 'active')) {
+    const needsCloudLogin = commercialMode || activeRenderChoice?.serviceId === '3si-cloud';
+    if (needsCloudLogin && trialStatus.required && (trialStatus.error || trialStatus.license?.state !== 'active')) {
       setTrialOpen(true);
       return;
     }
@@ -3459,7 +3466,7 @@ export default function App() {
   const importSketchUp = async (ticket: SketchUpImport) => {
     if (!desktop || sketchUpPending.current || agentPending.current || desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current
       || isOptimizingModel || desktopSettingsSection || isProjectsLoading || !authUser
-      || (trialStatus.required && (trialStatus.error || trialStatus.license?.state !== 'active'))) return;
+      || isTrialLocked) return;
     sketchUpPending.current = true;
     setSketchUpSyncing(true);
     const fromMax = ticket.provider === '3ds-max';
@@ -3774,18 +3781,96 @@ export default function App() {
       const source = items.find((b) => b.id === sourceId);
       const target = items.find((b) => b.id === targetId);
       if (!source || !target) return items;
-      const mergedRegions = dedupeMaterialRegions([...target.regions, ...source.regions]);
+      const anchorPin = target.regions.find((r) => r.meshPath.startsWith('dcc-pin:'));
+      const anchorX = anchorPin?.pinLabelX;
+      const anchorY = anchorPin?.pinLabelY;
+      const mergedRegions = dedupeMaterialRegions([...target.regions, ...source.regions]).map((r) => (
+        r.meshPath.startsWith('dcc-pin:') && typeof anchorX === 'number' && typeof anchorY === 'number'
+          ? { ...r, pinLabelX: anchorX, pinLabelY: anchorY }
+          : r
+      ));
+      const tName = (target.objectName ?? '').trim();
+      const sName = (source.objectName ?? '').trim();
+      const mergedName = tName && sName && tName !== sName ? `${tName} / ${sName}` : (tName || sName || undefined);
+      const tInst = target.instruction.trim();
+      const sInst = source.instruction.trim();
+      const mergedInst = tInst && sInst && tInst !== sInst ? `${tInst}；${sInst}` : (tInst || sInst);
       return items
         .filter((b) => b.id !== sourceId)
         .map((b) => (b.id === targetId ? {
           ...b,
+          objectName: mergedName,
           regions: mergedRegions,
           referenceImage: b.referenceImage || source.referenceImage,
-          instruction: b.instruction.trim() ? b.instruction : source.instruction,
+          instruction: mergedInst,
         } : b));
     });
     setHighlightedBindingId(targetId);
-    setRegionDialogBindingId(targetId);
+    setRegionDialogBindingId((prev) => (prev === sourceId ? targetId : prev));
+  };
+
+  const handleSplitLivePinGroup = (bindingId: string) => {
+    setMaterialBindings((items) => {
+      const target = items.find((b) => b.id === bindingId);
+      if (!target) return items;
+      const pinRegions = target.regions.filter((r) => r.meshPath.startsWith('dcc-pin:'));
+      if (pinRegions.length <= 1) return items;
+      const nonPinRegions = target.regions.filter((r) => !r.meshPath.startsWith('dcc-pin:'));
+      const next: MaterialBinding[] = [];
+      for (const item of items) {
+        if (item.id !== bindingId) {
+          next.push(item);
+          continue;
+        }
+        pinRegions.forEach((region, index) => {
+          const rx = region.pinX ?? 0.5;
+          const ry = region.pinY ?? 0.5;
+          const resetRegion: MaterialRegion = {
+            ...region,
+            pinLabelX: Math.min(0.9, Math.max(0.02, rx - 0.02)),
+            pinLabelY: Math.max(0.03, ry - 0.08),
+          };
+          next.push({
+            ...item,
+            id: index === 0 ? item.id : crypto.randomUUID(),
+            regions: index === 0 ? [...nonPinRegions, resetRegion] : [resetRegion],
+          });
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleMoveLivePinGroupLabel = (bindingId: string, labelX: number, labelY: number) => {
+    setMaterialBindings((items) => items.map((binding) => (
+      binding.id === bindingId
+        ? {
+          ...binding,
+          regions: binding.regions.map((r) => (
+            r.meshPath.startsWith('dcc-pin:') ? { ...r, pinLabelX: labelX, pinLabelY: labelY } : r
+          )),
+        }
+        : binding
+    )));
+  };
+
+  const handleRenameLivePin = (bindingId: string, text: string) => {
+    setMaterialBindings((items) => items.map((binding) => {
+      if (binding.id !== bindingId) return binding;
+      const prevName = (binding.objectName ?? '').trim();
+      const syncInst = !binding.instruction.trim() || binding.instruction.trim() === prevName;
+      return {
+        ...binding,
+        objectName: text,
+        instruction: syncInst ? text : binding.instruction,
+      };
+    }));
+  };
+
+  const handleDeleteLivePin = (bindingId: string) => {
+    setMaterialBindings((items) => items.filter((b) => b.id !== bindingId));
+    setHighlightedBindingId((prev) => (prev === bindingId ? null : prev));
+    setRegionDialogBindingId((prev) => (prev === bindingId ? null : prev));
   };
 
   const handleDccLiveImageClick = (event: React.MouseEvent<HTMLImageElement>) => {
@@ -3823,10 +3908,38 @@ export default function App() {
       label: t(`编号点位（${h}${v}）`, `Pin (${v}-${h})`),
       pinX: normX,
       pinY: normY,
-      pinLabelX: Math.min(0.92, Math.max(0.02, normX - 0.02)),
+      pinLabelX: Math.min(0.9, Math.max(0.02, normX - 0.02)),
       pinLabelY: Math.max(0.03, normY - 0.08),
     };
-    handleMaterialRegionSelect(pinRegion, event.ctrlKey || event.metaKey || event.shiftKey);
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+    if (additive && highlightedBindingId) {
+      const target = materialBindings.find((b) => b.id === highlightedBindingId && b.regions.some((r) => r.meshPath.startsWith('dcc-pin:')));
+      if (target) {
+        const anchor = target.regions.find((r) => r.meshPath.startsWith('dcc-pin:'));
+        const alignedPin: MaterialRegion = anchor
+          ? { ...pinRegion, pinLabelX: anchor.pinLabelX ?? pinRegion.pinLabelX, pinLabelY: anchor.pinLabelY ?? pinRegion.pinLabelY }
+          : pinRegion;
+        setMaterialBindings((items) => items.map((b) => (
+          b.id === target.id ? { ...b, regions: [...b.regions, alignedPin] } : b
+        )));
+        return;
+      }
+    }
+    const newId = crypto.randomUUID();
+    const newBinding: MaterialBinding = {
+      id: newId,
+      cameraId: viewedCameraId || undefined,
+      category: activeMaterialCategory,
+      objectName: '',
+      regions: [pinRegion],
+      referenceImage: '',
+      maskImage: '',
+      weight: 1,
+      instruction: '',
+    };
+    setMaterialBindings((items) => [...items, newBinding]);
+    setSelectedMaterialRegions([]);
+    setHighlightedBindingId(newId);
   };
 
   const handleMoveLivePinLabel = (pinId: string, labelX: number, labelY: number) => {
@@ -6119,8 +6232,13 @@ export default function App() {
                 materialPins={visibleLivePins}
                 cameraChangedNotice={dccCameraChangedNotice}
                 onMovePinLabel={handleMoveLivePinLabel}
+                onMovePinGroupLabel={handleMoveLivePinGroupLabel}
                 onMovePinTarget={handleMoveLivePinTarget}
                 onSelectPin={handleSelectLivePin}
+                onRenamePin={handleRenameLivePin}
+                onMergePins={mergeMaterialBindingInto}
+                onSplitPinGroup={handleSplitLivePinGroup}
+                onDeletePin={handleDeleteLivePin}
                 onClearLivePins={handleClearLivePins}
                 onDismissCameraNotice={() => setDccCameraChangedNotice(false)}
                 onImageClick={(event) => handleDccLiveImageClick(event)}
@@ -6128,11 +6246,6 @@ export default function App() {
                   setIsMaterialBindingMode(false);
                   setSelectedMaterialRegions([]);
                   setAnnotationMode((mode) => (mode === 'brush' ? 'none' : 'brush'));
-                }}
-                onToggleText={() => {
-                  setIsMaterialBindingMode(false);
-                  setSelectedMaterialRegions([]);
-                  setAnnotationMode((mode) => (mode === 'text' ? 'none' : 'text'));
                 }}
                 onToggleMaterialBinding={() => {
                   setAnnotationMode('none');
@@ -6390,7 +6503,7 @@ export default function App() {
                   </>
                 ) : (
                   <span>{dccLiveActive
-                    ? t('点击画面打标 · 按住 Ctrl 多处共用同一编号（也可在右侧 3SI Agent 语音/文字自动标点）', 'Click viewport to place pins · Hold Ctrl to share a pin number (or use @Auto-Pin in 3SI Agent)')
+                    ? t('点击画面打标（可输入文字或绑材质）· 拖动标注靠近其他标注可合并，合并后可一键拆分', 'Click viewport to place callout (type note or bind material) · Drag close to another callout to merge, or split anytime')
                     : t('点击选择区域，按住 Ctrl 可多选', 'Click surface to select · Hold Ctrl for multi-select')}</span>
                 )}
               </div>
@@ -7746,31 +7859,6 @@ export default function App() {
                 >
                   {t('删除整组材质', 'Delete Group')}
                 </button>
-                {(() => {
-                  const isCurrentPin = pinNumberByBindingId.has(regionDialogBinding.id);
-                  const mergeTargets = materialBindings.filter((b) => (
-                    b.id !== regionDialogBinding.id && pinNumberByBindingId.has(b.id) === isCurrentPin
-                  ));
-                  if (!mergeTargets.length) return null;
-                  return (
-                    <SelectControl
-                      value=""
-                      openAbove
-                      onChange={(targetId) => { if (targetId) mergeMaterialBindingInto(regionDialogBinding.id, targetId); }}
-                      className="h-8 w-44 max-w-[180px] px-2.5 text-xs"
-                      options={[
-                        { value: '', label: t('融合标号到…', 'Merge pin into…') },
-                        ...mergeTargets.map((target, i) => {
-                          const tPin = pinNumberByBindingId.get(target.id);
-                          const tPrefix = tPin ? formatCircledNumber(tPin) : `M${i + 1}`;
-                          const rawName = target.objectName?.trim() || target.regions[0]?.label || t('未命名', 'Untitled');
-                          const tName = rawName.length > 12 ? `${rawName.slice(0, 12)}…` : rawName;
-                          return { value: target.id, label: t(`合并到 ${tPrefix} ${tName}`, `Merge into ${tPrefix} ${tName}`) };
-                        }),
-                      ]}
-                    />
-                  );
-                })()}
               </div>
               <button type="button" onClick={() => setRegionDialogBindingId(null)} className="secondary-button shrink-0">{t('关闭', 'Close')}</button>
             </div>

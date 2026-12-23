@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen, Bot, Box, Check, ChevronsUpDown, Copy, ExternalLink, Folder, Loader2, LogOut, MessageSquare,
-  PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Users, X,
+  PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Star, Users, X,
 } from 'lucide-react';
 import type { DesktopSkill, ProjectSummary } from '../types';
 import type { TrialStatus } from './TrialAccount';
@@ -122,13 +122,13 @@ export function DesktopProjects({
   const cloudActive = trialStatus?.license?.state === 'active';
   const accountDisplayName = cloudActive
     ? (trialStatus?.license?.username || trialStatus?.license?.email || t('3SI 用户', '3SI User'))
-    : t('登录 3SI 账号', 'Sign in to 3SI');
+    : t('3SI 账号（可选）', '3SI Account (Optional)');
   const accountAvatarChar = cloudActive
     ? (trialStatus?.license?.username || trialStatus?.license?.email || '3')[0].toUpperCase()
     : '3';
   const accountSubtext = cloudActive
     ? (trialStatus?.license?.email || t(`余额 ${trialStatus?.license?.balancePoints ?? 0} 积分`, `Balance: ${trialStatus?.license?.balancePoints ?? 0} pts`))
-    : t('点击登录或联系反馈', 'Sign in or send feedback');
+    : t('本地功能免登可用', 'Local features work without sign-in');
 
   useEffect(() => {
     if (!contactOpen) return;
@@ -438,6 +438,20 @@ export function DesktopProjects({
                     >
                       <Users size={15} style={{ color: 'var(--desktop-muted)' }} />
                       <span>{t('加入社群 / 联系我们', 'Community & Contact')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--desktop-hover)]"
+                      style={{ color: 'var(--desktop-text)' }}
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        const url = 'https://github.com/yian-ana/3si-studio';
+                        if (desktopApi?.openExternalUrl) void desktopApi.openExternalUrl(url);
+                        else window.open(url, '_blank', 'noopener,noreferrer');
+                      }}
+                    >
+                      <Star size={15} style={{ color: 'var(--desktop-muted)' }} />
+                      <span>{t('GitHub 点亮星星', 'Star on GitHub')}</span>
                     </button>
                     <button
                       type="button"

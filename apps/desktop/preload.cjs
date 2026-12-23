@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('threesiDesktop', {
   detectClaude: () => invoke('desktop:detect-claude'),
   disconnectClaude: () => invoke('desktop:disconnect-claude'),
   openClaudeUsage: () => invoke('desktop:claude-usage'),
+  openCodeBuddyUsage: () => invoke('desktop:codebuddy-usage'),
   connectCodeBuddy: () => invoke('desktop:connect-codebuddy'),
   disconnectCodeBuddy: () => invoke('desktop:disconnect-codebuddy'),
   connectAntigravity: () => invoke('desktop:connect-antigravity'),
@@ -41,6 +42,11 @@ contextBridge.exposeInMainWorld('threesiDesktop', {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on('desktop:claude-status', listener);
     return () => ipcRenderer.removeListener('desktop:claude-status', listener);
+  },
+  onAntigravityStatus: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on('desktop:antigravity-status', listener);
+    return () => ipcRenderer.removeListener('desktop:antigravity-status', listener);
   },
   nextSketchUp: () => invoke('desktop:next-sketchup'),
   dismissSketchUp: (id, provider) => invoke('desktop:dismiss-sketchup', id, provider),
