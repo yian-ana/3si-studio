@@ -6,7 +6,7 @@ asar: true
 asarUnpack:
   - apps/desktop/assets/**
 extraMetadata:
-  version: 0.5.19
+  version: 0.5.20
   main: apps/desktop/main.cjs
   description: 3SI Studio
 directories:
