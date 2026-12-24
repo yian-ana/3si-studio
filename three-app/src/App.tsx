@@ -29,6 +29,7 @@ import {
   CheckCircle2,
   Clapperboard,
   Download,
+  Eraser,
   Eye,
   EyeOff,
   Folder,
@@ -4041,6 +4042,7 @@ export default function App() {
         position: pose.position,
         quaternion: pose.quaternion,
         target: pose.target,
+        nearClip: pose.nearClip,
         id: crypto.randomUUID(),
         name: `${baseName} · ${tag}`,
         frame: { ...baseFrame },
@@ -6245,7 +6247,7 @@ export default function App() {
                 onToggleBrush={() => {
                   setIsMaterialBindingMode(false);
                   setSelectedMaterialRegions([]);
-                  setAnnotationMode((mode) => (mode === 'brush' ? 'none' : 'brush'));
+                  setAnnotationMode((mode) => (mode === 'brush' || mode === 'eraser' ? 'none' : 'brush'));
                 }}
                 onToggleMaterialBinding={() => {
                   setAnnotationMode('none');
@@ -6324,13 +6326,13 @@ export default function App() {
               </button>
               <span className="mx-0.5 h-6 w-px bg-white/10" />
               <button
-                className={`viewport-button ${annotationMode === 'brush' ? 'viewport-button-active' : ''}`}
-                title={t('画笔标注', 'Brush Annotation')}
-                aria-pressed={annotationMode === 'brush'}
+                className={`viewport-button ${annotationMode === 'brush' || annotationMode === 'eraser' ? 'viewport-button-active' : ''}`}
+                title={t('画笔与橡皮擦', 'Brush & Eraser')}
+                aria-pressed={annotationMode === 'brush' || annotationMode === 'eraser'}
                 onClick={() => {
                   setIsMaterialBindingMode(false);
                   setSelectedMaterialRegions([]);
-                  setAnnotationMode((mode) => (mode === 'brush' ? 'none' : 'brush'));
+                  setAnnotationMode((mode) => (mode === 'brush' || mode === 'eraser' ? 'none' : 'brush'));
                 }}
               >
                 <Brush size={15} />
@@ -6511,34 +6513,45 @@ export default function App() {
 
             {annotationMode !== 'none' && (
               <div className="absolute left-3 top-14 z-50 flex items-center gap-2 workbench-float rounded-md border px-2.5 py-2 text-xs shadow-lg">
-                {annotationMode === 'brush' ? <Brush size={14} className="text-red-500" /> : <Type size={14} className="text-red-500" />}
-                <span>{annotationMode === 'brush' ? t('画笔', 'Brush') : t('文字', 'Text')}</span>
-                <input
-                  type="color"
-                  value={annotationColor}
-                  onChange={(event) => setAnnotationColor(event.target.value)}
-                  className="h-6 w-8 rounded border border-white/10 bg-transparent"
-                  title={t('颜色', 'Color')}
-                />
-                {annotationMode === 'brush' ? (
+                {annotationMode === 'eraser'
+                  ? <Eraser size={14} className="text-red-500" />
+                  : annotationMode === 'brush'
+                    ? <Brush size={14} className="text-red-500" />
+                    : <Type size={14} className="text-red-500" />}
+                <span>{annotationMode === 'eraser' ? t('橡皮擦', 'Eraser') : annotationMode === 'brush' ? t('画笔', 'Brush') : t('文字', 'Text')}</span>
+                {annotationMode !== 'eraser' && (
+                  <input
+                    type="color"
+                    value={annotationColor}
+                    onChange={(event) => setAnnotationColor(event.target.value)}
+                    className="h-6 w-8 rounded border border-white/10 bg-transparent"
+                    title={t('颜色', 'Color')}
+                  />
+                )}
+                {annotationMode === 'brush' || annotationMode === 'eraser' ? (
                   <>
-                    <input
-                      type="range"
-                      min="2"
-                      max="32"
-                      value={annotationSize}
-                      onChange={(event) => setAnnotationSize(Number(event.target.value))}
-                      className="w-28 accent-red-500"
-                      title={t('画笔粗细', 'Brush Size')}
-                    />
-                    <span className="w-8 text-zinc-500">{annotationSize}px</span>
+                    {annotationMode === 'brush' && (
+                      <>
+                        <input
+                          type="range"
+                          min="2"
+                          max="32"
+                          value={annotationSize}
+                          onChange={(event) => setAnnotationSize(Number(event.target.value))}
+                          className="w-28 accent-red-500"
+                          title={t('画笔粗细', 'Brush Size')}
+                        />
+                        <span className="w-8 text-zinc-500">{annotationSize}px</span>
+                      </>
+                    )}
                     <button
                       type="button"
-                      className="secondary-button h-7 px-2 text-[11px]"
-                      disabled={!activeViewportAnnotations.strokes.length}
-                      onClick={() => handleViewportAnnotationsChange({ ...activeViewportAnnotations, strokes: activeViewportAnnotations.strokes.slice(0, -1) })}
+                      className={`secondary-button h-7 px-2 text-[11px] ${annotationMode === 'eraser' ? '!border-red-400/70 !bg-red-500/20 !text-red-200' : ''}`}
+                      onClick={() => setAnnotationMode((mode) => (mode === 'eraser' ? 'brush' : 'eraser'))}
+                      title={t('切换橡皮擦（滑过线条即可整条擦除）', 'Toggle Eraser (drag over a stroke to erase it)')}
                     >
-                      {t('撤销', 'Undo')}
+                      <Eraser size={12} />
+                      {annotationMode === 'eraser' ? t('切回画笔', 'Back to Brush') : t('橡皮擦', 'Eraser')}
                     </button>
                   </>
                 ) : (
@@ -6553,14 +6566,6 @@ export default function App() {
                       title={t('文字大小', 'Font Size')}
                     />
                     <span className="w-8 text-zinc-500">{annotationFontSize}px</span>
-                    <button
-                      type="button"
-                      className="secondary-button h-7 px-2 text-[11px]"
-                      disabled={!activeViewportAnnotations.texts.length}
-                      onClick={() => handleViewportAnnotationsChange({ ...activeViewportAnnotations, texts: activeViewportAnnotations.texts.slice(0, -1) })}
-                    >
-                      {t('撤销', 'Undo')}
-                    </button>
                   </>
                 )}
                 <button
@@ -6589,7 +6594,9 @@ export default function App() {
 
 
             <div className="viewport-help pointer-events-none absolute bottom-3 right-3 z-30 max-w-[calc(100%-1.5rem)] rounded-md border px-2.5 py-2 text-xs leading-relaxed">
-              {annotationMode === 'brush'
+              {annotationMode === 'eraser'
+                ? t('橡皮擦：按住左键滑过画笔线条即可整条擦除', 'Eraser: Hold Left-Click and drag over any stroke to erase it')
+                : annotationMode === 'brush'
                 ? t('画笔标注：按住左键绘制 · 标注会随构图参考图提交给 AI', 'Brush Annotation: Hold Left-Click to draw · Submitted to AI with composition reference')
                 : annotationMode === 'text'
                   ? t('文字标注：点击视口添加文字 · 拖动 + 移动 · 标注会提交给 AI', 'Text Callout: Click viewport to place callout · Drag + to reposition · Submitted to AI')

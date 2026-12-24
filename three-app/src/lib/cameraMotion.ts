@@ -111,6 +111,7 @@ export interface CameraMotionPose {
   position: Vector3Tuple;
   quaternion: [number, number, number, number];
   target: Vector3Tuple;
+  nearClip: number;
 }
 
 export interface CameraMotionConfig {
@@ -223,10 +224,18 @@ export function sampleCameraMotionPose(
     }
   }
 
+  let nearClip = baseState.nearClip;
+  if (baseState.nearClip > 0.1) {
+    const curFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(quat).normalize();
+    const forwardTravel = pos.clone().sub(basePos).dot(curFwd);
+    nearClip = Math.max(0.05, Number((baseState.nearClip - forwardTravel).toFixed(4)));
+  }
+
   return {
     position: [pos.x, pos.y, pos.z],
     quaternion: [quat.x, quat.y, quat.z, quat.w],
     target: [tgt.x, tgt.y, tgt.z],
+    nearClip,
   };
 }
 

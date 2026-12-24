@@ -108,7 +108,9 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
     return () => ro.disconnect();
   }, [imgNatural.w, imgNatural.h]);
   const activeStrokeIdRef = useRef<string | null>(null);
+  const erasingRef = useRef(false);
   const activeTextDragRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const activeTextTargetDragRef = useRef<{ id: string } | null>(null);
   const activePinDragRef = useRef<{
     groupKey: string;
     bindingId?: string;
@@ -186,11 +188,36 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
     };
   };
 
+  const isStrokeHit = (points: Array<{ x: number; y: number }>, pt: { x: number; y: number }, radius = 0.022) => {
+    if (!points.length) return false;
+    if (points.length === 1) return Math.hypot(points[0].x - pt.x, points[0].y - pt.y) <= radius;
+    for (let i = 0; i < points.length - 1; i += 1) {
+      const a = points[i];
+      const b = points[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq)) : 0;
+      const px = a.x + t * dx;
+      const py = a.y + t * dy;
+      if (Math.hypot(pt.x - px, pt.y - py) <= radius) return true;
+    }
+    return false;
+  };
+
   const handleSvgPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
     if (event.button !== 0) return;
     const pt = normalizedStagePoint(event.clientX, event.clientY);
     if (!pt) return;
-    if (annotationMode === 'brush') {
+    if (annotationMode === 'eraser') {
+      event.preventDefault();
+      erasingRef.current = true;
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      onAnnotationsChange((prev) => {
+        const nextStrokes = prev.strokes.filter((s) => !isStrokeHit(s.points, pt));
+        return nextStrokes.length === prev.strokes.length ? prev : { ...prev, strokes: nextStrokes };
+      });
+    } else if (annotationMode === 'brush') {
       event.preventDefault();
       const id = crypto.randomUUID();
       activeStrokeIdRef.current = id;
@@ -222,6 +249,16 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
   };
 
   const handleSvgPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (annotationMode === 'eraser') {
+      if (!erasingRef.current) return;
+      const pt = normalizedStagePoint(event.clientX, event.clientY);
+      if (!pt) return;
+      onAnnotationsChange((prev) => {
+        const nextStrokes = prev.strokes.filter((s) => !isStrokeHit(s.points, pt));
+        return nextStrokes.length === prev.strokes.length ? prev : { ...prev, strokes: nextStrokes };
+      });
+      return;
+    }
     if (annotationMode !== 'brush' || !activeStrokeIdRef.current) return;
     const pt = normalizedStagePoint(event.clientX, event.clientY);
     if (!pt) return;
@@ -234,6 +271,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
 
   const handleSvgPointerUp = () => {
     activeStrokeIdRef.current = null;
+    erasingRef.current = false;
   };
 
   return (
@@ -246,9 +284,9 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
         <div className="workbench-float flex items-center gap-1 rounded-md border px-1.5 py-1">
           <button
             type="button"
-            className={`viewport-button ${annotationMode === 'brush' ? 'viewport-button-active' : ''}`}
-            title={t('画笔标注', 'Brush Annotation')}
-            aria-pressed={annotationMode === 'brush'}
+            className={`viewport-button ${annotationMode === 'brush' || annotationMode === 'eraser' ? 'viewport-button-active' : ''}`}
+            title={t('画笔与橡皮擦', 'Brush & Eraser')}
+            aria-pressed={annotationMode === 'brush' || annotationMode === 'eraser'}
             onClick={onToggleBrush}
           >
             <Brush size={15} />
@@ -597,22 +635,65 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
           );
         })}
 
-        {/* Native 3SI-styled Text Callout Pill Cards */}
+        {/* Draggable Arrowhead Target Handles for Text / Lighting Callouts */}
+        {(annotationMode === 'text' || isMaterialBindingMode) && annotations.texts.map((item) => {
+          if (typeof item.targetX !== 'number' || typeof item.targetY !== 'number') return null;
+          const col = item.color || '#ef4444';
+          return (
+            <button
+              key={`text-target-${item.id}`}
+              type="button"
+              title={t('拖动箭头尖端以微调指向位置', 'Drag arrowhead tip to fine-tune aim')}
+              className="absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow transition hover:scale-125"
+              style={{
+                left: `${item.targetX * 100}%`,
+                top: `${item.targetY * 100}%`,
+                width: 11,
+                height: 11,
+                backgroundColor: col,
+                cursor: 'move',
+              }}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                activeTextTargetDragRef.current = { id: item.id };
+              }}
+              onPointerMove={(e) => {
+                const drag = activeTextTargetDragRef.current;
+                if (!drag || drag.id !== item.id) return;
+                const pt = normalizedStagePoint(e.clientX, e.clientY);
+                if (!pt) return;
+                const nx = Math.max(0.01, Math.min(0.99, pt.x));
+                const ny = Math.max(0.01, Math.min(0.99, pt.y));
+                onAnnotationsChange((prev) => ({
+                  ...prev,
+                  texts: prev.texts.map((t) => (t.id === item.id ? { ...t, targetX: nx, targetY: ny } : t)),
+                }));
+              }}
+              onPointerUp={() => { activeTextTargetDragRef.current = null; }}
+              onPointerCancel={() => { activeTextTargetDragRef.current = null; }}
+            />
+          );
+        })}
+
+        {/* Native 3SI-styled Text / Lighting Callout Pill Cards (editable & draggable in unified Callout mode too) */}
         {annotations.texts.map((item) => {
           const col = item.color || '#ef4444';
+          const textEditable = annotationMode === 'text' || isMaterialBindingMode;
           const hasRemoteTarget = typeof item.targetX === 'number' && typeof item.targetY === 'number'
             && Math.hypot((item.targetX - (item.x + 0.04)) * 1000, (item.targetY - (item.y + 0.025)) * 1000) >= 30;
           return (
             <div
               key={item.id}
               className="absolute z-20 flex flex-col items-center"
-              style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, pointerEvents: annotationMode === 'text' ? 'auto' : 'none' }}
+              style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, pointerEvents: textEditable ? 'auto' : 'none' }}
             >
               <div
                 className="relative flex items-center gap-1 rounded-md border border-white/35 px-2.5 py-1 shadow-lg backdrop-blur-[2px]"
                 style={{ backgroundColor: `color-mix(in srgb, ${col} 68%, transparent)` }}
               >
-                {annotationMode === 'text' && (
+                {textEditable && (
                   <button
                     type="button"
                     title={t('拖动标签位置（虚线引线自动跟随）', 'Drag label position (dashed leader follows)')}
@@ -645,8 +726,9 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
                 )}
                 <textarea
                   value={item.text}
-                  readOnly={annotationMode !== 'text'}
+                  readOnly={!textEditable}
                   rows={Math.max(1, item.text.split('\n').length)}
+                  onClick={(e) => { if (textEditable) e.stopPropagation(); }}
                   onChange={(e) => onAnnotationsChange((prev) => ({
                     ...prev,
                     texts: prev.texts.map((t) => (t.id === item.id ? { ...t, text: e.target.value } : t)),
@@ -654,14 +736,17 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
                   className="min-h-[1.3em] min-w-[4.5em] resize-none bg-transparent font-semibold leading-snug text-white outline-none"
                   style={{ fontSize: item.fontSize, width: `${Math.max(5, Math.max(...item.text.split('\n').map(l => l.length)) + 2)}em` }}
                 />
-                {annotationMode === 'text' && (
+                {textEditable && (
                   <button
                     type="button"
                     className="absolute -right-2 -top-2 grid h-4 w-4 place-items-center rounded-full bg-zinc-900/90 text-[10px] text-white shadow hover:bg-red-500"
-                    onClick={() => onAnnotationsChange((prev) => ({
-                      ...prev,
-                      texts: prev.texts.filter((t) => t.id !== item.id),
-                    }))}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAnnotationsChange((prev) => ({
+                        ...prev,
+                        texts: prev.texts.filter((t) => t.id !== item.id),
+                      }));
+                    }}
                   >
                     <X size={10} />
                   </button>

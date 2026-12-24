@@ -100,7 +100,7 @@ export interface StructureGuideOptions {
   colorBlocks: boolean;
 }
 
-export type ViewportAnnotationMode = 'none' | 'brush' | 'text';
+export type ViewportAnnotationMode = 'none' | 'brush' | 'eraser' | 'text';
 
 export interface ViewportAnnotationPoint {
   x: number;

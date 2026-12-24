@@ -2176,15 +2176,66 @@ function getNodeSize(node) {
   if (node?.type === "image") {
     return getImageNodeSize(node, fallback);
   }
+  if (node?.type === "video") {
+    return getVideoNodeSize(node, fallback);
+  }
   return {
     width: clamp(Number(node?.data?.width) || fallback.width, getMinNodeSize(node?.type).width, 900),
     height: clamp(Number(node?.data?.height) || fallback.height, getMinNodeSize(node?.type).height, 900),
   };
 }
 
+function getVideoNodeSize(node, fallback = nodeSizes.video) {
+  const rawRatio = Number(node?.data?.aspectRatio);
+  const ratio = Number.isFinite(rawRatio) && rawRatio > 0 ? clamp(rawRatio, 0.25, 4) : (16 / 9);
+  const min = { width: 180, height: 140 };
+  const max = 900;
+  let width = clamp(Number(node?.data?.width) || (ratio < 0.85 ? 240 : fallback.width), min.width, max);
+  let height = width / ratio;
+  if (height < min.height) {
+    height = min.height;
+    width = height * ratio;
+  }
+  if (height > max) {
+    height = max;
+    width = height * ratio;
+  }
+  if (width > max) {
+    width = max;
+    height = width / ratio;
+  }
+  return { width: Math.round(width), height: Math.round(height) };
+}
+
+function formatVideoTime(seconds) {
+  const s = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+function syncVideoNodeMetrics(nodeId, video) {
+  const node = getNode(nodeId);
+  if (!node || node.type !== "video" || !video?.videoWidth || !video?.videoHeight) return;
+  const ratio = video.videoWidth / video.videoHeight;
+  const changed = Math.abs(Number(node.data.aspectRatio || 0) - ratio) > 0.001
+    || node.data.naturalWidth !== video.videoWidth
+    || node.data.naturalHeight !== video.videoHeight;
+  if (!changed) return;
+  node.data.aspectRatio = ratio;
+  node.data.naturalWidth = video.videoWidth;
+  node.data.naturalHeight = video.videoHeight;
+  if (ratio < 0.85 && (!node.data.width || node.data.width >= 300)) {
+    node.data.width = 240;
+  }
+  saveState();
+  render();
+}
+
 function getImageAspectRatio(node) {
   const ratio = Number(node?.data?.aspectRatio);
-  return Number.isFinite(ratio) && ratio > 0 ? clamp(ratio, 0.15, 8) : 1;
+  if (Number.isFinite(ratio) && ratio > 0) return clamp(ratio, 0.15, 8);
+  return node?.type === "video" ? (16 / 9) : 1;
 }
 
 function getImageNodeSize(node, fallback = nodeSizes.image) {
@@ -2234,18 +2285,94 @@ function getCachedVideoElement(nodeId, url) {
     }
     video = document.createElement("video");
     video.src = url;
-    video.controls = true;
+    video.controls = false;
     video.preload = "auto";
     video.playsInline = true;
+    video.loop = true;
+    video.addEventListener("loadedmetadata", () => syncVideoNodeMetrics(nodeId, video));
     cachedVideoElements.set(key, video);
   }
+  if (video.videoWidth && video.videoHeight) {
+    queueMicrotask(() => syncVideoNodeMetrics(nodeId, video));
+  }
   return video;
+}
+
+function attachVideoOverlayControls(slot, video) {
+  const controls = document.createElement("div");
+  controls.className = "video-overlay-controls";
+  controls.innerHTML = `
+    <button type="button" class="video-ctrl-btn" data-video-toggle title="播放 / 暂停" aria-label="播放 / 暂停">
+      <svg viewBox="0 0 24 24" class="icon-play"><polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"/></svg>
+      <svg viewBox="0 0 24 24" class="icon-pause" style="display:none"><rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <span class="video-time" data-video-cur>0:00</span>
+    <input type="range" class="video-seek" min="0" max="1000" value="0" aria-label="播放进度" />
+    <span class="video-time" data-video-dur>0:00</span>
+    <button type="button" class="video-ctrl-btn" data-video-fullscreen title="全屏播放" aria-label="全屏播放">
+      <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+    </button>
+  `;
+  const toggleBtn = controls.querySelector("[data-video-toggle]");
+  const playIcon = controls.querySelector(".icon-play");
+  const pauseIcon = controls.querySelector(".icon-pause");
+  const curEl = controls.querySelector("[data-video-cur]");
+  const durEl = controls.querySelector("[data-video-dur]");
+  const seekEl = controls.querySelector(".video-seek");
+  const fsBtn = controls.querySelector("[data-video-fullscreen]");
+
+  const syncUi = () => {
+    const playing = !video.paused && !video.ended;
+    playIcon.style.display = playing ? "none" : "block";
+    pauseIcon.style.display = playing ? "block" : "none";
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    curEl.textContent = formatVideoTime(cur);
+    durEl.textContent = formatVideoTime(dur);
+    if (dur > 0 && document.activeElement !== seekEl) {
+      seekEl.value = String(Math.round((cur / dur) * 1000));
+    }
+  };
+
+  const togglePlay = (e) => {
+    e.stopPropagation();
+    if (video.paused || video.ended) {
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  };
+  toggleBtn.addEventListener("click", togglePlay);
+  video.onclick = (e) => {
+    if (e.detail === 1) togglePlay(e);
+  };
+  seekEl.addEventListener("input", (e) => {
+    e.stopPropagation();
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    if (dur > 0) {
+      video.currentTime = (Number(seekEl.value) / 1000) * dur;
+      curEl.textContent = formatVideoTime(video.currentTime);
+    }
+  });
+  fsBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (video.requestFullscreen) video.requestFullscreen().catch(() => {});
+  });
+
+  if (video._threesiControlsCleanup) video._threesiControlsCleanup();
+  const events = ["play", "pause", "timeupdate", "loadedmetadata", "durationchange", "ended"];
+  events.forEach((ev) => video.addEventListener(ev, syncUi));
+  video._threesiControlsCleanup = () => events.forEach((ev) => video.removeEventListener(ev, syncUi));
+  syncUi();
+  slot.appendChild(controls);
 }
 
 function renderNode(node) {
   const wrap = document.createElement("section");
   const size = getNodeSize(node);
   const isImageNode = node.type === "image";
+  const isVideoNode = node.type === "video";
+  const isMediaCanvasNode = isImageNode || isVideoNode;
   wrap.className = "node";
   wrap.classList.toggle("selected", selectedNodeIds.has(node.id));
   wrap.dataset.id = node.id;
@@ -2258,7 +2385,7 @@ function renderNode(node) {
   const card = document.createElement("div");
   card.className = "node-card";
   card.classList.toggle("selected", selectedNodeIds.has(node.id));
-  const nodeActions = isImageNode
+  const nodeActions = isMediaCanvasNode
     ? ""
     : `
       <div class="node-actions">
@@ -2266,7 +2393,7 @@ function renderNode(node) {
         <button class="node-action" data-node-action="delete" title="删除"><svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 15h10l1-15"/></svg></button>
       </div>
     `;
-  card.innerHTML = isImageNode
+  card.innerHTML = isMediaCanvasNode
     ? `<div class="node-body">${renderNodeBody(node)}</div>`
     : `
       <div class="node-head">
@@ -2276,9 +2403,13 @@ function renderNode(node) {
       <div class="node-body">${renderNodeBody(node)}</div>
     `;
 
-  if (node.type === "video" && !node.data.loading && typeof node.data.url === "string" && node.data.url) {
+  if (isVideoNode && !node.data.loading && typeof node.data.url === "string" && node.data.url) {
     const slot = card.querySelector('[data-video-slot="1"]');
-    if (slot) slot.appendChild(getCachedVideoElement(node.id, node.data.url));
+    if (slot) {
+      const videoEl = getCachedVideoElement(node.id, node.data.url);
+      slot.appendChild(videoEl);
+      attachVideoOverlayControls(slot, videoEl);
+    }
   }
 
   const resizable = !["imageConfig", "videoConfig"].includes(node.type);
@@ -2311,6 +2442,20 @@ function renderNode(node) {
     `;
 
     wrap.append(createNodePort("input"), imageTitle, imageActionBar, card, imageFooter, createNodePort("output"), ...resizeHandles);
+    return wrap;
+  }
+
+  if (isVideoNode) {
+    const videoHeader = document.createElement("div");
+    videoHeader.className = "video-node-header";
+    const dimsText = node.data.naturalWidth && node.data.naturalHeight
+      ? `${node.data.naturalWidth} × ${node.data.naturalHeight}`
+      : "";
+    videoHeader.innerHTML = `
+      <span class="video-node-title-text"><svg viewBox="0 0 24 24" class="video-title-icon"><polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"/></svg>${escapeHtml(node.data.label || "生成视频")}</span>
+      ${dimsText ? `<span class="video-node-dims">${escapeHtml(dimsText)}</span>` : ""}
+    `;
+    wrap.append(createNodePort("input"), videoHeader, card, createNodePort("output"), ...resizeHandles);
     return wrap;
   }
 
@@ -2490,21 +2635,29 @@ function renderNodeBody(node) {
   }
 
   if (node.type === "video") {
+    const cornerActions = `
+      <div class="video-corner-actions">
+        ${node.data.url && desktopCanvas ? '<button type="button" class="video-corner-btn" data-node-action="save-video" title="下载视频" aria-label="下载视频"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg></button>' : ""}
+        <button type="button" class="video-corner-btn" data-node-action="duplicate" title="复制" aria-label="复制"><svg viewBox="0 0 24 24"><path d="M8 8h10v10H8z"/><path d="M6 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+        <button type="button" class="video-corner-btn" data-node-action="delete" title="删除" aria-label="删除"><svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 15h10l1-15"/></svg></button>
+      </div>
+    `;
     const media = node.data.loading
       ? `<div class="video-preview loading-card" style="--preview-bg:${node.data.gradient || ""}">生成中</div>`
       : node.data.url
-        ? `<div class="video-preview" data-video-slot="1" style="--preview-bg:${node.data.gradient || ""}"></div>`
-        : `<div class="empty-media">等待视频输出</div>`;
-    if (desktopCanvas) return `
-      ${media}
-      ${node.data.error ? `<div class="node-tip">${escapeHtml(node.data.error)}</div>` : ""}
-      ${node.data.url ? '<button class="node-button" data-node-action="save-video">下载视频</button>'
-        : node.data.taskId && node.data.serviceChoice && !node.data.loading ? '<button class="node-button" data-node-action="refresh">继续查询</button>'
-        : !node.data.loading ? '<button class="node-button" data-node-action="upload-video">上传本地视频</button>' : ""}
-    `;
+        ? `<div class="video-preview has-video" data-video-slot="1" style="--preview-bg:${node.data.gradient || ""}">${cornerActions}</div>`
+        : `<div class="empty-media video-empty-media">
+            ${cornerActions}
+            <span class="empty-media-text">等待视频输出</span>
+            ${desktopCanvas && node.data.taskId && node.data.serviceChoice
+              ? '<button type="button" class="video-empty-action" data-node-action="refresh">继续查询</button>'
+              : desktopCanvas
+                ? '<button type="button" class="video-empty-action" data-node-action="upload-video">上传本地视频</button>'
+                : ""}
+          </div>`;
     return `
       ${media}
-      <div class="node-tip">${node.data.taskId ? `Task: ${escapeHtml(node.data.taskId)}` : "模拟视频结果，可接入真实任务轮询。"}</div>
+      ${node.data.error ? `<div class="video-node-error" title="${escapeHtml(node.data.error)}">${escapeHtml(node.data.error)}</div>` : ""}
     `;
   }
 
@@ -4825,7 +4978,7 @@ function intersects(a, b) {
 viewport.addEventListener("pointerdown", (event) => {
   if (event.button !== 0 && event.button !== 1) return;
 
-  const interactive = event.target.closest("button, input, textarea, select, a, .custom-select, [data-custom-select]");
+  const interactive = event.target.closest("button, input, textarea, select, a, .custom-select, [data-custom-select], .video-overlay-controls, .video-corner-actions");
   if (event.button === 1) {
     event.preventDefault();
     drag = { type: "pan", button: event.button, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, viewX: state.view.x, viewY: state.view.y };
@@ -5095,7 +5248,7 @@ viewport.addEventListener("pointermove", (event) => {
   if (drag.type === "resize") {
     const node = getNode(drag.id);
     if (!node) return;
-    if (node.type === "image") resizeImageNode(node, event);
+    if (node.type === "image" || node.type === "video") resizeImageNode(node, event);
     else resizeFreeNode(node, event);
     saveState();
     render();

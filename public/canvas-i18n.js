@@ -141,6 +141,9 @@
     "模拟视频结果，可接入真实任务轮询。": "Video output node ready.",
 
     // Node Action Tooltips & Ports
+    "播放 / 暂停": "Play / Pause",
+    "全屏播放": "Fullscreen",
+    "播放进度": "Seek",
     "复制": "Duplicate",
     "删除": "Delete",
     "拖拽调整节点尺寸": "Drag to resize node",

@@ -2123,13 +2123,41 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     };
   }, []);
 
+  const erasingRef = useRef(false);
+
+  const isStrokeHit = useCallback((stroke: ViewportBrushStroke, pt: { x: number; y: number }, radius = 0.022) => {
+    const pts = stroke.points;
+    if (!pts.length) return false;
+    if (pts.length === 1) return Math.hypot(pts[0].x - pt.x, pts[0].y - pt.y) <= radius;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq)) : 0;
+      const px = a.x + t * dx;
+      const py = a.y + t * dy;
+      if (Math.hypot(pt.x - px, pt.y - py) <= radius) return true;
+    }
+    return false;
+  }, []);
+
   const handleBrushPointerDown = useCallback((event: React.PointerEvent<SVGSVGElement>) => {
-    if (annotationMode !== 'brush' || event.button !== 0) return;
+    if ((annotationMode !== 'brush' && annotationMode !== 'eraser') || event.button !== 0) return;
     const point = annotationPointFromEvent(event);
     if (!point) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
+    if (annotationMode === 'eraser') {
+      erasingRef.current = true;
+      const next = annotations.strokes.filter((stroke) => !isStrokeHit(stroke, point));
+      if (next.length !== annotations.strokes.length) {
+        onAnnotationsChange({ ...annotations, strokes: next });
+      }
+      return;
+    }
     const stroke: ViewportBrushStroke = {
       id: crypto.randomUUID(),
       color: annotationColor,
@@ -2138,9 +2166,21 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     };
     activeStrokeId.current = stroke.id;
     onAnnotationsChange({ ...annotations, strokes: [...annotations.strokes, stroke] });
-  }, [annotationColor, annotationMode, annotationPointFromEvent, annotationSize, annotations, onAnnotationsChange]);
+  }, [annotationColor, annotationMode, annotationPointFromEvent, annotationSize, annotations, isStrokeHit, onAnnotationsChange]);
 
   const handleBrushPointerMove = useCallback((event: React.PointerEvent<SVGSVGElement>) => {
+    if (annotationMode === 'eraser') {
+      if (!erasingRef.current) return;
+      const point = annotationPointFromEvent(event);
+      if (!point) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const next = annotations.strokes.filter((stroke) => !isStrokeHit(stroke, point));
+      if (next.length !== annotations.strokes.length) {
+        onAnnotationsChange({ ...annotations, strokes: next });
+      }
+      return;
+    }
     if (annotationMode !== 'brush' || !activeStrokeId.current) return;
     const point = annotationPointFromEvent(event);
     if (!point) return;
@@ -2156,12 +2196,13 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         return { ...stroke, points: [...stroke.points, point] };
       }),
     });
-  }, [annotationMode, annotationPointFromEvent, annotations, onAnnotationsChange]);
+  }, [annotationMode, annotationPointFromEvent, annotations, isStrokeHit, onAnnotationsChange]);
 
   const handleBrushPointerUp = useCallback((event: React.PointerEvent<SVGSVGElement>) => {
-    if (!activeStrokeId.current) return;
+    if (!activeStrokeId.current && !erasingRef.current) return;
     activeStrokeId.current = null;
-    event.currentTarget.releasePointerCapture(event.pointerId);
+    erasingRef.current = false;
+    try { event.currentTarget.releasePointerCapture(event.pointerId); } catch {}
   }, []);
 
   const handleTextLayerClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
@@ -2421,6 +2462,8 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const baseState = readCameraState(camera, activeCamera ?? DEFAULT_CAMERA);
       const basePos = camera.position.clone();
       const baseQuat = camera.quaternion.clone();
+      const baseNear = camera.near;
+      const anchorClipPlane = baseNear > 0.1;
       const baseCtrlTarget = controls ? controls.target.clone() : null;
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(baseQuat);
       const fallbackDist = Math.max(2, (fit?.radius ?? 5) * 0.6);
@@ -2432,6 +2475,10 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       motionRestoreRef.current = () => {
         camera.position.copy(basePos);
         camera.quaternion.copy(baseQuat);
+        if (anchorClipPlane) {
+          camera.near = baseNear;
+          camera.updateProjectionMatrix();
+        }
         camera.updateMatrixWorld();
         if (controls) {
           if (baseCtrlTarget) controls.target.copy(baseCtrlTarget);
@@ -2442,6 +2489,8 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const durationMs = config.presetId === 'orbit' && (config.orbitAngle ?? 60) >= 180 ? 3800 : 2600;
       const holdMs = 350;
       const startTime = performance.now();
+      const tempFwd = new THREE.Vector3();
+      const tempDelta = new THREE.Vector3();
 
       const tick = (now: number) => {
         const elapsed = now - startTime;
@@ -2451,6 +2500,13 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
           const pose = sampleCameraMotionPose(baseState, baseTarget, sceneRadius, config, eased);
           camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
           camera.quaternion.set(pose.quaternion[0], pose.quaternion[1], pose.quaternion[2], pose.quaternion[3]);
+          if (anchorClipPlane) {
+            tempFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+            tempDelta.copy(camera.position).sub(basePos);
+            const forwardTravel = tempDelta.dot(tempFwd);
+            camera.near = THREE.MathUtils.clamp(baseNear - forwardTravel, 0.05, Math.max(0.1, camera.far - 0.1));
+            camera.updateProjectionMatrix();
+          }
           camera.updateMatrixWorld();
           onProgress?.(rawT);
           motionRafRef.current = window.requestAnimationFrame(tick);
@@ -2542,6 +2598,8 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const baseState = readCameraState(camera, activeCamera ?? DEFAULT_CAMERA);
       const basePos = camera.position.clone();
       const baseQuat = camera.quaternion.clone();
+      const baseNear = camera.near;
+      const anchorClipPlane = baseNear > 0.1;
       const baseCtrlTarget = controls ? controls.target.clone() : null;
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(baseQuat);
       const fallbackDist = Math.max(2, (fit?.radius ?? 5) * 0.6);
@@ -2586,6 +2644,10 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         for (const obj of hiddenHelpers) obj.visible = true;
         camera.position.copy(basePos);
         camera.quaternion.copy(baseQuat);
+        if (anchorClipPlane) {
+          camera.near = baseNear;
+          camera.updateProjectionMatrix();
+        }
         camera.updateMatrixWorld();
         if (controls) {
           if (baseCtrlTarget) controls.target.copy(baseCtrlTarget);
@@ -2616,6 +2678,8 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
 
       const durationMs = options.durationSec * 1000;
       const startTime = performance.now();
+      const tempFwd = new THREE.Vector3();
+      const tempDelta = new THREE.Vector3();
       recorder.start(150);
 
       const tick = (now: number) => {
@@ -2625,6 +2689,13 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         const pose = sampleCameraMotionPose(baseState, baseTarget, sceneRadius, config, eased);
         camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
         camera.quaternion.set(pose.quaternion[0], pose.quaternion[1], pose.quaternion[2], pose.quaternion[3]);
+        if (anchorClipPlane) {
+          tempFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+          tempDelta.copy(camera.position).sub(basePos);
+          const forwardTravel = tempDelta.dot(tempFwd);
+          camera.near = THREE.MathUtils.clamp(baseNear - forwardTravel, 0.05, Math.max(0.1, camera.far - 0.1));
+          camera.updateProjectionMatrix();
+        }
         camera.updateMatrixWorld();
         runtime.renderer.render(runtime.scene, runtime.camera);
         offCtx.clearRect(0, 0, outW, outH);
@@ -2896,7 +2967,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         </Canvas>
       </div>
       <svg
-        className={`absolute inset-0 z-20 h-full w-full ${annotationMode === 'brush' ? 'cursor-crosshair' : 'pointer-events-none'}`}
+        className={`absolute inset-0 z-20 h-full w-full ${annotationMode === 'brush' || annotationMode === 'eraser' ? 'cursor-crosshair' : 'pointer-events-none'}`}
         width={containerSize.width}
         height={containerSize.height}
         onPointerDown={handleBrushPointerDown}
