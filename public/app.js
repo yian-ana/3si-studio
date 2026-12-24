@@ -2298,7 +2298,7 @@ function getCachedVideoElement(nodeId, url) {
   return video;
 }
 
-function attachVideoOverlayControls(slot, video) {
+function attachVideoOverlayControls(slot, video, node) {
   const controls = document.createElement("div");
   controls.className = "video-overlay-controls";
   controls.innerHTML = `
@@ -2321,16 +2321,38 @@ function attachVideoOverlayControls(slot, video) {
   const seekEl = controls.querySelector(".video-seek");
   const fsBtn = controls.querySelector("[data-video-fullscreen]");
 
+  const fallbackDurFromNode = (() => {
+    const explicit = Number(node?.data?.duration || node?.data?.durationSec);
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+    const labelMatch = /\((\d+(?:\.\d+)?)s\)/i.exec(String(node?.data?.label || ""));
+    if (labelMatch) {
+      const parsed = Number(labelMatch[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return 0;
+  })();
+
+  const resolveDuration = () => {
+    if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    try {
+      if (video.seekable && video.seekable.length > 0) {
+        const end = video.seekable.end(video.seekable.length - 1);
+        if (Number.isFinite(end) && end > 0) return end;
+      }
+    } catch {}
+    return fallbackDurFromNode;
+  };
+
   const syncUi = () => {
     const playing = !video.paused && !video.ended;
     playIcon.style.display = playing ? "none" : "block";
     pauseIcon.style.display = playing ? "block" : "none";
-    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const dur = resolveDuration();
     const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
     curEl.textContent = formatVideoTime(cur);
     durEl.textContent = formatVideoTime(dur);
     if (dur > 0 && document.activeElement !== seekEl) {
-      seekEl.value = String(Math.round((cur / dur) * 1000));
+      seekEl.value = String(Math.min(1000, Math.max(0, Math.round((cur / dur) * 1000))));
     }
   };
 
@@ -2348,7 +2370,7 @@ function attachVideoOverlayControls(slot, video) {
   };
   seekEl.addEventListener("input", (e) => {
     e.stopPropagation();
-    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const dur = resolveDuration();
     if (dur > 0) {
       video.currentTime = (Number(seekEl.value) / 1000) * dur;
       curEl.textContent = formatVideoTime(video.currentTime);
@@ -2408,7 +2430,7 @@ function renderNode(node) {
     if (slot) {
       const videoEl = getCachedVideoElement(node.id, node.data.url);
       slot.appendChild(videoEl);
-      attachVideoOverlayControls(slot, videoEl);
+      attachVideoOverlayControls(slot, videoEl, node);
     }
   }
 

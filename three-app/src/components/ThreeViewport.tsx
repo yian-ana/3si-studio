@@ -1359,6 +1359,7 @@ interface NavigationProps {
   activeCamera: RenderCamera | null;
   cameraRef: React.RefObject<THREE.PerspectiveCamera>;
   controlsRef: React.MutableRefObject<any>;
+  motionNearOverrideRef: React.MutableRefObject<number | null>;
   fit: SceneFit | null;
   isEnabled: boolean;
   perspectiveView: boolean;
@@ -1369,6 +1370,7 @@ const ViewportNavigation = ({
   activeCamera,
   cameraRef,
   controlsRef,
+  motionNearOverrideRef,
   fit,
   isEnabled,
   perspectiveView,
@@ -1598,7 +1600,13 @@ const ViewportNavigation = ({
   useFrame((_, delta) => {
     const camera = cameraRef.current;
     if (!camera) return;
-    if (activeCamera) applyCameraProjection(camera, activeCamera);
+    if (activeCamera) {
+      const overrideNear = motionNearOverrideRef.current;
+      applyCameraProjection(
+        camera,
+        overrideNear !== null ? { ...activeCamera, nearClip: overrideNear } : activeCamera,
+      );
+    }
     if (!isEnabled || !perspectiveView || !rightMouseDown.current) return;
 
     const keys = pressedKeys.current;
@@ -1929,6 +1937,7 @@ interface SceneProps {
   orbitCenter?: Vector3Tuple | null;
   cameraRef: React.RefObject<THREE.PerspectiveCamera>;
   controlsRef: React.MutableRefObject<any>;
+  motionNearOverrideRef: React.MutableRefObject<number | null>;
   fit: SceneFit | null;
   isEnabled: boolean;
   isMaterialBindingMode: boolean;
@@ -1949,6 +1958,7 @@ const Scene = ({
   orbitCenter,
   cameraRef,
   controlsRef,
+  motionNearOverrideRef,
   fit,
   isEnabled,
   isMaterialBindingMode,
@@ -2011,6 +2021,7 @@ const Scene = ({
       activeCamera={activeCamera}
       cameraRef={cameraRef}
       controlsRef={controlsRef}
+      motionNearOverrideRef={motionNearOverrideRef}
       fit={fit}
       isEnabled={isEnabled && !isMaterialBindingMode}
       perspectiveView={editorView === 'perspective'}
@@ -2068,6 +2079,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   const controlsRef = useRef<any>(null);
   const motionRafRef = useRef<number | null>(null);
   const motionRestoreRef = useRef<(() => void) | null>(null);
+  const motionNearOverrideRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (motionRafRef.current !== null) window.cancelAnimationFrame(motionRafRef.current);
   }, []);
@@ -2473,6 +2485,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const sceneRadius = fit?.radius ?? 5;
 
       motionRestoreRef.current = () => {
+        motionNearOverrideRef.current = null;
         camera.position.copy(basePos);
         camera.quaternion.copy(baseQuat);
         if (anchorClipPlane) {
@@ -2504,7 +2517,9 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
             tempFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
             tempDelta.copy(camera.position).sub(basePos);
             const forwardTravel = tempDelta.dot(tempFwd);
-            camera.near = THREE.MathUtils.clamp(baseNear - forwardTravel, 0.05, Math.max(0.1, camera.far - 0.1));
+            const nextNear = THREE.MathUtils.clamp(baseNear - forwardTravel, 0.05, Math.max(0.1, camera.far - 0.1));
+            motionNearOverrideRef.current = nextNear;
+            camera.near = nextNear;
             camera.updateProjectionMatrix();
           }
           camera.updateMatrixWorld();
@@ -2634,6 +2649,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       }
 
       const cleanup = () => {
+        motionNearOverrideRef.current = null;
         if (motionRafRef.current !== null) {
           window.cancelAnimationFrame(motionRafRef.current);
           motionRafRef.current = null;
@@ -2693,7 +2709,9 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
           tempFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
           tempDelta.copy(camera.position).sub(basePos);
           const forwardTravel = tempDelta.dot(tempFwd);
-          camera.near = THREE.MathUtils.clamp(baseNear - forwardTravel, 0.05, Math.max(0.1, camera.far - 0.1));
+          const nextNear = THREE.MathUtils.clamp(baseNear - forwardTravel, 0.05, Math.max(0.1, camera.far - 0.1));
+          motionNearOverrideRef.current = nextNear;
+          camera.near = nextNear;
           camera.updateProjectionMatrix();
         }
         camera.updateMatrixWorld();
@@ -2955,6 +2973,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
             orbitCenter={orbitCenter}
             cameraRef={cameraRef}
             controlsRef={controlsRef}
+            motionNearOverrideRef={motionNearOverrideRef}
             fit={fit}
             isEnabled={!isGenerating && !isAnnotationMode}
             isMaterialBindingMode={isMaterialBindingMode}

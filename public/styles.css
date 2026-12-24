@@ -2200,23 +2200,46 @@ body.magic-theme-white .context-menu {
   user-select: none;
 }
 
+.node[data-type="video"] .video-overlay-controls input.video-seek,
 .video-seek {
   flex: 1 1 0;
+  width: auto;
   min-width: 32px;
   height: 3px;
+  min-height: 0;
   margin: 0 2px;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
   appearance: none;
   -webkit-appearance: none;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.34);
   outline: none;
   cursor: pointer;
 }
 
+.node[data-type="video"] .video-overlay-controls input.video-seek:focus,
+.video-seek:focus {
+  border: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+.node[data-type="video"] .video-overlay-controls input.video-seek::-webkit-slider-runnable-track,
+.video-seek::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.node[data-type="video"] .video-overlay-controls input.video-seek::-webkit-slider-thumb,
 .video-seek::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 10px;
   height: 10px;
+  margin-top: -3.5px;
+  border: 0;
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
