@@ -799,6 +799,8 @@ svg {
   width: 6000px;
   height: 4000px;
   transform-origin: 0 0;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 .edge-layer {
@@ -817,7 +819,6 @@ svg {
   stroke: color-mix(in srgb, var(--accent-color) 55%, var(--text-secondary));
   stroke-width: 2.4;
   stroke-linecap: round;
-  filter: drop-shadow(0 3px 5px rgba(47, 125, 246, 0.14));
 }
 
 .edge-link {

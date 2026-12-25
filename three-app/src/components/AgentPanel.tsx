@@ -307,7 +307,7 @@ export function AgentPanel(props: Props) {
     }
   }
 
-  function attach(files: FileList) {
+  function attach(files: FileList | File[]) {
     if (controller.current) return;
     const list = Array.from(files);
     const skpFile = list.find((f) => /\.skp$/i.test(f.name));
@@ -821,6 +821,30 @@ export function AgentPanel(props: Props) {
           value={input}
           disabled={busy}
           onChange={(event) => handleInputChange(event.target.value)}
+          onPaste={(event) => {
+            const clipboard = event.clipboardData;
+            if (!clipboard) return;
+            const pastedFiles: File[] = [];
+            for (const item of Array.from(clipboard.items || [])) {
+              if (item.kind !== 'file') continue;
+              const raw = item.getAsFile();
+              if (!raw) continue;
+              if (raw.type.startsWith('image/') && !/\.(png|jpe?g|webp)$/i.test(raw.name)) {
+                const ext = raw.type.includes('jpeg') || raw.type.includes('jpg') ? 'jpg'
+                  : raw.type.includes('webp') ? 'webp' : 'png';
+                pastedFiles.push(new File([raw], `pasted-${Date.now()}-${pastedFiles.length + 1}.${ext}`, { type: raw.type || 'image/png' }));
+              } else {
+                pastedFiles.push(raw);
+              }
+            }
+            if (!pastedFiles.length && clipboard.files?.length) {
+              pastedFiles.push(...Array.from(clipboard.files));
+            }
+            if (pastedFiles.length) {
+              event.preventDefault();
+              attach(pastedFiles);
+            }
+          }}
           onKeyDown={(event) => {
             event.stopPropagation();
             if (mentionQuery !== null && filteredSkills.length > 0) {

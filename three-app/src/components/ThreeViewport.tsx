@@ -1560,9 +1560,24 @@ const ViewportNavigation = ({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isEditableTarget(event.target) && rightMouseDown.current) pressedKeys.current.add(event.code);
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
+      if (document.querySelector('dialog[open], [role="dialog"]')) return;
+      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
+        pressedKeys.current.add(event.code);
+      }
     };
-    const handleKeyUp = (event: KeyboardEvent) => pressedKeys.current.delete(event.code);
+    const handleKeyUp = (event: KeyboardEvent) => {
+      pressedKeys.current.delete(event.code);
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        pressedKeys.current.delete('KeyW');
+        pressedKeys.current.delete('KeyA');
+        pressedKeys.current.delete('KeyS');
+        pressedKeys.current.delete('KeyD');
+        pressedKeys.current.delete('KeyQ');
+        pressedKeys.current.delete('KeyE');
+      }
+    };
     const handleBlur = () => {
       rightMouseDown.current = false;
       middleMouseDown.current = false;
@@ -1607,12 +1622,13 @@ const ViewportNavigation = ({
         overrideNear !== null ? { ...activeCamera, nearClip: overrideNear } : activeCamera,
       );
     }
-    if (!isEnabled || !perspectiveView || !rightMouseDown.current) return;
+    if (!isEnabled || !perspectiveView) return;
 
     const keys = pressedKeys.current;
     const forwardAmount = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
     const rightAmount = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
-    if (!forwardAmount && !rightAmount) return;
+    const upAmount = Number(keys.has('KeyE')) - Number(keys.has('KeyQ'));
+    if (!forwardAmount && !rightAmount && !upAmount) return;
 
     const distance = (activeCamera
       ? THREE.MathUtils.clamp(activeTargetDistance.current * 0.5, 0.1, 2)
@@ -1620,6 +1636,7 @@ const ViewportNavigation = ({
     const movement = new THREE.Vector3();
     movement.addScaledVector(camera.getWorldDirection(new THREE.Vector3()), forwardAmount);
     movement.addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), rightAmount);
+    movement.addScaledVector(new THREE.Vector3(0, 1, 0), upAmount);
     if (movement.lengthSq() > 0) {
       const offset = movement.normalize().multiplyScalar(distance);
       camera.position.add(offset);

@@ -663,7 +663,12 @@ let externalDragDepth = 0;
 let previewImageSource = "";
 let cropState = null;
 let imageEditorState = null;
-let lastCanvasPointerWorldPoint = null;
+let lastCanvasPointerClient = null;
+let scheduledSaveTimer = 0;
+let transformRaf = 0;
+const nodeDomMap = new Map();
+const renderedNodeSizeCache = new Map();
+const edgeDomMap = new Map();
 
 function defaultState() {
   const textId = makeId();
@@ -900,6 +905,10 @@ async function saveApiSettings() {
 }
 
 function saveState() {
+  if (scheduledSaveTimer) {
+    clearTimeout(scheduledSaveTimer);
+    scheduledSaveTimer = 0;
+  }
   if (desktopCanvas) {
     desktopContext?.save({ ...state, templates: templateLibrary });
     return;
@@ -908,6 +917,27 @@ function saveState() {
   const projectSaved = saveActiveProjectState();
   saveStateLabel.textContent = stateSaved && projectSaved !== false ? "本地已保存" : "本地保存失败";
 }
+
+function scheduleSaveState(delayMs = 240) {
+  if (scheduledSaveTimer) clearTimeout(scheduledSaveTimer);
+  scheduledSaveTimer = setTimeout(() => {
+    scheduledSaveTimer = 0;
+    saveState();
+  }, delayMs);
+}
+
+function flushScheduledSaveState() {
+  if (!scheduledSaveTimer) return;
+  clearTimeout(scheduledSaveTimer);
+  scheduledSaveTimer = 0;
+  saveState();
+}
+
+window.addEventListener("pagehide", flushScheduledSaveState);
+window.addEventListener("blur", flushScheduledSaveState);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) flushScheduledSaveState();
+});
 
 function safeLocalStorageSet(key, value) {
   try {
@@ -1906,25 +1936,42 @@ async function pasteClipboardImages(event) {
   const imageFiles = getClipboardImageFiles(event);
   if (!imageFiles.length) return;
   event.preventDefault();
-  const origin = lastCanvasPointerWorldPoint || getViewportCenter();
+  const origin = lastCanvasPointerClient
+    ? screenToWorld(lastCanvasPointerClient.x, lastCanvasPointerClient.y)
+    : getViewportCenter();
   const count = await addImageFilesAt(imageFiles, origin);
   if (count) showToast(`已粘贴 ${count} 张图片`);
 }
 
-function setView(nextView) {
+function setView(nextView, { immediateSave = false } = {}) {
   state.view = {
     x: nextView.x,
     y: nextView.y,
     zoom: clamp(nextView.zoom, 0.12, 2.2),
   };
-  renderTransforms();
-  saveState();
+  scheduleTransformRender();
+  if (immediateSave) saveState();
+  else scheduleSaveState(260);
+}
+
+function scheduleTransformRender() {
+  if (transformRaf) return;
+  transformRaf = requestAnimationFrame(() => {
+    transformRaf = 0;
+    renderTransforms();
+  });
 }
 
 function render() {
   world.innerHTML = "";
+  nodeDomMap.clear();
+  renderedNodeSizeCache.clear();
   state.groups.forEach((group) => world.append(renderGroup(group)));
-  state.nodes.forEach((node) => world.append(renderNode(node)));
+  state.nodes.forEach((node) => {
+    const el = renderNode(node);
+    nodeDomMap.set(node.id, el);
+    world.append(el);
+  });
   enhanceCustomSelects(world);
   renderTransforms();
   renderEdges();
@@ -2025,16 +2072,15 @@ function commitCustomSelectOption(customSelect, optionButton) {
 
 function renderTransforms() {
   const { x, y, zoom } = state.view;
-  const transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+  const transform = `translate3d(${x}px, ${y}px, 0) scale(${zoom})`;
   world.style.transform = transform;
   edgeLayer.style.transform = transform;
-  grid.style.transform = transform;
-  grid.style.backgroundPosition = `${x}px ${y}px`;
   zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
 }
 
 function renderEdges() {
   edgeLayer.innerHTML = "";
+  edgeDomMap.clear();
 
   state.edges.forEach((edge) => {
     const source = getNode(edge.source);
@@ -2053,14 +2099,51 @@ function renderEdges() {
   renderConnectionPreview();
 }
 
+function updateEdgesInPlace() {
+  if (edgeDomMap.size !== state.edges.length || pendingConnection) {
+    renderEdges();
+    return;
+  }
+  for (let i = 0; i < state.edges.length; i += 1) {
+    const edge = state.edges[i];
+    const dom = edgeDomMap.get(edge.id);
+    const source = getNode(edge.source);
+    const target = getNode(edge.target);
+    if (!dom || !source || !target) {
+      renderEdges();
+      return;
+    }
+    const sourceSize = getRenderedNodeSize(source);
+    const targetSize = getRenderedNodeSize(target);
+    const sx = source.position.x + sourceSize.width + 0.5;
+    const sy = source.position.y + sourceSize.height / 2;
+    const tx = target.position.x + 0.5;
+    const ty = target.position.y + targetSize.height / 2;
+    const d = getEdgePathD(sx, sy, tx, ty);
+    dom.pathEl.setAttribute("d", d);
+    dom.hitEl.setAttribute("d", d);
+    if (dom.delBtn) {
+      dom.delBtn.setAttribute("transform", `translate(${(sx + tx) / 2} ${(sy + ty) / 2})`);
+    }
+  }
+}
+
 function getRenderedNodeSize(node) {
-  const element = [...world.querySelectorAll(".node")].find((item) => item.dataset.id === node.id);
-  const card = element?.querySelector(".node-card");
+  const cached = renderedNodeSizeCache.get(node.id);
+  if (cached) return cached;
   const stored = getNodeSize(node);
-  return {
+  if (!["imageConfig", "videoConfig"].includes(node.type)) {
+    renderedNodeSizeCache.set(node.id, stored);
+    return stored;
+  }
+  const element = nodeDomMap.get(node.id) || world.querySelector(`.node[data-id="${CSS.escape(node.id)}"]`);
+  const card = element?.querySelector(".node-card");
+  const measured = {
     width: card?.offsetWidth || stored.width,
     height: card?.offsetHeight || stored.height,
   };
+  renderedNodeSizeCache.set(node.id, measured);
+  return measured;
 }
 
 function getEdgePathD(sx, sy, tx, ty) {
@@ -2081,10 +2164,13 @@ function appendInteractiveEdge(edge, sx, sy, tx, ty) {
   const selected = edge.id === selectedEdgeId;
   group.setAttribute("class", `edge-link${selected ? " selected" : ""}`);
   group.dataset.edgeId = edge.id;
-  group.append(createEdgePath(d, "edge-path"));
-  group.append(createEdgePath(d, "edge-hit"));
-  if (selected) group.append(createEdgeDeleteButton(edge.id, (sx + tx) / 2, (sy + ty) / 2));
+  const pathEl = createEdgePath(d, "edge-path");
+  const hitEl = createEdgePath(d, "edge-hit");
+  const delBtn = selected ? createEdgeDeleteButton(edge.id, (sx + tx) / 2, (sy + ty) / 2) : null;
+  group.append(pathEl, hitEl);
+  if (delBtn) group.append(delBtn);
   edgeLayer.append(group);
+  edgeDomMap.set(edge.id, { group, pathEl, hitEl, delBtn });
 }
 
 function createEdgeDeleteButton(edgeId, x, y) {
@@ -2112,14 +2198,27 @@ function appendEdgePath(sx, sy, tx, ty, className = "edge-path") {
 }
 
 function renderConnectionPreview() {
-  if (!pendingConnection || !connectionPreviewPoint) return;
+  let previewEl = edgeLayer.querySelector("path.edge-preview");
+  if (!pendingConnection || !connectionPreviewPoint) {
+    previewEl?.remove();
+    return;
+  }
   const source = getNode(pendingConnection);
-  if (!source) return;
+  if (!source) {
+    previewEl?.remove();
+    return;
+  }
 
   const sourceSize = getRenderedNodeSize(source);
   const sx = source.position.x + sourceSize.width + 0.5;
   const sy = source.position.y + sourceSize.height / 2;
-  appendEdgePath(sx, sy, connectionPreviewPoint.x, connectionPreviewPoint.y, "edge-path edge-preview");
+  const d = getEdgePathD(sx, sy, connectionPreviewPoint.x, connectionPreviewPoint.y);
+  if (!previewEl) {
+    previewEl = createEdgePath(d, "edge-path edge-preview");
+    edgeLayer.append(previewEl);
+  } else {
+    previewEl.setAttribute("d", d);
+  }
 }
 
 function renderGroup(group) {
@@ -3892,10 +3991,15 @@ function getNodeOutputPoint(nodeId) {
   };
 }
 
+let connectionPreviewRaf = 0;
 function updateConnectionPreview(clientX, clientY) {
   if (!pendingConnection) return;
   connectionPreviewPoint = screenToWorld(clientX, clientY);
-  renderEdges();
+  if (connectionPreviewRaf) return;
+  connectionPreviewRaf = requestAnimationFrame(() => {
+    connectionPreviewRaf = 0;
+    renderConnectionPreview();
+  });
 }
 
 async function generateVideo(configId) {
@@ -4936,7 +5040,7 @@ function scheduleDragVisualUpdate() {
         el.style.setProperty("--h", `${bounds.height}px`);
       });
     }
-    renderEdges();
+    updateEdgesInPlace();
   });
 }
 
@@ -4952,11 +5056,11 @@ function finishCanvasDrag(event) {
   viewport.classList.remove("dragging");
   viewport.classList.remove("resizing");
   try { viewport.releasePointerCapture(event?.pointerId); } catch {}
-  if (finishedType === "node" || finishedType === "group") {
-    renderEdges();
+  if (finishedType === "node" || finishedType === "group" || finishedType === "resize") {
+    updateEdgesInPlace();
     saveState();
     commitHistory();
-  } else if (finishedType === "pan") {
+  } else if (finishedType === "pan" || finishedType === "compare-pan" || finishedType === "compare-split") {
     saveState();
   }
 }
@@ -5147,7 +5251,7 @@ viewport.addEventListener("pointerdown", (event) => {
     };
     viewport.classList.add("dragging");
     try { viewport.setPointerCapture(event.pointerId); } catch {}
-    render();
+    updateNodeSelectionClasses();
     return;
   }
 
@@ -5173,7 +5277,7 @@ viewport.addEventListener("pointerdown", (event) => {
       };
       viewport.classList.add("dragging");
       try { viewport.setPointerCapture(event.pointerId); } catch {}
-      render();
+      updateNodeSelectionClasses();
       return;
     }
   }
@@ -5237,7 +5341,7 @@ function resizeImageNode(node, event) {
 }
 
 viewport.addEventListener("pointermove", (event) => {
-  lastCanvasPointerWorldPoint = screenToWorld(event.clientX, event.clientY);
+  lastCanvasPointerClient = { x: event.clientX, y: event.clientY };
 
   if (marquee) {
     if (primaryButtonReleased(event)) {
@@ -5264,7 +5368,7 @@ viewport.addEventListener("pointermove", (event) => {
       x: drag.viewX + event.clientX - drag.startX,
       y: drag.viewY + event.clientY - drag.startY,
     };
-    renderTransforms();
+    scheduleTransformRender();
     return;
   }
   if (drag.type === "resize") {
@@ -5272,8 +5376,16 @@ viewport.addEventListener("pointermove", (event) => {
     if (!node) return;
     if (node.type === "image" || node.type === "video") resizeImageNode(node, event);
     else resizeFreeNode(node, event);
-    saveState();
-    render();
+    const size = getNodeSize(node);
+    renderedNodeSizeCache.set(node.id, size);
+    const el = drag.nodeEl || (drag.nodeEl = nodeDomMap.get(node.id) || world.querySelector(`.node[data-id="${CSS.escape(node.id)}"]`));
+    if (el) {
+      el.style.setProperty("--x", `${node.position.x}px`);
+      el.style.setProperty("--y", `${node.position.y}px`);
+      el.style.setProperty("--node-width", `${size.width}px`);
+      el.style.setProperty("--node-height", `${size.height}px`);
+    }
+    scheduleDragVisualUpdate();
     return;
   }
   if (drag.type === "compare-pan") {
@@ -5281,23 +5393,33 @@ viewport.addEventListener("pointermove", (event) => {
     if (!node) return;
     node.data.comparePanX = Math.round(drag.panX + (event.clientX - drag.startX) / state.view.zoom);
     node.data.comparePanY = Math.round(drag.panY + (event.clientY - drag.startY) / state.view.zoom);
-    saveState();
-    render();
+    const el = drag.nodeEl || (drag.nodeEl = nodeDomMap.get(node.id) || world.querySelector(`.node[data-id="${CSS.escape(node.id)}"]`));
+    el?.querySelectorAll(".comparison-image").forEach((imgEl) => {
+      imgEl.style.transform = `translate(${node.data.comparePanX}px, ${node.data.comparePanY}px)`;
+    });
     return;
   }
   if (drag.type === "compare-split") {
     const node = getNode(drag.id);
     if (!node) return;
-    node.data.split = clamp(((event.clientX - drag.stageLeft) / drag.stageWidth) * 100, 0, 100);
-    saveState();
-    render();
+    const split = clamp(((event.clientX - drag.stageLeft) / drag.stageWidth) * 100, 0, 100);
+    node.data.split = split;
+    const el = drag.nodeEl || (drag.nodeEl = nodeDomMap.get(node.id) || world.querySelector(`.node[data-id="${CSS.escape(node.id)}"]`));
+    if (el) {
+      el.querySelector(".comparison-overlay")?.style.setProperty("clip-path", `inset(0 ${100 - split}% 0 0)`);
+      const divider = el.querySelector(".comparison-divider");
+      if (divider) {
+        divider.style.left = `${split}%`;
+        divider.setAttribute("aria-valuenow", String(Math.round(split)));
+      }
+    }
     return;
   }
   const point = screenToWorld(event.clientX, event.clientY);
   if (!drag.nodeEls) {
     drag.nodeEls = new Map();
     drag.ids.forEach((id) => {
-      const el = world.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
+      const el = nodeDomMap.get(id) || world.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
       if (el) drag.nodeEls.set(id, el);
     });
   }
@@ -5924,14 +6046,16 @@ function syncNodeFieldControl(control) {
       node.data.duration = caps.defaultDuration || caps.durations[0];
     }
   }
-  saveState();
+  const isTextTypingField = ["content", "note", "prompt", "output"].includes(field);
+  if (isTextTypingField || field === "split") scheduleSaveState(240);
+  else saveState();
   if (field === "split" && node.type === "imageCompare") {
     const split = clamp(Number(value) || 50, 0, 100);
     nodeEl.querySelector(".comparison-overlay")?.style.setProperty("clip-path", `inset(0 ${100 - split}% 0 0)`);
     nodeEl.querySelector(".comparison-divider")?.style.setProperty("left", `${split}%`);
     return true;
   }
-  if (!["content", "note", "prompt", "output"].includes(field)) render();
+  if (!isTextTypingField) render();
   return true;
 }
 
@@ -6368,6 +6492,9 @@ if (desktopCanvas) {
   appShell.hidden = false;
   document.querySelector('button[data-action="theme"]')?.setAttribute("hidden", "");
   window.threesiWebCanvas = {
+    flushSave() {
+      flushScheduledSaveState();
+    },
     sync(context, workflow, focusId) {
       const modelsChanged = context.models !== desktopContext?.models || context.defaults !== desktopContext?.defaults || context.textModel !== desktopContext?.textModel || context.locale !== desktopContext?.locale;
       desktopContext = context;
@@ -6460,6 +6587,38 @@ if (desktopCanvas) {
     },
     async manageCanvas(payload = {}) {
       const op = String(payload.operation || "");
+      const resolveCanvasNode = (rawRef) => {
+        const ref = String(rawRef || "").trim();
+        if (!ref) return null;
+        const exact = getNode(ref);
+        if (exact) return exact;
+        const lower = ref.toLowerCase();
+        if (lower === "selected" || lower === "current" || ref === "当前选中" || ref === "选中节点") {
+          const selIds = [...selectedNodeIds];
+          for (let i = selIds.length - 1; i >= 0; i -= 1) {
+            const hit = getNode(selIds[i]);
+            if (hit) return hit;
+          }
+        }
+        for (let i = state.nodes.length - 1; i >= 0; i -= 1) {
+          const n = state.nodes[i];
+          const lbl = String(n.data?.label || "").trim().toLowerCase();
+          if (lbl && lbl === lower) return n;
+        }
+        for (let i = state.nodes.length - 1; i >= 0; i -= 1) {
+          const n = state.nodes[i];
+          const lbl = String(n.data?.label || "").trim().toLowerCase();
+          if (n.type.toLowerCase() === lower || (lbl && (lbl.includes(lower) || lower.includes(lbl)))) return n;
+        }
+        return null;
+      };
+      const listAvailableNodes = () => state.nodes.slice(-15).map((n) => ({
+        id: n.id,
+        type: n.type,
+        label: n.data?.label || n.type,
+        selected: selectedNodeIds.has(n.id),
+      }));
+
       if (op === "create_node") {
         const nodeType = String(payload.nodeType || "");
         if (!nodeSizes[nodeType]) return { ok: false, error: `不支持的画布节点类型：${nodeType}` };
@@ -6472,11 +6631,12 @@ if (desktopCanvas) {
           initData.url = await persistImageSource(initData.url);
         }
         const id = addNode(nodeType, pos, initData);
-        return { ok: true, nodeId: id, nodeType };
+        const created = getNode(id);
+        return { ok: true, nodeId: id, nodeType, label: created?.data?.label || nodeType };
       }
       if (op === "update_node") {
-        const node = getNode(payload.nodeId);
-        if (!node) return { ok: false, error: "未找到对应画布节点。" };
+        const node = resolveCanvasNode(payload.nodeId ?? payload.id ?? payload.targetId);
+        if (!node) return { ok: false, error: "未找到对应画布节点。", availableNodes: listAvailableNodes() };
         const patch = { ...(payload.data || {}) };
         if (typeof patch.url === "string" && patch.url.startsWith("data:")) {
           patch.url = await persistImageSource(patch.url);
@@ -6486,15 +6646,24 @@ if (desktopCanvas) {
         return { ok: true, nodeId: node.id };
       }
       if (op === "delete_node") {
-        const node = getNode(payload.nodeId);
-        if (!node) return { ok: false, error: "未找到要删除的画布节点。" };
+        const node = resolveCanvasNode(payload.nodeId ?? payload.id);
+        if (!node) return { ok: false, error: "未找到要删除的画布节点。", availableNodes: listAvailableNodes() };
         removeNode(node.id);
         return { ok: true, deletedId: node.id };
       }
       if (op === "connect_nodes") {
-        const src = getNode(payload.sourceId);
-        const dst = getNode(payload.targetId);
-        if (!src || !dst) return { ok: false, error: "连线的起点或终点节点不存在。" };
+        const rawSrc = payload.sourceId ?? payload.source ?? payload.from ?? payload.fromId ?? payload.sourceNodeId;
+        const rawDst = payload.targetId ?? payload.target ?? payload.to ?? payload.toId ?? payload.targetNodeId;
+        const src = resolveCanvasNode(rawSrc);
+        const dst = resolveCanvasNode(rawDst);
+        if (!src || !dst) {
+          return {
+            ok: false,
+            error: "连线的起点或终点节点不存在。",
+            missing: { source: !src ? rawSrc : undefined, target: !dst ? rawDst : undefined },
+            availableNodes: listAvailableNodes(),
+          };
+        }
         if (dst.type === "videoConfig" && src.type === "video" && getVideoNodeMode(dst) !== "omni_reference") {
           updateNode(dst.id, { videoMode: "omni_reference" });
         }
@@ -6505,27 +6674,33 @@ if (desktopCanvas) {
         return { ok: true, added, sourceId: src.id, targetId: dst.id, label: conn.label };
       }
       if (op === "disconnect_nodes") {
+        const src = resolveCanvasNode(payload.sourceId ?? payload.source ?? payload.from ?? payload.fromId);
+        const dst = resolveCanvasNode(payload.targetId ?? payload.target ?? payload.to ?? payload.toId);
+        const srcId = src?.id ?? payload.sourceId;
+        const dstId = dst?.id ?? payload.targetId;
         const before = state.edges.length;
-        state.edges = state.edges.filter((e) => !(e.source === payload.sourceId && e.target === payload.targetId));
-        if (payload.targetId) syncVideoConfigEdgeLabels(payload.targetId);
+        state.edges = state.edges.filter((e) => !(e.source === srcId && e.target === dstId));
+        if (dstId) syncVideoConfigEdgeLabels(dstId);
         saveState();
         render();
         return { ok: true, removed: before - state.edges.length };
       }
       if (op === "select_node") {
-        if (!payload.nodeId) { setSelectedNodes([]); return { ok: true }; }
-        if (!getNode(payload.nodeId)) return { ok: false, error: "节点不存在。" };
-        setSelectedNodes([payload.nodeId]);
+        const rawId = payload.nodeId ?? payload.id;
+        if (!rawId) { setSelectedNodes([]); return { ok: true }; }
+        const node = resolveCanvasNode(rawId);
+        if (!node) return { ok: false, error: "节点不存在。", availableNodes: listAvailableNodes() };
+        setSelectedNodes([node.id]);
         render();
-        return { ok: true, selectedId: payload.nodeId };
+        return { ok: true, selectedId: node.id };
       }
       if (op === "fit_view") {
         fitView();
         return { ok: true };
       }
       if (op === "run_node") {
-        const node = getNode(payload.nodeId);
-        if (!node) return { ok: false, error: "未找到要执行的画布节点。" };
+        const node = resolveCanvasNode(payload.nodeId ?? payload.id);
+        if (!node) return { ok: false, error: "未找到要执行的画布节点。", availableNodes: listAvailableNodes() };
         if (node.type === "imageConfig") { await generateImage(node.id); return { ok: true, nodeId: node.id }; }
         if (node.type === "videoConfig") { await generateVideo(node.id); return { ok: true, nodeId: node.id }; }
         if (node.type === "llmConfig") { await runLlmNode(node.id); return { ok: true, nodeId: node.id }; }

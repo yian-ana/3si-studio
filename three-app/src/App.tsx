@@ -6602,11 +6602,11 @@ export default function App() {
                   ? t('文字标注：点击视口添加文字 · 拖动 + 移动 · 标注会提交给 AI', 'Text Callout: Click viewport to place callout · Drag + to reposition · Submitted to AI')
                   : viewedCamera
                     ? viewedCamera.projectionMode === 'two-point'
-                      ? t('两点透视已锁定正角度转向 · 中键平移 · 滚轮推拉 · Shift 微调', '2-Point Perspective level locked · Middle-Drag Pan · Scroll Dolly · Shift Fine-Tune')
-                      : t('中键平移 · 滚轮推拉 · 右键转向 · Shift 微调 · P 透视图', 'Middle-Drag Pan · Scroll Dolly · Right-Drag Look · Shift Fine-Tune · P Free View')
+                      ? t('两点透视已锁定正角度转向 · WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉 · Shift 微调', '2-Point Perspective level locked · WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly · Shift Fine-Tune')
+                      : t('WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉 · 右键转向 · Shift 微调 · P 透视图', 'WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly · Right-Drag Look · Shift Fine-Tune · P Free View')
                     : editorView !== 'perspective'
                       ? t('中键平移 · 滚轮缩放 · C 进入相机', 'Middle-Drag Pan · Scroll Zoom · C Camera View')
-                      : t('中键平移 · Alt+中键环绕 · 滚轮缩放 · C 进入相机', 'Middle-Drag Pan · Alt+Middle Orbit · Scroll Zoom · C Camera View')}
+                      : t('WASD 漫游 · E/Q 升降 · 右键环视 · 中键平移 · 滚轮缩放 · C 进入相机', 'WASD Fly · E/Q Up/Down · Right-Drag Look · Middle-Drag Pan · Scroll Zoom · C Camera View')}
             </div>
             {cameraPlacement && <div className="workbench-float absolute bottom-12 left-3 z-30 flex items-center gap-2 rounded-md border px-3 py-2 text-xs" role="status">
               {cameraPlacement.position ? t('再点镜头朝向的位置', 'Now click the camera look-at target') : t('点击顶视图放置相机机身', 'Click in Top View to place camera body')}

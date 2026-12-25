@@ -1,6 +1,6 @@
 {
   "name": "3si-studio",
-  "version": "0.5.20",
+  "version": "0.5.21",
   "description": "3SI Studio - Real-time 3D Viewport & AI Rendering Workbench for Interior and Architectural Designers",
   "main": "apps/desktop/main.cjs",
   "type": "commonjs",

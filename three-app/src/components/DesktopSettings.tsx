@@ -222,22 +222,51 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
       section: `service-${purpose}` as const, id: `settings-service-${purpose}`,
       label: getPurposeLabel(purpose), category: t('服务', 'Providers'), keywords: '默认模型 选择模型 风格 default model',
     })),
-    { section: 'shortcuts', id: 'settings-shortcuts', label: t('键盘快捷键', 'Keyboard Shortcuts'), category: t('帮助', 'Help'), keywords: 'Enter Shift Esc WASD 相机 操作 shortcuts hotkeys' },
+    { section: 'shortcuts', id: 'settings-shortcuts', label: t('键盘快捷键', 'Keyboard Shortcuts'), category: t('帮助', 'Help'), keywords: 'Enter Shift Esc WASD QE 升降 相机 操作 shortcuts hotkeys' },
   ];
 
-  const shortcuts = [
-    [t('顶视图 / 前视图 / 左视图 / 透视图', 'Top / Front / Left / Perspective View'), 'T / F / L / P'],
-    [t('进入所选相机视图', 'Enter Selected Camera View'), 'C'],
-    [t('切换线框与材质或着色显示', 'Toggle Wireframe / Shaded Display'), 'F3'],
-    [t('显示或隐藏 SketchUp 模型边线', 'Toggle SketchUp Model Edges'), 'F4'],
-    [t('平移 / 推拉 / 转动渲染相机', 'Pan / Dolly / Orbit Camera'), t('中键拖动 / 滚轮 / 右键拖动', 'Middle-Drag / Wheel / Right-Drag')],
-    [t('微调相机移动', 'Fine Camera Movement'), t('Shift + 中键拖动或滚轮', 'Shift + Middle-Drag or Wheel')],
-    [t('在视口中移动相机', 'Fly Camera in Viewport'), t('按住鼠标右键 + W / A / S / D', 'Hold Right-Click + W / A / S / D')],
-    [t('取消放置相机', 'Cancel Camera Placement'), 'Esc'],
-    [t('发送助手消息', 'Send Agent Message'), 'Enter'],
-    [t('在助手输入框换行', 'New Line in Agent Input'), 'Shift + Enter'],
-    [t('关闭设置', 'Close Settings'), 'Esc'],
-  ];
+  const shortcutGroups = [
+    {
+      title: t('3D 视口与实时联动', '3D Viewport & Live Sync'),
+      items: [
+        [t('第一人称前后左右漫游', 'First-Person Forward/Back/Left/Right Fly'), 'W / A / S / D'],
+        [t('垂直上升 / 垂直下降视线高度', 'Elevate Up / Lower Down Vertically'), 'E / Q'],
+        [t('慢速精细漫游（0.2 倍速微调机位）', 'Slow Fine Camera Fly (0.2× speed)'), 'Shift + W/A/S/D/Q/E'],
+        [t('原地转动视角（两点透视下自动锁定防歪）', 'Look Around (Level-locked in 2-Point)'), t('按住鼠标右键拖动', 'Right-Drag')],
+        [t('平移 / 推拉相机', 'Pan / Dolly Camera'), t('中键拖动 / 滚轮', 'Middle-Drag / Wheel')],
+        [t('微调平移与推拉', 'Fine Pan & Dolly'), t('Shift + 中键拖动或滚轮', 'Shift + Middle-Drag or Wheel')],
+        [t('顶视图 / 前视图 / 左视图 / 透视图', 'Top / Front / Left / Perspective View'), 'T / F / L / P'],
+        [t('进入所选渲染相机视图', 'Enter Selected Camera View'), 'C'],
+        [t('切换线框与材质或白模着色显示', 'Toggle Wireframe / Shaded Display'), 'F3'],
+        [t('显示或隐藏 SketchUp 模型边线', 'Toggle SketchUp Model Edges'), 'F4'],
+        [t('材质区域多选 / 同编号追加标点', 'Multi-Select Surfaces / Add Pin Target'), t('Ctrl（或 Shift）+ 左键点击', 'Ctrl (or Shift) + Left-Click')],
+        [t('取消放置相机 / 关闭弹窗', 'Cancel Camera Placement / Close Dialog'), 'Esc'],
+      ],
+    },
+    {
+      title: t('无限画布', 'Infinite Canvas'),
+      items: [
+        [t('框选多个节点 / 平移画布', 'Marquee Select / Pan Canvas'), t('空白处左键拖动 / 鼠标中键拖动', 'Empty Left-Drag / Middle-Drag')],
+        [t('缩放画布', 'Zoom Canvas'), t('鼠标滚轮', 'Mouse Wheel')],
+        [t('全选画布所有节点', 'Select All Nodes'), 'Ctrl + A'],
+        [t('删除选中节点或选中的连线', 'Delete Selected Nodes or Wire'), 'Delete / Backspace'],
+        [t('快速复制节点', 'Quick Duplicate Node'), t('Shift + 左键点击节点', 'Shift + Left-Click Node')],
+        [t('将剪贴板图片直接粘贴进画布', 'Paste Clipboard Image onto Canvas'), 'Ctrl + V'],
+        [t('撤销上一步节点移动或调整', 'Undo Last Node Move / Resize'), 'Ctrl + Z'],
+        [t('快速断开连线', 'Quick Disconnect Wire'), t('双击连线', 'Double-Click Wire')],
+        [t('大图预览 / 长提示词大窗编辑', 'Full Image Preview / Expand Text Editor'), t('双击图片节点 / 双击文本节点', 'Double-Click Image / Text Node')],
+      ],
+    },
+    {
+      title: t('3SI Agent 助手', '3SI Agent'),
+      items: [
+        [t('发送助手消息', 'Send Agent Message'), 'Enter'],
+        [t('在助手输入框换行', 'New Line in Agent Input'), 'Shift + Enter'],
+        [t('唤起本地技能菜单', 'Open Skills Menu'), '@'],
+        [t('粘贴截图或复制的图片作为参考图', 'Paste Screenshot / Image as Reference'), 'Ctrl + V'],
+      ],
+    },
+  ] as const;
 
   const query = search.trim().toLowerCase();
   const commercialMode = Boolean(preferences?.commercialMode);
@@ -605,11 +634,21 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
             </>
           )}
           {section === 'shortcuts' && (
-            <dl id="settings-shortcuts" tabIndex={-1}>
-              {shortcuts.map(([label, keys]) => <div key={label} className="desktop-setting-row">
-                <dt>{label}</dt><dd><kbd className="desktop-shortcut">{keys}</kbd></dd>
-              </div>)}
-            </dl>
+            <div id="settings-shortcuts" tabIndex={-1}>
+              {shortcutGroups.map((group) => (
+                <div key={group.title}>
+                  <h3 className="desktop-setting-group">{group.title}</h3>
+                  <dl>
+                    {group.items.map(([label, keys]) => (
+                      <div key={label} className="desktop-setting-row">
+                        <dt>{label}</dt>
+                        <dd><kbd className="desktop-shortcut">{keys}</kbd></dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              ))}
+            </div>
           )}
           {preferences && (page === 'agent' || page === 'image-services') && (
             <div className="grid gap-3">

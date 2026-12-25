@@ -121,8 +121,11 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
     return { generate: availableModels(profiles, 'generate'), edit: availableModels(profiles, 'edit'), video: availableModels(profiles, 'video') };
   }, [extraProfiles, locale, preferences?.imageServices]);
   const sync = useCallback(() => {
-    const frame = frameRef.current?.contentWindow as (Window & { threesiWebCanvas?: DesktopCanvasApi & { sync: (context: CanvasContext, doc?: WebWorkflow, focusId?: string) => void } }) | null;
+    const frame = frameRef.current?.contentWindow as (Window & { threesiWebCanvas?: DesktopCanvasApi & { flushSave?: () => void; sync: (context: CanvasContext, doc?: WebWorkflow, focusId?: string) => void } }) | null;
     if (!frame?.threesiWebCanvas) return;
+    if (!visible) {
+      frame.threesiWebCanvas.flushSave?.();
+    }
     if (apiRef) {
       apiRef.current = Object.assign(frame.threesiWebCanvas, {
         getDocument: () => frameRef.current?.contentDocument ?? null,
