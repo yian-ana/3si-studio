@@ -19,6 +19,8 @@ import { tGlobal, useI18n } from '../lib/i18n';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { CameraFrame, CameraState, MaterialRegion, MirrorTone, RenderCamera, RenderInputImages, SceneObject, StructureGuideOptions, Vector3Tuple, ViewportAnnotations, ViewportAnnotationMode, ViewportBrushStroke, ViewportTextAnnotation } from '../types';
+import type { VisibleLivePin } from './DccLiveWorkspace';
+import { ViewportPinOverlay } from './ViewportPinOverlay';
 
 export interface MirrorSurfaceSpec {
   regions: MaterialRegion[];
@@ -54,6 +56,16 @@ interface Props {
   onPlaceCameraPoint: (position: Vector3Tuple) => void;
   onCameraChange: (camera: RenderCamera) => void;
   isMaterialBindingMode: boolean;
+  materialPins?: VisibleLivePin[];
+  onPlacePin?: (normX: number, normY: number, additive: boolean) => void;
+  onMovePinLabel?: (pinId: string, labelX: number, labelY: number) => void;
+  onMovePinGroupLabel?: (bindingId: string, labelX: number, labelY: number) => void;
+  onMovePinTarget?: (pinId: string, targetX: number, targetY: number) => void;
+  onSelectPin?: (bindingId: string) => void;
+  onRenamePin?: (bindingId: string, text: string) => void;
+  onMergePins?: (sourceBindingId: string, targetBindingId: string) => void;
+  onSplitPinGroup?: (bindingId: string) => void;
+  onDeletePin?: (bindingId: string) => void;
   selectedMaterialRegions: MaterialRegion[];
   mirrorSurfaces?: MirrorSurfaceSpec[];
   onMaterialRegionSelect: (region: MaterialRegion, additive: boolean) => void;
@@ -1958,6 +1970,16 @@ interface SceneProps {
   fit: SceneFit | null;
   isEnabled: boolean;
   isMaterialBindingMode: boolean;
+  materialPins?: VisibleLivePin[];
+  onPlacePin?: (normX: number, normY: number, additive: boolean) => void;
+  onMovePinLabel?: (pinId: string, labelX: number, labelY: number) => void;
+  onMovePinGroupLabel?: (bindingId: string, labelX: number, labelY: number) => void;
+  onMovePinTarget?: (pinId: string, targetX: number, targetY: number) => void;
+  onSelectPin?: (bindingId: string) => void;
+  onRenamePin?: (bindingId: string, text: string) => void;
+  onMergePins?: (sourceBindingId: string, targetBindingId: string) => void;
+  onSplitPinGroup?: (bindingId: string) => void;
+  onDeletePin?: (bindingId: string) => void;
   selectedMaterialRegions: MaterialRegion[];
   onBounds: (fit: SceneFit) => void;
   onCameraChange: (camera: RenderCamera) => void;
@@ -2066,6 +2088,16 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   onPlaceCameraPoint,
   onCameraChange,
   isMaterialBindingMode,
+  materialPins = [],
+  onPlacePin,
+  onMovePinLabel,
+  onMovePinGroupLabel,
+  onMovePinTarget,
+  onSelectPin,
+  onRenamePin,
+  onMergePins,
+  onSplitPinGroup,
+  onDeletePin,
   selectedMaterialRegions,
   mirrorSurfaces,
   onMaterialRegionSelect,
@@ -2104,6 +2136,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   const placementPress = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const activeStrokeId = useRef<string | null>(null);
   const activeTextDrag = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const activeTextTargetDrag = useRef<{ id: string } | null>(null);
   const [fit, setFit] = useState<SceneFit | null>(null);
   useEffect(() => { onModelReady?.(fit?.modelUrl ?? null); }, [fit, onModelReady]);
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
@@ -2992,8 +3025,8 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
             controlsRef={controlsRef}
             motionNearOverrideRef={motionNearOverrideRef}
             fit={fit}
-            isEnabled={!isGenerating && !isAnnotationMode}
-            isMaterialBindingMode={isMaterialBindingMode}
+            isEnabled={!isGenerating && !isAnnotationMode && !isMaterialBindingMode}
+            isMaterialBindingMode={false}
             selectedMaterialRegions={selectedMaterialRegions}
             onBounds={setFit}
             onCameraChange={onCameraChange}
@@ -3069,26 +3102,91 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
           );
         })}
       </svg>
+      {containerSize.width > 0 && containerSize.height > 0 && (() => {
+        const pinStageRect = getFrameRect(containerSize.width, containerSize.height, activeCamera?.frame ?? null);
+        return (
+          <ViewportPinOverlay
+            isMaterialBindingMode={isMaterialBindingMode}
+            interactiveBackdrop={isMaterialBindingMode && annotationMode === 'none'}
+            materialPins={materialPins}
+            style={{
+              left: pinStageRect.x,
+              top: pinStageRect.y,
+              width: pinStageRect.width,
+              height: pinStageRect.height,
+            }}
+            onPlacePin={onPlacePin}
+            onMovePinLabel={(pinId, lx, ly) => onMovePinLabel?.(pinId, lx, ly)}
+            onMovePinGroupLabel={onMovePinGroupLabel}
+            onMovePinTarget={(pinId, tx, ty) => onMovePinTarget?.(pinId, tx, ty)}
+            onSelectPin={onSelectPin}
+            onRenamePin={onRenamePin}
+            onMergePins={onMergePins}
+            onSplitPinGroup={onSplitPinGroup}
+            onDeletePin={onDeletePin}
+          />
+        );
+      })()}
       <div
         className={`absolute inset-0 z-30 ${annotationMode === 'text' ? 'cursor-text' : 'pointer-events-none'}`}
-        onClick={handleTextLayerClick}
+        onClick={annotationMode === 'text' ? handleTextLayerClick : undefined}
       >
+        {(annotationMode === 'text' || isMaterialBindingMode) && annotations.texts.map((item) => {
+          if (typeof item.targetX !== 'number' || typeof item.targetY !== 'number') return null;
+          const col = item.color || '#ef4444';
+          return (
+            <button
+              key={`text-target-${item.id}`}
+              type="button"
+              title={t('拖动箭头尖端以微调指向位置', 'Drag arrowhead tip to fine-tune aim')}
+              className="pointer-events-auto absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow transition hover:scale-125"
+              style={{
+                left: `${item.targetX * 100}%`,
+                top: `${item.targetY * 100}%`,
+                width: 11,
+                height: 11,
+                backgroundColor: col,
+                cursor: 'move',
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                activeTextTargetDrag.current = { id: item.id };
+              }}
+              onPointerMove={(e) => {
+                const drag = activeTextTargetDrag.current;
+                if (!drag || drag.id !== item.id) return;
+                const pt = annotationPointFromEvent(e);
+                if (!pt) return;
+                updateTextAnnotation(item.id, {
+                  targetX: clamp01(pt.x),
+                  targetY: clamp01(pt.y),
+                });
+              }}
+              onPointerUp={() => { activeTextTargetDrag.current = null; }}
+              onPointerCancel={() => { activeTextTargetDrag.current = null; }}
+            />
+          );
+        })}
         {annotations.texts.map((item) => {
           const col = item.color || '#ef4444';
+          const canEditText = annotationMode === 'text' || isMaterialBindingMode;
           const hasRemoteTarget = typeof item.targetX === 'number' && typeof item.targetY === 'number'
             && Math.hypot((item.targetX - (item.x + 0.04)) * containerSize.width, (item.targetY - (item.y + 0.02)) * containerSize.height) >= 24;
           return (
             <div
               key={item.id}
               className="group absolute flex flex-col items-center"
-              style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, pointerEvents: annotationMode === 'text' ? 'auto' : 'none' }}
+              style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, pointerEvents: canEditText ? 'auto' : 'none' }}
               onClick={(event) => event.stopPropagation()}
             >
               <div
                 className="relative flex items-center gap-1 rounded-md border border-white/35 px-2.5 py-1 shadow-lg backdrop-blur-[2px]"
                 style={{ backgroundColor: `color-mix(in srgb, ${col} 68%, transparent)` }}
               >
-                {annotationMode === 'text' && (
+                {canEditText && (
                   <button
                     type="button"
                     className="grid h-4 w-4 shrink-0 cursor-move place-items-center rounded bg-black/20 text-[10px] text-white/90 hover:bg-black/40"
@@ -3103,14 +3201,14 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
                 )}
                 <textarea
                   value={item.text}
-                  readOnly={annotationMode !== 'text'}
+                  readOnly={!canEditText}
                   onChange={(event) => updateTextAnnotation(item.id, { text: event.target.value })}
                   className="min-h-[1.3em] min-w-[4.5em] resize-none bg-transparent font-semibold leading-snug text-white outline-none placeholder:text-white/70"
                   style={{ fontSize: item.fontSize, width: `${Math.max(5, Math.max(...item.text.split('\n').map(l => l.length)) + 2)}em` }}
                   rows={Math.max(1, item.text.split('\n').length)}
                   onPointerDown={(event) => event.stopPropagation()}
                 />
-                {annotationMode === 'text' && (
+                {canEditText && (
                   <button
                     type="button"
                     className="absolute -right-2 -top-2 grid h-4 w-4 place-items-center rounded-full bg-zinc-900/90 text-[10px] text-white shadow hover:bg-red-500"

@@ -1425,13 +1425,13 @@ export default function App() {
   const viewedCamera = useMemo(() => cameras.find((camera) => camera.id === viewedCameraId) ?? null, [cameras, viewedCameraId]);
   const activeAspectPresets = useLegacyGptFrame ? gptAspectPresets : officialGoogleRender
     ? geminiAspectPresets.filter(preset => !['16:10', '2:1', '5:3'].includes(preset)) : geminiAspectPresets;
-  const activeMaterialBindings = useMemo(
-    () => materialBindings.filter((binding) => !binding.hidden),
-    [materialBindings],
-  );
   const isAnnotationForActiveCamera = useCallback(
     (item: { cameraId?: string }) => !item.cameraId || !viewedCameraId || item.cameraId === viewedCameraId,
     [viewedCameraId],
+  );
+  const activeMaterialBindings = useMemo(
+    () => materialBindings.filter((binding) => !binding.hidden && isAnnotationForActiveCamera(binding)),
+    [isAnnotationForActiveCamera, materialBindings],
   );
   const currentCameraAnnotations = useMemo<ViewportAnnotations>(() => ({
     strokes: viewportAnnotations.strokes.filter(isAnnotationForActiveCamera),
@@ -1475,8 +1475,8 @@ export default function App() {
     }));
   }, [allCurrentCameraAnnotationsHidden, isAnnotationForActiveCamera]);
   const visibleMaterialBindings = useMemo(
-    () => materialBindings.filter((binding) => binding.category === activeMaterialCategory),
-    [activeMaterialCategory, materialBindings],
+    () => materialBindings.filter((binding) => binding.category === activeMaterialCategory && isAnnotationForActiveCamera(binding)),
+    [activeMaterialCategory, isAnnotationForActiveCamera, materialBindings],
   );
   const imageHistory = useMemo(() => history.filter((item) => Boolean(item.generatedImage)), [history]);
   const latestImageHistoryItem = imageHistory[0] ?? null;
@@ -2462,8 +2462,39 @@ export default function App() {
         ...(!dccLiveActive && structureGuides.normal ? { normal: true } : {}),
         ...(structureGuides.lineart ? { lineart: true } : {}),
       };
+    const textOnlyPinLines = latestMaterialBindings
+      .filter((binding) => !binding.referenceImage && binding.regions.some((r) => r.meshPath.startsWith('dcc-pin:')))
+      .map((binding, idx) => {
+        const namePart = (binding.objectName ?? '').trim();
+        const instPart = (binding.instruction ?? '').trim();
+        const note = namePart && instPart && namePart !== instPart
+          ? `${namePart}（${instPart}）`
+          : (instPart || namePart);
+        if (!note) return '';
+        const pinNumber = binding.pinNumber ?? pinNumberByBindingId.get(binding.id) ?? (idx + 1);
+        const pinRegions = binding.regions.filter((r) => r.meshPath.startsWith('dcc-pin:'));
+        const fallbackAnchor = pinRegions
+          .map((r) => {
+            const nx = r.pinX ?? 0.5;
+            const ny = r.pinY ?? 0.5;
+            const h = nx < 0.33 ? '画面左侧' : nx > 0.67 ? '画面右侧' : '画面中央';
+            const v = ny < 0.33 ? '上部区域' : ny > 0.67 ? '下部区域' : '中部区域';
+            return `${h}·${v}`;
+          })
+          .filter((v, i, arr) => arr.indexOf(v) === i)
+          .join('、');
+        const anchor = binding.spatialAnchor || fallbackAnchor;
+        return `${formatCircledNumber(pinNumber)}${anchor ? `（${anchor}）` : ''}：${note}`;
+      })
+      .filter(Boolean);
+    const effectivePrompt = textOnlyPinLines.length > 0
+      ? [
+        prompt.trim(),
+        `画面编号标注要求（请严格按构图参考图中红色编号虚线箭头所指位置执行，且最终成图中务必去除所有红色编号标签与虚线箭头）：\n${textOnlyPinLines.map((line) => `- ${line}`).join('\n')}`,
+      ].filter(Boolean).join('\n\n')
+      : prompt;
     return {
-      prompt,
+      prompt: effectivePrompt,
       promptMode,
       model: renderModel,
       ...(desktop ? { renderProvider } : {}),
@@ -2857,6 +2888,8 @@ export default function App() {
           const resolvedPinBindings: MaterialBinding[] = [];
           let fallbackSeq = 0;
           for (const binding of pinBindings) {
+            const hasContent = Boolean(binding.referenceImage || binding.objectName?.trim() || binding.instruction?.trim());
+            if (!hasContent) continue;
             fallbackSeq += 1;
             const pinSeq = pinNumberByBindingId.get(binding.id) ?? fallbackSeq;
             const anchors: string[] = [];
@@ -2900,17 +2933,61 @@ export default function App() {
           };
         } else {
           if (!viewport) throw new Error(t('无法捕获渲染相机画面。', 'Unable to capture render camera viewport.'));
-          inputs = viewport.captureRenderInputs(structureGuides);
-          if (!inputs.referenceImage) throw new Error(t('无法捕获渲染相机画面。', 'Unable to capture render camera viewport.'));
+          const capturedInputs = viewport.captureRenderInputs(structureGuides);
+          if (!capturedInputs.referenceImage) throw new Error(t('无法捕获渲染相机画面。', 'Unable to capture render camera viewport.'));
+          const pinBindings3d = activeMaterialBindings.filter((b) => b.regions.some((r) => r.meshPath.startsWith('dcc-pin:')));
+          const meshBindings3d = activeMaterialBindings.filter((b) => !b.regions.some((r) => r.meshPath.startsWith('dcc-pin:')));
           const refreshedMap = new Map<string, string>();
-          for (const binding of activeMaterialBindings) {
+          for (const binding of meshBindings3d) {
             refreshedMap.set(binding.id, viewport.captureMaterialMask(binding.regions));
           }
-          latestMaterialBindings = activeMaterialBindings.map((binding) => ({
-            ...binding,
-            maskImage: refreshedMap.get(binding.id) ?? binding.maskImage,
-          }));
-          setMaterialBindings((prev) => prev.map((b) => (refreshedMap.has(b.id) ? { ...b, maskImage: refreshedMap.get(b.id)! } : b)));
+          if (refreshedMap.size > 0) {
+            setMaterialBindings((prev) => prev.map((b) => (refreshedMap.has(b.id) ? { ...b, maskImage: refreshedMap.get(b.id)! } : b)));
+          }
+          const pinsToBake3d: LiveMaterialPin[] = [];
+          const resolvedPinBindings3d: MaterialBinding[] = [];
+          let fallbackSeq3d = 0;
+          for (const binding of pinBindings3d) {
+            const hasContent = Boolean(binding.referenceImage || binding.objectName?.trim() || binding.instruction?.trim());
+            if (!hasContent) continue;
+            fallbackSeq3d += 1;
+            const pinSeq = pinNumberByBindingId.get(binding.id) ?? fallbackSeq3d;
+            const anchors: string[] = [];
+            for (const region of binding.regions) {
+              if (!region.meshPath.startsWith('dcc-pin:')) continue;
+              const rx = region.pinX ?? 0.5;
+              const ry = region.pinY ?? 0.5;
+              pinsToBake3d.push({
+                number: pinSeq,
+                targetX: rx,
+                targetY: ry,
+                labelX: region.pinLabelX ?? Math.min(0.92, Math.max(0.02, rx - 0.02)),
+                labelY: region.pinLabelY ?? Math.max(0.03, ry - 0.08),
+              });
+              const anchor = await describeSpatialAnchor(rx, ry, capturedInputs.depthImage);
+              if (anchor && !anchors.includes(anchor)) anchors.push(anchor);
+            }
+            resolvedPinBindings3d.push({
+              ...binding,
+              pinNumber: pinSeq,
+              spatialAnchor: anchors.join('、') || undefined,
+              maskImage: '',
+            });
+          }
+          const referenceWithPins3d = pinsToBake3d.length > 0
+            ? await bakeMaterialPinsOnLiveImage(capturedInputs.referenceImage, pinsToBake3d, { x: 0, y: 0, w: 1, h: 1 })
+            : capturedInputs.referenceImage;
+          inputs = {
+            ...capturedInputs,
+            referenceImage: referenceWithPins3d,
+          };
+          latestMaterialBindings = [
+            ...resolvedPinBindings3d,
+            ...meshBindings3d.map((binding) => ({
+              ...binding,
+              maskImage: refreshedMap.get(binding.id) ?? binding.maskImage,
+            })),
+          ];
         }
       }
       const baseRequest = buildGenerationRequestPayload(inputs ?? {}, latestMaterialBindings, { camera });
@@ -3874,31 +3951,8 @@ export default function App() {
     setRegionDialogBindingId((prev) => (prev === bindingId ? null : prev));
   };
 
-  const handleDccLiveImageClick = (event: React.MouseEvent<HTMLImageElement>) => {
-    if (!isMaterialBindingMode || !dccLiveFrame) return;
-    const img = event.currentTarget;
-    const rect = img.getBoundingClientRect();
-    if (!rect.width || !rect.height || !img.naturalWidth || !img.naturalHeight) return;
-
-    const imgAspect = img.naturalWidth / img.naturalHeight;
-    const boxAspect = rect.width / rect.height;
-    let drawW = rect.width;
-    let drawH = rect.height;
-    let offsetX = 0;
-    let offsetY = 0;
-
-    if (boxAspect > imgAspect) {
-      drawH = rect.height;
-      drawW = rect.height * imgAspect;
-      offsetX = (rect.width - drawW) / 2;
-    } else {
-      drawW = rect.width;
-      drawH = rect.width / imgAspect;
-      offsetY = (rect.height - drawH) / 2;
-    }
-
-    const normX = (event.clientX - rect.left - offsetX) / drawW;
-    const normY = (event.clientY - rect.top - offsetY) / drawH;
+  const placeViewportPin = (normX: number, normY: number, additive = false) => {
+    if (!isMaterialBindingMode) return;
     if (normX < 0 || normX > 1 || normY < 0 || normY > 1) return;
 
     const h = normX < 0.33 ? t('左侧', 'Left') : normX > 0.67 ? t('右侧', 'Right') : t('中央', 'Center');
@@ -3912,7 +3966,6 @@ export default function App() {
       pinLabelX: Math.min(0.9, Math.max(0.02, normX - 0.02)),
       pinLabelY: Math.max(0.03, normY - 0.08),
     };
-    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
     if (additive && highlightedBindingId) {
       const target = materialBindings.find((b) => b.id === highlightedBindingId && b.regions.some((r) => r.meshPath.startsWith('dcc-pin:')));
       if (target) {
@@ -3941,6 +3994,34 @@ export default function App() {
     setMaterialBindings((items) => [...items, newBinding]);
     setSelectedMaterialRegions([]);
     setHighlightedBindingId(newId);
+  };
+
+  const handleDccLiveImageClick = (event: React.MouseEvent<HTMLImageElement>) => {
+    if (!isMaterialBindingMode || !dccLiveFrame) return;
+    const img = event.currentTarget;
+    const rect = img.getBoundingClientRect();
+    if (!rect.width || !rect.height || !img.naturalWidth || !img.naturalHeight) return;
+
+    const imgAspect = img.naturalWidth / img.naturalHeight;
+    const boxAspect = rect.width / rect.height;
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (boxAspect > imgAspect) {
+      drawH = rect.height;
+      drawW = rect.height * imgAspect;
+      offsetX = (rect.width - drawW) / 2;
+    } else {
+      drawW = rect.width;
+      drawH = rect.width / imgAspect;
+      offsetY = (rect.height - drawH) / 2;
+    }
+
+    const normX = (event.clientX - rect.left - offsetX) / drawW;
+    const normY = (event.clientY - rect.top - offsetY) / drawH;
+    placeViewportPin(normX, normY, event.ctrlKey || event.metaKey || event.shiftKey);
   };
 
   const handleMoveLivePinLabel = (pinId: string, labelX: number, labelY: number) => {
@@ -3985,7 +4066,7 @@ export default function App() {
 
   const handleClearLivePins = () => {
     setSelectedMaterialRegions((regions) => regions.filter((r) => !r.meshPath.startsWith('dcc-pin:')));
-    setMaterialBindings((items) => items.filter((b) => !b.regions.some((r) => r.meshPath.startsWith('dcc-pin:'))));
+    setMaterialBindings((items) => items.filter((b) => !(isAnnotationForActiveCamera(b) && b.regions.some((r) => r.meshPath.startsWith('dcc-pin:')))));
     setHighlightedBindingId(null);
     setDccCameraChangedNotice(false);
   };
@@ -5042,7 +5123,7 @@ export default function App() {
           providers,
           hint: onlineProviders.length
             ? undefined
-            : t('当前没有在线连接的建模软件。请先打开 SketchUp / Blender / 3ds Max（如首次使用或刚升级，请在「公社 → 连接器」点一次「一键安装/更新插件」并重启软件；3ds Max 需打开顶部菜单 3SI → 实时视口联动面板）。', 'No modeling software is currently connected. Install/update plugins in Community -> Connectors and launch SketchUp / Blender / 3ds Max.'),
+            : t('当前没有在线连接的建模软件。请先打开 SketchUp / Blender / 3ds Max（如首次使用或刚升级，请在「设置 → 通用 → 建模软件插件」点一次「一键安装插件」并重启软件；3ds Max 需打开顶部菜单 3SI → 实时视口联动面板）。', 'No modeling software is currently connected. Install/update plugins in Settings -> General -> 3D Software Plugins and launch SketchUp / Blender / 3ds Max.'),
         };
       }
       let provider = typeof args.provider === 'string' ? args.provider.trim().toLowerCase() : '';
@@ -5050,7 +5131,7 @@ export default function App() {
         const st = await fetchDccStatus();
         const firstOnline = (st.providers ?? []).find((p) => p.online);
         if (!firstOnline) {
-          throw new Error(t('未检测到在线的 SketchUp / Blender / 3ds Max，请先在「公社 → 连接器」安装/更新插件并打开软件。', 'No online SketchUp / Blender / 3ds Max detected. Open Community -> Connectors first.'));
+          throw new Error(t('未检测到在线的 SketchUp / Blender / 3ds Max，请先在「设置 → 通用 → 建模软件插件」安装插件并打开软件。', 'No online SketchUp / Blender / 3ds Max detected. Install plugins in Settings -> General -> 3D Software Plugins first.'));
         }
         provider = firstOnline.provider;
       }
@@ -6209,6 +6290,16 @@ export default function App() {
               onPlaceCameraPoint={placeCameraPoint}
               onCameraChange={updateCamera}
               isMaterialBindingMode={isMaterialBindingMode}
+              materialPins={!dccLiveActive ? visibleLivePins : []}
+              onPlacePin={placeViewportPin}
+              onMovePinLabel={handleMoveLivePinLabel}
+              onMovePinGroupLabel={handleMoveLivePinGroupLabel}
+              onMovePinTarget={handleMoveLivePinTarget}
+              onSelectPin={handleSelectLivePin}
+              onRenamePin={handleRenameLivePin}
+              onMergePins={mergeMaterialBindingInto}
+              onSplitPinGroup={handleSplitLivePinGroup}
+              onDeletePin={handleDeleteLivePin}
               selectedMaterialRegions={highlightedBinding?.regions ?? selectedMaterialRegions}
               mirrorSurfaces={mirrorSurfaces}
               onMaterialRegionSelect={handleMaterialRegionSelect}
@@ -6338,41 +6429,35 @@ export default function App() {
                 <Brush size={15} />
               </button>
               <button
-                className={`viewport-button ${annotationMode === 'text' ? 'viewport-button-active' : ''}`}
-                title={t('文字与灯光标注', 'Text & Lighting Callout')}
-                aria-pressed={annotationMode === 'text'}
+                className={`viewport-button ${isMaterialBindingMode ? 'viewport-button-active' : ''}`}
+                title={isMaterialBindingMode
+                  ? t('退出标注模式', 'Exit Callout & Pinning')
+                  : t('标注与材质标点（点击画面打标写文字或绑材质，拖动靠近可合并）', 'Callout & Material Pinning (Click to place, type note or bind material, drag close to merge)')}
+                aria-pressed={isMaterialBindingMode}
                 onClick={() => {
-                  setIsMaterialBindingMode(false);
-                  setSelectedMaterialRegions([]);
-                  setAnnotationMode((mode) => (mode === 'text' ? 'none' : 'text'));
+                  setAnnotationMode('none');
+                  if (!isMaterialBindingMode && !dccLiveActive && !viewedCameraId && cameras.length > 0) {
+                    const targetCam = selectedCamera ?? cameras[0];
+                    if (targetCam) viewCamera(targetCam.id);
+                  }
+                  if (isMaterialBindingMode) setSelectedMaterialRegions([]);
+                  setIsMaterialBindingMode(!isMaterialBindingMode);
                 }}
               >
-                <Type size={15} />
+                <MapPin size={15} />
               </button>
               {(currentCameraAnnotations.strokes.length > 0 || currentCameraAnnotations.texts.length > 0) && (
                 <button
                   type="button"
                   className={`viewport-button ${allCurrentCameraAnnotationsHidden ? '' : 'viewport-button-active'}`}
                   title={allCurrentCameraAnnotationsHidden
-                    ? t('显示当前相机标注（恢复参与出图）', 'Show annotations for this camera')
-                    : t('隐藏当前相机标注（不删除、不参与本次出图）', 'Hide annotations without deleting (excluded from render)')}
+                    ? t('显示当前相机画笔与灯光标注（恢复参与出图）', 'Show brush & lighting annotations for this camera')
+                    : t('隐藏当前相机画笔与灯光标注（不删除、不参与本次出图）', 'Hide brush & lighting annotations without deleting (excluded from render)')}
                   onClick={toggleCurrentCameraAnnotationsHidden}
                 >
                   {allCurrentCameraAnnotationsHidden ? <EyeOff size={15} /> : <Eye size={15} />}
                 </button>
               )}
-              <button
-                className={`viewport-button ${isMaterialBindingMode ? 'viewport-button-active' : ''}`}
-                title={t('材质面绑定', 'Surface Material Binding')}
-                aria-pressed={isMaterialBindingMode}
-                onClick={() => {
-                  setAnnotationMode('none');
-                  if (isMaterialBindingMode) setSelectedMaterialRegions([]);
-                  setIsMaterialBindingMode(!isMaterialBindingMode);
-                }}
-              >
-                <Layers size={15} />
-              </button>
               {desktop && (
                 <>
                   <div className="mx-0.5 h-4 w-px bg-current opacity-15" />
@@ -6444,69 +6529,18 @@ export default function App() {
 
             {isMaterialBindingMode && (
               <div className="absolute left-3 top-14 z-50 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-2 workbench-float rounded-md border px-2.5 py-2 text-xs shadow-lg">
-                {dccLiveActive
-                  ? <MapPin size={14} className="text-red-500" />
-                  : <Layers size={14} style={{ color: 'var(--desktop-text, #fafafa)' }} />}
-                {selectedMaterialRegions.length > 0 ? (
-                  <>
-                    {dccLiveActive ? (
-                      <span className="inline-flex items-center gap-1.5 font-medium">
-                        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded bg-red-500/80 px-1 text-[10px] font-bold text-white">
-                          {formatCircledNumber(pinNumberByBindingId.size + 1)}
-                        </span>
-                        {t(`待配材质（${selectedMaterialRegions.length} 处）`, `Pending Material (${selectedMaterialRegions.length} pin${selectedMaterialRegions.length > 1 ? 's' : ''})`)}
-                      </span>
-                    ) : (
-                      <span title={selectedMaterialRegions.map((region) => region.label).join(t('、', ', '))}>
-                        {t(`已选 ${selectedMaterialRegions.length} 个区域`, `${selectedMaterialRegions.length} region${selectedMaterialRegions.length > 1 ? 's' : ''} selected`)}
-                      </span>
-                    )}
-                    {!dccLiveActive && (
-                      <button type="button" className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground}
-                        title={t('将整个模型中共用所选材质的区域加入选择', 'Select all surfaces in the scene sharing this material')}
-                        onClick={() => setSelectedMaterialRegions(regions => viewportRef.current?.expandMaterialSelection(regions) ?? regions)}>
-                        {t('选择相同材质', 'Select Same Material')}
-                      </button>
-                    )}
-                    <button className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => void pasteMaterialReferenceFromClipboard()}>
-                      <ClipboardPaste size={13} />{t('粘贴材质', 'Paste Texture')}
-                    </button>
-                    <button className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => materialReferenceInputRef.current?.click()}>
-                      <Upload size={13} />{t('上传材质', 'Upload Texture')}
-                    </button>
-                    {desktop && (
-                      <button type="button" className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => setLibraryPickerMode('material')}>
-                        {t('资源库材质', 'From Library')}
-                      </button>
-                    )}
-                    <button type="button" className="secondary-button h-7 px-2 text-[11px]" disabled={isRemovingMaterialBackground} onClick={() => bindSolidColorMaterial()}>
-                      {t('纯色材质', 'Solid Color')}
-                    </button>
-                    {!dccLiveActive && (
-                      <button
-                        type="button"
-                        className="secondary-button h-7 px-2 text-[11px]"
-                        disabled={isRemovingMaterialBackground}
-                        title={t('将该表面设为物理平面镜，仅在预览控制图与渲染上传给 AI 时按需渲染真实镜面反射（日常浏览零卡顿）', 'Mark surface as planar mirror — renders accurate reflection on demand during Preview Control Maps and AI Render (zero viewport lag)')}
-                        onClick={() => bindMirrorMaterial('silver')}
-                      >
-                        {t('设为镜面', 'Set as Mirror')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="viewport-button h-7 w-7"
-                      title={t('清空选择', 'Clear Selection')}
-                      disabled={isRemovingMaterialBackground}
-                      onClick={() => setSelectedMaterialRegions([])}
-                    >
-                      <X size={13} />
-                    </button>
-                  </>
-                ) : (
-                  <span>{dccLiveActive
-                    ? t('点击画面打标（可输入文字或绑材质）· 拖动标注靠近其他标注可合并，合并后可一键拆分', 'Click viewport to place callout (type note or bind material) · Drag close to another callout to merge, or split anytime')
-                    : t('点击选择区域，按住 Ctrl 可多选', 'Click surface to select · Hold Ctrl for multi-select')}</span>
+                <MapPin size={14} className="text-red-500" />
+                <span>
+                  {t('点击画面打标（可输入文字或绑材质）· 拖动标注靠近其他标注可合并，合并后可一键拆分', 'Click viewport to place callout (type note or bind material) · Drag close to another callout to merge, or split anytime')}
+                </span>
+                {visibleLivePins.length > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button h-7 px-2 text-[11px] text-red-300"
+                    onClick={handleClearLivePins}
+                  >
+                    <Trash2 size={12} />{t('清空标注', 'Clear Callouts')}
+                  </button>
                 )}
               </div>
             )}
@@ -6749,7 +6783,22 @@ export default function App() {
                       onClick={async () => {
                         try {
                           const images = viewportRef.current?.captureRenderInputs({ depth: true, normal: true, lineart: true, colorBlocks: true });
-                          if (images) setGuidePreview(images);
+                          if (images) {
+                            const pinsToBake: LiveMaterialPin[] = visibleLivePins.map((p) => ({
+                              number: p.number,
+                              targetX: p.targetX,
+                              targetY: p.targetY,
+                              labelX: p.labelX,
+                              labelY: p.labelY,
+                            }));
+                            const referenceWithPins = images.referenceImage && pinsToBake.length > 0
+                              ? await bakeMaterialPinsOnLiveImage(images.referenceImage, pinsToBake, { x: 0, y: 0, w: 1, h: 1 })
+                              : images.referenceImage;
+                            setGuidePreview({
+                              ...images,
+                              ...(referenceWithPins ? { referenceImage: referenceWithPins } : {}),
+                            });
+                          }
                         } catch (err) {
                           setError(err instanceof Error ? tr(err.message) : t('控制图生成失败。', 'Failed to capture control maps.'));
                         }
@@ -7236,9 +7285,7 @@ export default function App() {
             <div className="flex min-h-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {visibleMaterialBindings.length === 0 ? (
                 <div className="flex h-full w-full items-center justify-center rounded-md border border-dashed border-white/10 text-xs" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                  {dccLiveActive
-                    ? t(`点击左上角定位图标，在画面打点绑定${materialCategoryLabel(activeMaterialCategory)}贴图或纯色`, `Click the Pin icon at top-left to drop pins on the viewport and bind ${materialCategoryLabel(activeMaterialCategory)} textures or colors`)
-                    : t(`开启材质面绑定，点击模型表面并绑定${materialCategoryLabel(activeMaterialCategory)}参考图`, `Enable Surface Material Binding at top-left, click a mesh surface, and assign an ${materialCategoryLabel(activeMaterialCategory)} texture`)}
+                  {t(`点击左上角定位图标，在画面打标写文字或绑定${materialCategoryLabel(activeMaterialCategory)}贴图 / 纯色`, `Click the Pin icon at top-left to place callouts, type notes, or bind ${materialCategoryLabel(activeMaterialCategory)} textures / colors`)}
                 </div>
               ) : (
                 visibleMaterialBindings.map((binding, idx) => {

@@ -52,7 +52,6 @@ export function DesktopProjects({
   activeTab: controlledTab, onTabChange,
 }: Props) {
   const { t, tr } = useI18n();
-  const picker = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [internalTab, setInternalTab] = useState<HomeTab>('projects');
   const activeTab = controlledTab ?? internalTab;
@@ -525,22 +524,11 @@ export function DesktopProjects({
           )}
           {activeTab === 'projects' && (
             <div className="mx-auto max-w-6xl px-10 py-10">
-              <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+              <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h1 className="text-[26px] font-semibold tracking-tight text-white">{t('项目', 'Projects')}</h1>
-                  <p className="mt-1 text-sm text-zinc-400">{t('拖入 .skp 模型即可直接新建并打开渲染工作台', 'Drop a .skp model anywhere to create a project and launch the workspace')}</p>
                 </div>
                 <div className="flex gap-2.5">
-                  <button type="button" className="secondary-button" disabled={busy || loading} onClick={() => void perform(onOpenFromDisk)}>{t('打开项目文件', 'Open Project File')}</button>
-                  {onImportSkp && (
-                    <>
-                      <input ref={picker} type="file" accept=".skp" hidden onChange={(event) => {
-                        if (event.target.files?.length) prepareImport(event.target.files);
-                        event.target.value = '';
-                      }} />
-                      <button type="button" className="secondary-button" disabled={busy || loading} title={t('也可以将一个 SKP 文件拖入项目库', 'You can also drag & drop a .skp file here')} onClick={() => picker.current?.click()}>{t('导入 SKP', 'Import SKP')}</button>
-                    </>
-                  )}
                   <button type="button" className="primary-button" disabled={busy || loading} onClick={() => {
                     setName(''); setLocation(null); setImportFile(null); setEditor('new');
                   }}><Plus size={16} /> {t('新建项目', 'New Project')}</button>
@@ -590,9 +578,7 @@ export function DesktopProjects({
                 <p className="rounded-xl border border-dashed border-white/15 p-12 text-center text-sm text-zinc-400">
                   {searchQuery.trim()
                     ? t('没有匹配的项目，请尝试其他关键词。', 'No matching projects found.')
-                    : onImportSkp
-                      ? t('项目库为空。将一个 .skp 文件拖到这里，或点击右上角「导入 SKP」。', 'No projects yet. Drop a .skp file here or click "Import SKP" above.')
-                      : t('项目库为空。点击右上角「新建项目」开始。', 'No projects yet. Click "New Project" above to get started.')}
+                    : t('项目库为空。点击右上角「新建项目」开始。', 'No projects yet. Click "New Project" above to get started.')}
                 </p>
               )}
               <div className="grid grid-cols-3 gap-5">
