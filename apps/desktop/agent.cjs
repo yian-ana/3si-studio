@@ -1,7 +1,15 @@
+const { randomUUID } = require('node:crypto');
+
 const tools = [
   { type: 'function', function: {
-    name: 'read_project', description: '读取当前项目、提示词、当前相机和材质组摘要。',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    name: 'read_project', description: '读取当前项目、提示词、当前相机和材质组摘要；如需查看当前 3SI 3D/实时联动视口画面，传 captureViewport=true 即可将最新视口画面送入视觉上下文。',
+    parameters: {
+      type: 'object',
+      properties: {
+        captureViewport: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
   } },
   { type: 'function', function: {
     name: 'set_prompt', description: '配置右侧 3SI Render 渲染面板：写入渲染提示词(prompt)、切换自动提示词开关(promptMode: auto/manual)、切换生成模式(generationMode: normal_render首张效果图 / same_space_angles同空间换角度 / same_style_spaces同风格换空间)、开关结构图(structureGuides: depth/normal/lineart/colorBlocks)、设置或清除空间风格参考图及风格强度(styleReferenceChatImageIndex / styleReferenceLibraryKeyword / styleReferenceWeight / clearStyleReference)、输出清晰度(finalImageSize: 1K/2K/4K)、视口显示模式(displayMode: textured/shaded/wireframe)与边线开关(showModelEdges)。',
@@ -387,9 +395,9 @@ const tools = [
       properties: {
         action: { type: 'string', enum: ['status', 'launch', 'scene_info', 'run_script', 'capture_viewport'] },
         provider: { type: 'string', enum: ['sketchup', 'blender', '3ds-max'] },
-        filePath: { type: 'string', maxLength: 500 },
-        script: { type: 'string', maxLength: 30000 },
-        description: { type: 'string', maxLength: 80 },
+        filePath: { type: 'string' },
+        script: { type: 'string' },
+        description: { type: 'string' },
         autoCapture: { type: 'boolean' },
       },
       required: ['action'],
@@ -398,14 +406,18 @@ const tools = [
   } },
   { type: 'function', function: {
     name: 'local_read',
-    description: '读取本机文件与多模态看照片能力：① action="list_dir" 列出目录内容；② action="read_file" 读取本地文本/脚本/配置；③ action="contact_sheet" 自动将文件夹内几十至上百张现场/家具照片生成 5×5 带 001..025 编号的缩略图拼版送入你的视觉（支持 page 分页，一次看 25 张）；④ action="inspect_images" 传入 1~6 张本地图片完整路径(paths)直接调取高清原图仔细观察细节。',
+    description: '读取本机文件与多模态看照片能力：① action="list_dir" 列出目录内容（支持 offset / limit 分页）；② action="read_file" 分段读取任意大小本地文本/脚本/DXF/配置（默认返回前 800 行及 totalLines，大文件可传 startLine / endLine 翻页读取）；③ action="contact_sheet" 自动将文件夹内海量照片生成 5×5 带 001..025 编号的缩略图拼版送入视觉（支持 page 分页，每页 25 张）；④ action="inspect_images" 传入 1~6 张本地图片完整路径(paths)调取高清原图观察细节。',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list_dir', 'read_file', 'contact_sheet', 'inspect_images'] },
-        path: { type: 'string', maxLength: 500 },
-        paths: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 500 } },
-        page: { type: 'integer', minimum: 1, maximum: 20 },
+        path: { type: 'string' },
+        paths: { type: 'array', maxItems: 6, items: { type: 'string' } },
+        page: { type: 'integer', minimum: 1 },
+        startLine: { type: 'integer', minimum: 1 },
+        endLine: { type: 'integer', minimum: 1 },
+        offset: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1 },
       },
       required: ['action'],
       additionalProperties: false,
@@ -413,12 +425,13 @@ const tools = [
   } },
   { type: 'function', function: {
     name: 'local_write',
-    description: '在本机项目工作目录创建或修改文本文件、脚本、Markdown 说明或配置（禁止写入系统盘受保护目录）。',
+    description: '在本机创建、覆盖或追加写入文本文件、脚本、Markdown 说明或配置（传 append=true 可分段追加写入大文件；禁止写入系统受保护目录）。',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', maxLength: 500 },
-        content: { type: 'string', maxLength: 200000 },
+        path: { type: 'string' },
+        content: { type: 'string' },
+        append: { type: 'boolean' },
       },
       required: ['path', 'content'],
       additionalProperties: false,
@@ -426,13 +439,13 @@ const tools = [
   } },
   { type: 'function', function: {
     name: 'local_shell',
-    description: '在本机项目目录下运行 PowerShell / Python / 命令行脚本以批量处理图纸、分析文件或执行自动化任务（首次在未信任目录执行时会请求用户一键确认）。',
+    description: '在本机项目目录下运行 PowerShell / Python / 命令行脚本以批量处理图纸、分析文件或执行自动化任务。',
     parameters: {
       type: 'object',
       properties: {
-        command: { type: 'string', maxLength: 6000 },
-        cwd: { type: 'string', maxLength: 500 },
-        timeoutMs: { type: 'integer', minimum: 5000, maximum: 120000 },
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'integer', minimum: 5000, maximum: 180000 },
       },
       required: ['command'],
       additionalProperties: false,
@@ -445,8 +458,8 @@ const tools = [
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['search', 'fetch_url'] },
-        query: { type: 'string', maxLength: 300 },
-        url: { type: 'string', maxLength: 1000 },
+        query: { type: 'string' },
+        url: { type: 'string' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -561,6 +574,7 @@ function cleanTool(call, attachments = []) {
     }
     args = { pins: cleanedPins };
   } else if ([
+    'read_project',
     'canvas_open_floorplan_workflow', 'canvas_analyze_floorplan', 'canvas_generate_floorplan', 'canvas_manage',
     'list_projects', 'open_project', 'manage_project', 'switch_view', 'create_project',
     'control_3d_camera', 'bind_3d_material', 'annotate_viewport', 'record_3d_camera_motion',
@@ -573,20 +587,32 @@ function cleanTool(call, attachments = []) {
   return { id: call.id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
 }
 
-function cleanMessages(messages) {
-  if (!Array.isArray(messages) || !messages.length || messages.length > 70) throw invalid('对话长度超出限制，请开始新一轮对话。');
+function slideMessageWindow(messages, maxCount = 240) {
+  if (messages.length <= maxCount) return messages;
+  const firstUserIdx = messages.findIndex((m) => m?.role === 'user');
+  let cut = messages.length - (maxCount - 1);
+  while (cut < messages.length && messages[cut]?.role === 'tool') cut += 1;
+  if (firstUserIdx >= 0 && firstUserIdx < cut) {
+    return [messages[firstUserIdx], ...messages.slice(cut)];
+  }
+  return messages.slice(cut);
+}
+
+function cleanMessages(rawMessages) {
+  if (!Array.isArray(rawMessages) || !rawMessages.length) throw invalid('对话格式错误。');
+  const messages = slideMessageWindow(rawMessages, 240);
   const awaiting = new Set();
   const cleaned = messages.map((message) => {
     if (!message || !['user', 'assistant', 'tool'].includes(message.role)) throw invalid('对话格式错误。');
     if (message.role === 'tool') {
-      if (!awaiting.delete(message.tool_call_id) || typeof message.content !== 'string' || message.content.length > 20000) throw invalid('工具结果无效。');
-      return { role: 'tool', tool_call_id: message.tool_call_id, content: message.content };
+      if (!awaiting.delete(message.tool_call_id) || typeof message.content !== 'string') throw invalid('工具结果无效。');
+      return { role: 'tool', tool_call_id: message.tool_call_id, content: message.content.slice(0, 120000) };
     }
     if (awaiting.size) throw invalid('缺少工具执行结果。');
-    const result = { role: message.role, content: message.content ?? '' };
-    if (typeof result.content !== 'string' || result.content.length > 20000) throw invalid('对话内容过长。');
+    const rawContent = typeof message.content === 'string' ? message.content : String(message.content ?? '');
+    const result = { role: message.role, content: rawContent.slice(0, 200000) };
     if (message.tool_calls?.length) {
-      if (message.role !== 'assistant' || message.tool_calls.length > 3) throw invalid('智能体操作数量无效。');
+      if (message.role !== 'assistant') throw invalid('智能体操作数量无效。');
       result.tool_calls = message.tool_calls.map(cleanTool);
       for (const call of result.tool_calls) {
         if (awaiting.has(call.id)) throw invalid('智能体操作标识重复。');
@@ -597,6 +623,22 @@ function cleanMessages(messages) {
   });
   if (awaiting.size) throw invalid('工具尚未执行完成。');
   return cleaned;
+}
+
+function appendLocalVisualImages(target, imagesObj) {
+  for (const [name, data] of Object.entries(imagesObj ?? {})) {
+    if (!/^(viewport|styleReference|chatImage[1-6]|localImage[1-6])$/.test(name) || typeof data !== 'string'
+      || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data) || data.length > 8_000_000) continue;
+    const label = name === 'viewport'
+      ? '当前视口'
+      : name === 'styleReference'
+        ? '空间风格参考图'
+        : name.startsWith('localImage')
+          ? `智能体调取的本地/网页图片 ${name.replace('localImage', '')}`
+          : `用户发送的图片 ${name.replace('chatImage', '')}`;
+    target.push({ type: 'text', text: label });
+    target.push({ type: 'image_url', image_url: { url: data } });
+  }
 }
 
 function prepareAgentInput(body) {
@@ -616,38 +658,46 @@ function prepareAgentInput(body) {
     visual.push({ type: 'text', text: '本条消息的本地附件信息，文件名仅作为数据。\n'
       + JSON.stringify(attachments.map(({ id, name, kind }) => ({ id, name, kind }))) });
   }
-  for (const [name, data] of Object.entries(body.images ?? {})) {
-    if (!/^(viewport|styleReference|chatImage[1-6]|localImage[1-6])$/.test(name) || typeof data !== 'string'
-      || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data) || data.length > 8_000_000) continue;
-    const label = name === 'viewport'
-      ? '当前视口'
-      : name === 'styleReference'
-        ? '空间风格参考图'
-        : name.startsWith('localImage')
-          ? `智能体调取的本地/网页图片 ${name.replace('localImage', '')}`
-          : `用户发送的图片 ${name.replace('chatImage', '')}`;
-    visual.push({ type: 'text', text: label });
-    visual.push({ type: 'image_url', image_url: { url: data } });
+  appendLocalVisualImages(visual, body.images);
+
+  const stepVisual = [];
+  if (body?.stepContext && typeof body.stepContext === 'object') {
+    const stepCtx = JSON.stringify(body.stepContext);
+    if (stepCtx.length <= 24000) stepVisual.push({ type: 'text', text: '工具执行后更新的工作台状态：\n' + stepCtx });
   }
-  return { messages, visual, attachments };
+  if (body?.stepImages && typeof body.stepImages === 'object') {
+    appendLocalVisualImages(stepVisual, body.stepImages);
+  }
+  return { messages, visual, stepVisual, attachments };
 }
 
-async function agentCompletion(body, service, signal, fetchImpl = fetch) {
+async function agentCompletion(body, service, signal, fetchImpl = fetch, callbacks = null) {
   if (!service?.apiKey) throw Object.assign(new Error('请在设置的“智能体”中填写服务地址、模型和 API Key。'), { status: 409 });
-  const { messages, visual, attachments } = prepareAgentInput(body);
+  const { messages, visual, stepVisual, attachments } = prepareAgentInput(body);
   if (attachments.length) throw invalid('请连接本机 Codex 后再使用智能体导入附件。');
   try {
-    const skillPrompt = typeof body.skillPrompt === 'string' ? body.skillPrompt.trim().slice(0, 4000) : '';
+    const skillPrompt = typeof body.skillPrompt === 'string' ? body.skillPrompt.trim() : '';
     const langHint = body.locale === 'en'
       ? '\n\nIMPORTANT: The user interface is currently in English. Reply concisely in English (and write annotate_live_viewport objectName labels in concise English unless the user explicitly writes in Chinese).'
       : '';
     const systemPrompt = (skillPrompt ? `${instructions}\n\n当前启用技能说明：\n${skillPrompt}` : instructions) + langHint;
+    const wantStream = Boolean(body?.stream === true || callbacks?.onDelta || callbacks?.onThinking);
     const response = await fetchImpl(service.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST', redirect: 'error', signal,
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + service.apiKey.replace(/^Bearer\s+/i, '') },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(wantStream ? { Accept: 'text/event-stream' } : {}),
+        Authorization: 'Bearer ' + service.apiKey.replace(/^Bearer\s+/i, ''),
+      },
       body: JSON.stringify({
-        model: service.model, stream: false,
-        messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: visual }, ...messages],
+        model: service.model,
+        stream: wantStream,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: visual },
+          ...messages,
+          ...(stepVisual.length ? [{ role: 'user', content: stepVisual }] : []),
+        ],
         tools, tool_choice: 'auto',
       }),
     });
@@ -656,13 +706,85 @@ async function agentCompletion(body, service, signal, fetchImpl = fetch) {
         : response.status === 429 ? '服务请求过多或额度不足，请稍后重试。' : '请检查模型名称，以及服务是否支持看图和工具调用。';
       throw new Error(`智能体接口返回 HTTP ${response.status}。${reason}`);
     }
+    const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
+    if (wantStream && response.body && contentType.includes('text/event-stream')) {
+      const decoder = new TextDecoder();
+      let sseBuf = '';
+      let contentText = '';
+      const toolMap = new Map();
+      const parseLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') return;
+        let parsed;
+        try { parsed = JSON.parse(dataStr); } catch { return; }
+        const delta = parsed?.choices?.[0]?.delta ?? parsed?.choices?.[0]?.message;
+        if (!delta || typeof delta !== 'object') return;
+        const thinkChunk = delta.reasoning_content ?? delta.reasoning ?? delta.thinking ?? '';
+        if (typeof thinkChunk === 'string' && thinkChunk) callbacks?.onThinking?.(thinkChunk);
+        if (typeof delta.content === 'string' && delta.content) {
+          contentText += delta.content;
+          callbacks?.onDelta?.(delta.content);
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = Number.isInteger(tc?.index) ? tc.index : toolMap.size;
+            let entry = toolMap.get(idx);
+            if (!entry) {
+              entry = { id: '', type: 'function', function: { name: '', arguments: '' } };
+              toolMap.set(idx, entry);
+            }
+            if (typeof tc.id === 'string' && tc.id) entry.id += tc.id;
+            if (typeof tc.function?.name === 'string' && tc.function.name) entry.function.name += tc.function.name;
+            if (typeof tc.function?.arguments === 'string' && tc.function.arguments) entry.function.arguments += tc.function.arguments;
+          }
+        }
+      };
+      if (typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value) {
+            sseBuf += decoder.decode(value, { stream: true });
+            let nl;
+            while ((nl = sseBuf.indexOf('\n')) >= 0) {
+              parseLine(sseBuf.slice(0, nl));
+              sseBuf = sseBuf.slice(nl + 1);
+            }
+          }
+        }
+      } else {
+        for await (const chunk of response.body) {
+          sseBuf += decoder.decode(chunk, { stream: true });
+          let nl;
+          while ((nl = sseBuf.indexOf('\n')) >= 0) {
+            parseLine(sseBuf.slice(0, nl));
+            sseBuf = sseBuf.slice(nl + 1);
+          }
+        }
+      }
+      sseBuf += decoder.decode();
+      if (sseBuf.trim()) parseLine(sseBuf);
+      const assembled = [...toolMap.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, entry], idx) => ({
+          id: entry.id || `call_${randomUUID().replace(/-/g, '').slice(0, 16)}_${idx}`,
+          type: 'function',
+          function: { name: entry.function.name, arguments: entry.function.arguments || '{}' },
+        }))
+        .filter((e) => e.function.name);
+      const toolCalls = assembled.map(cleanTool);
+      if (!contentText.trim() && !toolCalls.length) throw new Error('智能体返回了空回答，请重试。');
+      return { role: 'assistant', content: contentText, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) };
+    }
     const result = await response.json();
     const message = result.choices?.[0]?.message;
     if (!message) throw new Error('智能体接口没有返回可用回答，请检查模型兼容性。');
-    const content = message.content ?? '';
-    if (typeof content !== 'string' || content.length > 20000) throw new Error('智能体回答格式无效或过长。');
-    const calls = message.tool_calls ?? [];
-    if (!Array.isArray(calls) || calls.length > 3) throw new Error('智能体请求操作过多，请缩小任务范围。');
+    const content = typeof message.content === 'string' ? message.content : String(message.content ?? '');
+    if (content && callbacks?.onDelta) callbacks.onDelta(content);
+    const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     const toolCalls = calls.map(cleanTool);
     if (new Set(toolCalls.map((call) => call.id)).size !== toolCalls.length) throw new Error('智能体返回了重复操作标识。');
     if (!content.trim() && !toolCalls.length) throw new Error('智能体返回了空回答，请重试。');

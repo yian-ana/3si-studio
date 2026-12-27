@@ -62,8 +62,8 @@ const schema = {
 };
 
 function structuredInput(body) {
-  const { messages, visual, attachments } = prepareAgentInput(body);
-  const content = visual.map(block => {
+  const { messages, visual, stepVisual = [], attachments } = prepareAgentInput(body);
+  const content = [...visual, ...stepVisual].map(block => {
     if (block.type === 'text') return block;
     const [, media_type, data] = /^data:(image\/\w+);base64,(.*)$/.exec(block.image_url.url);
     return { type: 'image', source: { type: 'base64', media_type, data } };

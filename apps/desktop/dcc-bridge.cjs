@@ -187,7 +187,7 @@ function createDccBridge({
           if (idx >= 0) q.splice(idx, 1);
         }
         reject(httpError(504, `等待 ${provider} 响应指令超时，请确认建模软件内的 3SI 桥接已开启。`));
-      }, Math.max(1000, Math.min(60_000, Number(timeoutMs) || 15_000)));
+      }, Math.max(1000, Math.min(300_000, Number(timeoutMs) || 15_000)));
       timer.unref?.();
       pendingCommands.set(id, { resolve, reject, timer, provider, action: command.action });
     });

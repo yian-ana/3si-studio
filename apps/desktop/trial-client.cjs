@@ -28,6 +28,31 @@ function createTrialClient({ cloudOrigin, allowLoopback, profile, protect, unpro
   let models = [];
   let features = null;
   let statusRequest;
+  let cachedChallenge = null;
+  let cachedChallengeAt = 0;
+
+  function takePrefetchedChallenge() {
+    if (cachedChallenge && Date.now() - cachedChallengeAt < 80_000) {
+      const ch = cachedChallenge;
+      cachedChallenge = null;
+      cachedChallengeAt = 0;
+      return ch;
+    }
+    cachedChallenge = null;
+    return null;
+  }
+
+  function warmNextChallenge() {
+    if (cachedChallenge) return;
+    request('challenge', { timeout: 8000 })
+      .then((res) => {
+        if (res?.challenge && !cachedChallenge) {
+          cachedChallenge = res.challenge;
+          cachedChallengeAt = Date.now();
+        }
+      })
+      .catch(() => {});
+  }
 
   async function readSecret(file) {
     const bytes = await fs.readFile(file).catch(error => {
@@ -75,10 +100,11 @@ function createTrialClient({ cloudOrigin, allowLoopback, profile, protect, unpro
     }
   }
 
-  async function proof(purpose, subject, privateKey, signal) {
-    const { challenge } = await request('challenge', { signal });
+  async function proof(purpose, subject, privateKey, signal, { allowPrefetched = false } = {}) {
+    const prefetched = allowPrefetched ? takePrefetchedChallenge() : null;
+    const challenge = prefetched || (await request('challenge', { signal })).challenge;
     const signature = sign(null, Buffer.from(JSON.stringify(['3si-trial-v1', purpose, subject, challenge])), privateKey).toString('base64url');
-    return { challenge, signature };
+    return { challenge, signature, usedPrefetched: Boolean(prefetched) };
   }
 
   const view = error => ({ required: true, license, render, models, features, ...(error ? { error } : {}) });
@@ -214,6 +240,100 @@ function createTrialClient({ cloudOrigin, allowLoopback, profile, protect, unpro
     },
     agentChat(body, signal) {
       return authorized('agent/chat', { method: 'POST', body, signal, timeout: 240_000 });
+    },
+    async agentChatStream(body, signal, callbacks = {}) {
+      const current = await loadToken();
+      if (!current) throw Object.assign(new Error('请先登录或激活 3SI。'), { status: 401, code: 'session_invalid' });
+      const key = await device();
+      const sendAttempt = async (allowPrefetched) => {
+        const { challenge, signature, usedPrefetched } = await proof('agent/chat', current, key, signal, { allowPrefetched });
+        warmNextChallenge();
+        const deadline = AbortSignal.timeout(240_000);
+        let response;
+        try {
+          response = await fetchImpl(origin + '/api/3si/agent/chat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'text/event-stream',
+              Authorization: 'Bearer ' + current,
+              'X-3SI-Challenge': challenge,
+              'X-3SI-Signature': signature,
+            },
+            body: JSON.stringify({ ...body, stream: true }),
+            redirect: 'error',
+            credentials: 'omit',
+            signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+          });
+        } catch (err) {
+          signal?.throwIfAborted();
+          throw Object.assign(new Error('无法连接 3SI Cloud，请检查网络后重试。'), { status: 503 });
+        }
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          if (usedPrefetched && data?.code === 'device_proof') return null;
+          throw Object.assign(new Error(data.error || '3SI Cloud 请求失败。'), { status: response.status, code: data.code });
+        }
+        return response;
+      };
+
+      const response = (await sendAttempt(true)) ?? (await sendAttempt(false));
+      const ct = String(response.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('text/event-stream') || !response.body) {
+        const data = await response.json();
+        if (typeof data?.content === 'string' && data.content) callbacks?.onDelta?.(data.content);
+        return data;
+      }
+
+      const decoder = new TextDecoder();
+      let buf = '';
+      let donePayload = null;
+      let streamedText = '';
+      const handleBlock = (rawBlock) => {
+        let ev = 'message';
+        let dataText = '';
+        for (const rawLine of rawBlock.split(/\r?\n/)) {
+          if (rawLine.startsWith('event:')) ev = rawLine.slice(6).trim();
+          else if (rawLine.startsWith('data:')) dataText += rawLine.slice(5).trim();
+        }
+        if (!dataText) return;
+        let payload;
+        try { payload = JSON.parse(dataText); } catch { return; }
+        if (ev === 'thinking' && typeof payload.text === 'string') {
+          callbacks?.onThinking?.(payload.text);
+        } else if (ev === 'delta' && typeof payload.text === 'string') {
+          streamedText += payload.text;
+          callbacks?.onDelta?.(payload.text);
+        } else if (ev === 'done') {
+          donePayload = payload;
+        } else if (ev === 'error') {
+          throw Object.assign(new Error(payload.error || '3SI Cloud 智能体请求失败。'), { status: payload.status || 502 });
+        }
+      };
+      const feedChunk = (chunk) => {
+        buf += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+        let sep;
+        while ((sep = buf.indexOf('\n\n')) >= 0) {
+          const rawBlock = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          handleBlock(rawBlock);
+        }
+      };
+      if (typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value) feedChunk(value);
+        }
+      } else {
+        for await (const chunk of response.body) feedChunk(chunk);
+      }
+      buf += decoder.decode().replace(/\r\n/g, '\n');
+      if (buf.trim()) handleBlock(buf);
+      if (donePayload) return donePayload;
+      if (streamedText) return { role: 'assistant', content: streamedText };
+      throw new Error('3SI Cloud 智能体连接意外中断，请重试。');
     },
     transcribeAudio(audioDataUrl, signal) {
       return authorized('audio/transcribe', { method: 'POST', body: { audioDataUrl }, signal, timeout: 45_000 });

@@ -258,7 +258,7 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
         rpc.notify('initialized');
         await readAccount(rpc);
         const skillPrompt = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
-          ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim().slice(0, 4000)}`
+          ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}`
           : '';
         const { thread } = await rpc.request('thread/start', {
           cwd: workingDir,
@@ -400,7 +400,7 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     return withRpc(signal, async (rpc) => {
       await readAccount(rpc);
       const skillPrompt = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
-        ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim().slice(0, 4000)}`
+        ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}`
         : '';
       const chosenModel = (typeof body?.model === 'string' && body.model.trim())
         || (typeof selectedModel === 'function' ? String(selectedModel() || '').trim() : '');

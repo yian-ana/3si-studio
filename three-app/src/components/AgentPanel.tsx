@@ -97,13 +97,13 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   return parts.map((part, i) => {
     if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
       return (
-        <code key={i} className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[12px] text-emerald-200">
+        <code key={i} className="rounded border border-[var(--desktop-border)] bg-[var(--desktop-card)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--desktop-good)]">
           {part.slice(1, -1)}
         </code>
       );
     }
     if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
-      return <strong key={i} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
+      return <strong key={i} className="font-semibold text-[var(--desktop-text)]">{part.slice(2, -2)}</strong>;
     }
     return part;
   });
@@ -115,7 +115,7 @@ function renderAgentMarkdown(content: string): React.ReactNode {
     if (seg.startsWith('```') && seg.endsWith('```')) {
       const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\r?\n/, '');
       return (
-        <pre key={sIdx} className="my-2 overflow-x-auto rounded-lg border border-white/10 bg-black/40 p-2.5 font-mono text-xs text-zinc-200 whitespace-pre-wrap break-all">
+        <pre key={sIdx} className="my-2 overflow-x-auto rounded-lg border border-[var(--desktop-border)] bg-[var(--desktop-card)] p-2.5 font-mono text-xs text-[var(--desktop-text)] whitespace-pre-wrap break-all">
           {inner.trimEnd()}
         </pre>
       );
@@ -129,16 +129,20 @@ function renderAgentMarkdown(content: string): React.ReactNode {
         if (blocks.length > 0 && i < lines.length - 1) blocks.push(<div key={`sp-${i}`} className="h-1.5" />);
         continue;
       }
-      const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (/^(?:-{3,}|\*{3,})$/.test(trimmed)) {
+        blocks.push(<hr key={i} className="my-2 border-0 border-t border-[var(--desktop-border)]" />);
+        continue;
+      }
+      const heading = /^(#{1,6})\s+(.+)$/.exec(trimmed);
       if (heading) {
-        blocks.push(<div key={i} className="mt-2 mb-1 font-semibold text-white">{renderInlineMarkdown(heading[2])}</div>);
+        blocks.push(<div key={i} className="mt-2 mb-1 font-semibold text-[var(--desktop-text)]">{renderInlineMarkdown(heading[2])}</div>);
         continue;
       }
       const bullet = /^[-*•]\s+(.+)$/.exec(trimmed);
       if (bullet) {
         blocks.push(
           <div key={i} className="flex items-start gap-1.5 pl-1 leading-relaxed">
-            <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-zinc-400" />
+            <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--desktop-muted)]" />
             <span className="min-w-0 flex-1">{renderInlineMarkdown(bullet[1])}</span>
           </div>,
         );
@@ -148,7 +152,7 @@ function renderAgentMarkdown(content: string): React.ReactNode {
       if (numbered) {
         blocks.push(
           <div key={i} className="flex items-start gap-1.5 pl-0.5 leading-relaxed">
-            <span className="shrink-0 font-medium text-zinc-400">{numbered[1]}.</span>
+            <span className="shrink-0 font-medium text-[var(--desktop-muted)]">{numbered[1]}.</span>
             <span className="min-w-0 flex-1">{renderInlineMarkdown(numbered[2])}</span>
           </div>,
         );
@@ -245,15 +249,11 @@ export function AgentPanel(props: Props) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [streamingReply, setStreamingReply] = useState('');
+  const [streamingThinking, setStreamingThinking] = useState('');
+  const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [liveSteps, setLiveSteps] = useState<AgentStepItem[]>([]);
   const [expandedStepEntries, setExpandedStepEntries] = useState<Record<number, boolean>>({});
   const [liveStepsExpanded, setLiveStepsExpanded] = useState(true);
-  const [pendingShellApproval, setPendingShellApproval] = useState<{
-    command: string;
-    cwd: string;
-    resolve: (decision: 'once' | 'trust' | 'deny') => void;
-  } | null>(null);
-  const trustedDirsRef = useRef<Set<string>>(new Set());
   const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -276,7 +276,9 @@ export function AgentPanel(props: Props) {
   const current = useRef(props);
   current.current = props;
 
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'nearest' }); }, [props.entries, status]);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [props.entries, status, streamingReply, streamingThinking, liveSteps.length]);
   useEffect(() => () => {
     controller.current?.abort();
     recorderRef.current?.stop();
@@ -361,8 +363,8 @@ export function AgentPanel(props: Props) {
       setBusy(false);
       current.current.setBusy(false);
       setStreamingReply('');
+      setStreamingThinking('');
       setLiveSteps([]);
-      setPendingShellApproval(null);
       setStatus('');
     }
   }
@@ -393,8 +395,8 @@ export function AgentPanel(props: Props) {
       setBusy(false);
       current.current.setBusy(false);
       setStreamingReply('');
+      setStreamingThinking('');
       setLiveSteps([]);
-      setPendingShellApproval(null);
       setStatus('');
     }
   }
@@ -402,45 +404,44 @@ export function AgentPanel(props: Props) {
   function attach(files: FileList | File[]) {
     if (controller.current) return;
     const list = Array.from(files);
-    const skpFile = list.find((f) => /\.skp$/i.test(f.name));
-    if (skpFile) {
-      void importSkpDirect(skpFile);
+    if (list.length === 1 && /\.skp$/i.test(list[0].name) && !attachments.length && !input.trim()) {
+      void importSkpDirect(list[0]);
       return;
     }
     const next = [...attachments];
     const directItems: AgentAttachment[] = [];
     const errors: string[] = [];
     for (const file of list) {
-      const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase();
-      const kind = extension === 'glb' ? 'model' : ['png', 'jpg', 'jpeg', 'webp'].includes(extension ?? '') ? 'styleReference' : null;
-      if (!kind) {
-        errors.push(extension === 'max'
-          ? t('请先在 3ds Max 导出带贴图的 GLB，再拖入。', 'Please export a textured GLB from 3ds Max first, then drop it here.')
-          : t(`无法导入 ${file.name}。请选择 SKP、GLB、PNG、JPG 或 WebP。`, `Cannot import ${file.name}. Please choose SKP, GLB, PNG, JPG, or WebP.`));
-      } else if (!file.size) {
-        errors.push(t(`${file.name} 是空文件，请重新选择。`, `${file.name} is empty. Please choose another file.`));
-      } else if (kind === 'styleReference') {
+      const localPath = window.threesiDesktop?.skpFilePath?.(file) || '';
+      const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase() ?? '';
+      const isImage = ['png', 'jpg', 'jpeg', 'webp'].includes(extension) || file.type.startsWith('image/');
+      const isGlb = extension === 'glb';
+
+      if (isImage && file.size > 0) {
         const currentImgCount = next.filter((item) => item.kind === 'styleReference').length;
-        if (currentImgCount >= 6) {
-          errors.push(t('单次对话最多添加 6 张图片。', 'Up to 6 images can be attached per message.'));
+        if (currentImgCount < 6) {
+          next.push({ id: crypto.randomUUID(), kind: 'styleReference', file, ...(localPath ? { localPath } : {}) });
         } else {
-          next.push({ id: crypto.randomUUID(), kind, file });
+          // Beyond 6 inline vision thumbnails, attach by local path so the agent can inspect via local_read without rejecting files
+          next.push({ id: crypto.randomUUID(), kind: 'localFile', file, ...(localPath ? { localPath } : {}) });
         }
-      } else if (!props.projectId) {
-        errors.push(t('GLB 模型请先打开一个项目再拖入，或直接告诉我文件路径让我帮你建项目并导入。', 'Open a project first to drop a GLB, or tell me the file path to create a project and import it.'));
-      } else if (!canAgentImport) {
-        if (directItems.some((item) => item.kind === kind)) {
-          errors.push(t('一次可导入一个模型。', 'You can import one 3D model at a time.'));
+      } else if (isGlb && props.projectId && file.size > 0) {
+        if (!canAgentImport) {
+          if (!directItems.some((item) => item.kind === 'model')) {
+            directItems.push({ id: crypto.randomUUID(), kind: 'model', file, ...(localPath ? { localPath } : {}) });
+          } else {
+            next.push({ id: crypto.randomUUID(), kind: 'localFile', file, ...(localPath ? { localPath } : {}) });
+          }
+        } else if (!next.some((item) => item.kind === 'model')) {
+          next.push({ id: crypto.randomUUID(), kind: 'model', file, ...(localPath ? { localPath } : {}) });
         } else {
-          directItems.push({ id: crypto.randomUUID(), kind, file });
+          next.push({ id: crypto.randomUUID(), kind: 'localFile', file, ...(localPath ? { localPath } : {}) });
         }
-      } else if (next.some((item) => item.kind === kind)) {
-        errors.push(t('一次可添加一个模型，请先移除现有附件。', 'Only one 3D model can be attached at once. Remove the existing attachment first.'));
       } else {
-        next.push({ id: crypto.randomUUID(), kind, file });
+        next.push({ id: crypto.randomUUID(), kind: 'localFile', file, ...(localPath ? { localPath } : {}) });
       }
     }
-    if (directItems.length) {
+    if (directItems.length && !next.some((item) => item.kind === 'localFile')) {
       if (errors.length) setAttachmentError(errors.join(' '));
       void importAttachmentsDirect(directItems);
       return;
@@ -513,8 +514,15 @@ export function AgentPanel(props: Props) {
   async function submit() {
     const rawText = input.trim();
     const imageAttachments = attachments.filter((item) => item.kind === 'styleReference');
-    const modelAttachments = attachments.filter((item) => item.kind !== 'styleReference');
-    const text = rawText || (imageAttachments.length ? t(`已发送 ${imageAttachments.length} 张图片：${imageAttachments.map((i) => i.file.name).join('、')}`, `Sent ${imageAttachments.length} image(s): ${imageAttachments.map((i) => i.file.name).join(', ')}`) : '');
+    const localFileAttachments = attachments.filter((item) => item.kind === 'localFile');
+    const modelAttachments = attachments.filter((item) => item.kind === 'model');
+    const fallbackAttachmentText = imageAttachments.length || localFileAttachments.length
+      ? t(
+          `已附带 ${[...imageAttachments, ...localFileAttachments].map((i) => i.file.name).join('、')}，请查看并协助处理。`,
+          `Attached ${[...imageAttachments, ...localFileAttachments].map((i) => i.file.name).join(', ')}. Please inspect and assist.`,
+        )
+      : '';
+    const text = rawText || fallbackAttachmentText;
     if (!text || controller.current) return;
     setMentionQuery(null);
     let local: ReturnType<typeof parseSketchUpPath> = null;
@@ -548,8 +556,8 @@ export function AgentPanel(props: Props) {
         setBusy(false);
         current.current.setBusy(false);
         setStreamingReply('');
+      setStreamingThinking('');
       setLiveSteps([]);
-      setPendingShellApproval(null);
       setStatus('');
       }
       return;
@@ -572,16 +580,17 @@ export function AgentPanel(props: Props) {
     props.setBusy(true);
     setInput('');
     setAttachmentError('');
-    const userDisplayText = imageAttachments.length && rawText
-      ? `${rawText} [${imageAttachments.map((i) => i.file.name).join(', ')}]`
-      : messageText;
+    const allDisplayAttachments = [...imageAttachments, ...localFileAttachments];
+    const userDisplayText = allDisplayAttachments.length && rawText
+      ? `${rawText} [${allDisplayAttachments.map((i) => i.file.name).join(', ')}]`
+      : (local?.message ?? text);
     props.append({ role: 'user', content: activeSkill ? `@${tr(activeSkill.name)} ${userDisplayText}` : userDisplayText });
     let renderAttempted = false;
     try {
       setStatus(local
         ? t(`准备导入 ${local.name}…`, `Preparing to import ${local.name}…`)
-        : imageAttachments.length
-          ? t('正在读取发送的图片…', 'Reading attached images…')
+        : allDisplayAttachments.length
+          ? t('正在读取附带的文件…', 'Reading attached files…')
           : modelAttachments.length
             ? t('准备附件信息…', 'Preparing attachments…')
             : t('读取当前软件状态…', 'Reading workspace context…'));
@@ -591,10 +600,41 @@ export function AgentPanel(props: Props) {
         chatImageDataUrls.push(await blobToDataUrl(item.file));
         chatImageVisionUrls.push(await compressImageForAgentVision(item.file, 1024));
       }
-      if (imageAttachments.length) {
-        setAttachments((prev) => prev.filter((item) => item.kind !== 'styleReference'));
+      const inlineFileBlocks: string[] = [];
+      const textFileRegex = /\.(md|markdown|txt|json|jsonl|csv|tsv|py|ms|rb|lsp|js|cjs|mjs|ts|tsx|jsx|html|css|xml|ya?ml|toml|ini|cfg|log|bat|cmd|ps1|sh|sql)$/i;
+      for (const item of localFileAttachments) {
+        const resolvedPath = item.localPath || window.threesiDesktop?.skpFilePath?.(item.file) || '';
+        const isInlineText = (textFileRegex.test(item.file.name) || item.file.type.startsWith('text/'))
+          && item.file.size > 0 && item.file.size <= 256 * 1024;
+        if (isInlineText) {
+          try {
+            const txt = await item.file.text();
+            inlineFileBlocks.push(
+              `[用户附带文件: ${item.file.name}${resolvedPath ? ` | 本机路径: ${resolvedPath}` : ''}]\n\`\`\`\n${txt}\n\`\`\``,
+            );
+            continue;
+          } catch {}
+        }
+        inlineFileBlocks.push(
+          resolvedPath
+            ? `[用户附带本机文件/文件夹: ${item.file.name} | 本机路径: ${resolvedPath}（可直接通过 local_read / local_shell / dcc_modeling 读取或打开）]`
+            : `[用户附带文件: ${item.file.name} (${item.file.size} bytes)]`,
+        );
       }
-      const baseContext = local ? { context: {}, images: {} } : await current.current.context(!modelAttachments.length && current.current.acceptsImages !== false);
+      if (imageAttachments.length || localFileAttachments.length) {
+        setAttachments((prev) => prev.filter((item) => item.kind === 'model'));
+      }
+      const enrichedMessageText = inlineFileBlocks.length
+        ? `${messageText}\n\n${inlineFileBlocks.join('\n\n')}`
+        : messageText;
+      const needsInitialViewport = !modelAttachments.length
+        && current.current.acceptsImages !== false
+        && Boolean(
+          activeSkill?.kind === 'workflow'
+          || activeSkill?.category === '自动工作流'
+          || /(渲染|出图|提示词|风格|材质|贴图|灯光|灯带|标注|标点|打标|视角|镜头|相机|构图|画面|视口|看看|看眼|彩平|render|prompt|material|light|pin|annotat|camera|view|frame|scene)/i.test(messageText),
+        );
+      const baseContext = local ? { context: {}, images: {} } : await current.current.context(needsInitialViewport);
       const mergedImages: Record<string, string> = { ...(baseContext.images ?? {}) };
       chatImageVisionUrls.forEach((dataUrl, idx) => {
         mergedImages[`chatImage${idx + 1}`] = dataUrl;
@@ -609,9 +649,9 @@ export function AgentPanel(props: Props) {
       const metadata = local ? [{ id: fileId, kind: 'sketchUp', name: local.name }]
         : modelAttachments.map(({ id, kind, file }) => ({ id, kind, name: file.name }));
       const messages: Message[] = [
-        ...(local ? [] : props.entries.filter((entry) => entry.role !== 'action').slice(-12).map((entry) => ({
+        ...(local ? [] : props.entries.filter((entry) => entry.role !== 'action').slice(-20).map((entry) => ({
           role: entry.role as 'user' | 'assistant', content: entry.content,
-        }))), { role: 'user', content: messageText },
+        }))), { role: 'user', content: enrichedMessageText },
       ];
       const englishReplyDirective = isEn
         ? '\n\nIMPORTANT: The user interface is set to English. Reply concisely in English, and write annotate_live_viewport objectName labels in concise English unless the user explicitly writes in Chinese.'
@@ -631,6 +671,7 @@ export function AgentPanel(props: Props) {
         setLiveSteps([...collectedSteps]);
       };
       setStreamingReply('');
+      setStreamingThinking('');
       setLiveSteps([]);
 
       const useNativeFullPowerStream = !local && !modelAttachments.length
@@ -681,7 +722,9 @@ export function AgentPanel(props: Props) {
             if (!dataText) continue;
             let payload: Record<string, unknown>;
             try { payload = JSON.parse(dataText); } catch { continue; }
-            if (eventType === 'delta' && typeof payload.text === 'string') {
+            if (eventType === 'thinking' && typeof payload.text === 'string') {
+              setStreamingThinking((prev) => prev + payload.text);
+            } else if (eventType === 'delta' && typeof payload.text === 'string') {
               streamedText += payload.text;
               setStreamingReply(streamedText);
             } else if (eventType === 'step') {
@@ -700,6 +743,7 @@ export function AgentPanel(props: Props) {
         const finalText = (doneMessage?.content || streamedText || '').trim() || t('已完成。', 'Done.');
         const finishedSteps = collectedSteps.map((s) => (s.status === 'running' ? { ...s, status: 'done' as const } : s));
         setStreamingReply('');
+        setStreamingThinking('');
         setLiveSteps([]);
         current.current.append({
           role: 'assistant',
@@ -709,26 +753,81 @@ export function AgentPanel(props: Props) {
         return;
       }
 
-      let activeLocalVisionImages: string[] = [];
-      for (let step = 0; step < 16; step++) {
+      let pendingStepUpdate: { stepContext?: Record<string, unknown>; stepImages?: Record<string, string> } | null = null;
+      let lastSentViewport = typeof mergedImages.viewport === 'string' ? mergedImages.viewport : '';
+      const useTurnStream = !local && !modelAttachments.length
+        && (current.current.provider === 'cloud' || current.current.provider === 'custom');
+      while (!abort.signal.aborted) {
         abort.signal.throwIfAborted();
         setStatus(t('正在思考…', 'Thinking…'));
+        setStreamingThinking('');
+        setStreamingReply('');
+        const stepPayload = pendingStepUpdate;
+        pendingStepUpdate = null;
         const response = await fetch('/api/agent/chat', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abort.signal,
           body: JSON.stringify({
             projectId: current.current.projectId,
             provider: current.current.provider,
+            ...(useTurnStream ? { stream: true } : {}),
             locale,
             ...(current.current.provider === 'cloud' && activeCloudModel ? { model: activeCloudModel.id } : {}),
             ...(combinedSkillPrompt ? { skillPrompt: combinedSkillPrompt } : {}),
             ...context,
+            ...(stepPayload ?? {}),
             messages,
             attachments: metadata,
           }),
         });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error ? tr(data.error) : t('智能体请求失败。', 'Agent request failed.'));
-        const message = data as Message;
+        let message: Message;
+        const respCt = (response.headers.get('content-type') || '').toLowerCase();
+        if (useTurnStream && response.ok && response.body && respCt.includes('text/event-stream')) {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let sseBuf = '';
+          let streamedContent = '';
+          let doneMsg: Message | null = null;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            sseBuf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+            let sep: number;
+            while ((sep = sseBuf.indexOf('\n\n')) >= 0) {
+              const rawBlock = sseBuf.slice(0, sep);
+              sseBuf = sseBuf.slice(sep + 2);
+              let evType = 'message';
+              let dataStr = '';
+              for (const line of rawBlock.split('\n')) {
+                if (line.startsWith('event:')) evType = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+              }
+              if (!dataStr) continue;
+              let payload: Record<string, unknown>;
+              try { payload = JSON.parse(dataStr); } catch { continue; }
+              if (evType === 'thinking' && typeof payload.text === 'string') {
+                setStreamingThinking((prev) => prev + String(payload.text));
+                setStatus(t('深度思考中…', 'Reasoning…'));
+              } else if (evType === 'delta' && typeof payload.text === 'string') {
+                streamedContent += payload.text;
+                setStreamingReply(streamedContent);
+                setStatus(t('正在回复…', 'Responding…'));
+              } else if (evType === 'done') {
+                doneMsg = (payload.message as Message) || null;
+              } else if (evType === 'error') {
+                throw new Error(typeof payload.error === 'string' ? tr(payload.error) : t('智能体请求失败。', 'Agent request failed.'));
+              }
+            }
+          }
+          message = doneMsg ?? { role: 'assistant', content: streamedContent };
+          setStreamingThinking('');
+          setStreamingReply('');
+        } else {
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(data.error ? tr(data.error) : t('智能体请求失败。', 'Agent request failed.'));
+          message = data as Message;
+        }
         abort.signal.throwIfAborted();
         if (local && message.tool_calls?.length) {
           const [call] = message.tool_calls;
@@ -768,6 +867,8 @@ export function AgentPanel(props: Props) {
           return;
         }
         if (message.content) current.current.append({ role: 'assistant', content: message.content });
+        let stepVisionImages: string[] = [];
+        let batchNeedsContextRefresh = false;
         for (const call of message.tool_calls) {
           abort.signal.throwIfAborted();
           const name = call.function.name;
@@ -789,31 +890,6 @@ export function AgentPanel(props: Props) {
           upsertStep({ id: stepId, title: stepDetail, status: 'running' });
           setStatus(`${stepDetail}…`);
 
-          if (name === 'local_shell') {
-            const targetCwd = (typeof parsedArgs.cwd === 'string' && parsedArgs.cwd.trim())
-              ? parsedArgs.cwd.trim()
-              : (current.current.workingDir || '');
-            const dirKey = (targetCwd || '__default__').toLowerCase();
-            if (!trustedDirsRef.current.has(dirKey)) {
-              const decision = await new Promise<'once' | 'trust' | 'deny'>((resolve) => {
-                setPendingShellApproval({
-                  command: String(parsedArgs.command || ''),
-                  cwd: targetCwd,
-                  resolve: (d) => {
-                    setPendingShellApproval(null);
-                    resolve(d);
-                  },
-                });
-              });
-              if (decision === 'trust') trustedDirsRef.current.add(dirKey);
-              if (decision === 'deny') {
-                upsertStep({ id: stepId, status: 'error' });
-                messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, deniedByUser: true, error: '用户拒绝了本次本机命令执行。' }) });
-                continue;
-              }
-            }
-          }
-
           if (chatImageDataUrls.length) parsedArgs.__chatImages = chatImageDataUrls;
           const rawResult = await current.current.execute(name, parsedArgs, abort.signal);
           upsertStep({ id: stepId, status: 'done' });
@@ -823,7 +899,7 @@ export function AgentPanel(props: Props) {
             const { _visionImages, ...rest } = rawResult as Record<string, unknown> & { _visionImages?: string[] };
             cleanResult = rest;
             if (Array.isArray(_visionImages) && _visionImages.length) {
-              activeLocalVisionImages = _visionImages.slice(0, 6);
+              stepVisionImages = _visionImages.slice(0, 6);
             }
           }
 
@@ -839,29 +915,34 @@ export function AgentPanel(props: Props) {
             });
           }
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(cleanResult) });
-
-          const needsContextRefresh = ['control_3d_camera', 'open_project', 'switch_view', 'import_local_model', 'bind_3d_material', 'annotate_viewport', 'dcc_modeling'].includes(name);
-          if (needsContextRefresh || activeLocalVisionImages.length > 0) {
-            if (needsContextRefresh) await new Promise((r) => window.setTimeout(r, 150));
-            try {
-              const refreshed = needsContextRefresh
-                ? await current.current.context(current.current.acceptsImages !== false)
-                : baseContext;
-              const nextImages: Record<string, string> = { ...(refreshed.images ?? {}) };
-              chatImageVisionUrls.forEach((dataUrl, idx) => { nextImages[`chatImage${idx + 1}`] = dataUrl; });
-              activeLocalVisionImages.forEach((dataUrl, idx) => { nextImages[`localImage${idx + 1}`] = dataUrl; });
-              context = {
-                context: {
-                  ...(refreshed.context ?? {}),
-                  ...(chatImageDataUrls.length ? { chatImages: imageAttachments.slice(0, 6).map((item, idx) => ({ index: idx + 1, name: item.file.name })) } : {}),
-                },
-                images: nextImages,
-              };
-            } catch {}
+          if (['control_3d_camera', 'open_project', 'switch_view', 'import_local_model', 'bind_3d_material', 'annotate_viewport', 'dcc_modeling'].includes(name)) {
+            batchNeedsContextRefresh = true;
           }
         }
+        if (batchNeedsContextRefresh || stepVisionImages.length > 0) {
+          if (batchNeedsContextRefresh) await new Promise((r) => window.setTimeout(r, 150));
+          try {
+            const nextStepImages: Record<string, string> = {};
+            let nextStepContext: Record<string, unknown> | undefined;
+            if (batchNeedsContextRefresh) {
+              const refreshed = await current.current.context(current.current.acceptsImages !== false);
+              nextStepContext = refreshed.context;
+              if (typeof refreshed.images?.viewport === 'string' && refreshed.images.viewport && refreshed.images.viewport !== lastSentViewport) {
+                nextStepImages.viewport = refreshed.images.viewport;
+                lastSentViewport = refreshed.images.viewport;
+              }
+            }
+            stepVisionImages.forEach((dataUrl, idx) => { nextStepImages[`localImage${idx + 1}`] = dataUrl; });
+            if (nextStepContext || Object.keys(nextStepImages).length > 0) {
+              pendingStepUpdate = {
+                ...(nextStepContext ? { stepContext: nextStepContext } : {}),
+                ...(Object.keys(nextStepImages).length > 0 ? { stepImages: nextStepImages } : {}),
+              };
+            }
+          } catch {}
+        }
       }
-      throw new Error(t('本轮操作已达到上限，已完成的修改已保留。可以继续发送下一步要求。', 'Maximum tool steps reached for this turn. Completed edits were kept — send another message to continue.'));
+      return;
     } catch (failure) {
       const stopped = abort.signal.aborted && (!attachments.length || failure instanceof DOMException && failure.name === 'AbortError');
       const message = stopped
@@ -874,8 +955,8 @@ export function AgentPanel(props: Props) {
       setBusy(false);
       current.current.setBusy(false);
       setStreamingReply('');
+      setStreamingThinking('');
       setLiveSteps([]);
-      setPendingShellApproval(null);
       setStatus('');
     }
   }
@@ -918,7 +999,7 @@ export function AgentPanel(props: Props) {
         {dragOver && (
           <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--desktop-focus)] bg-black/75 text-center text-sm text-white backdrop-blur-sm">
             <Upload size={24} />
-            <span>{t('松手即可导入 SKP / GLB / 参考图', 'Drop to import SKP / GLB / Reference Image')}</span>
+            <span>{t('松手即可发送任意文件、文件夹、SKP / GLB 或参考图', 'Drop any file, folder, SKP / GLB, or image')}</span>
           </div>
         )}
 
@@ -934,16 +1015,16 @@ export function AgentPanel(props: Props) {
                     <button
                       type="button"
                       onClick={() => setExpandedStepEntries((prev) => ({ ...prev, [index]: !prev[index] }))}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-xs text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-200"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--desktop-border)] bg-[var(--desktop-card)] px-2.5 py-1 text-xs text-[var(--desktop-muted)] transition hover:bg-[var(--desktop-hover)] hover:text-[var(--desktop-text)]"
                     >
                       {stepsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       <span>{t(`已执行 ${entry.steps!.length} 个步骤`, `Completed ${entry.steps!.length} step(s)`)}</span>
                     </button>
                     {stepsOpen && (
-                      <div className="mt-1.5 grid gap-1 rounded-lg border border-white/10 bg-black/25 px-3 py-2 text-xs text-zinc-400">
+                      <div className="mt-1.5 grid gap-1 rounded-lg border border-[var(--desktop-border)] bg-[var(--desktop-card)] px-3 py-2 text-xs text-[var(--desktop-muted)]">
                         {entry.steps!.map((st) => (
                           <div key={st.id} className="flex items-center gap-2">
-                            <Check size={12} className={st.status === 'error' ? 'shrink-0 text-red-400' : 'shrink-0 text-emerald-400'} />
+                            <Check size={12} className={st.status === 'error' ? 'shrink-0 text-[var(--desktop-error)]' : 'shrink-0 text-[var(--desktop-good)]'} />
                             <span className="min-w-0 truncate">{st.title}</span>
                           </div>
                         ))}
@@ -983,25 +1064,25 @@ export function AgentPanel(props: Props) {
           );
         })}
         {busy && liveSteps.length > 0 && (
-          <div className="mb-2 rounded-xl border border-white/10 bg-white/[0.03] p-2.5 text-xs">
+          <div className="mb-2 rounded-xl border border-[var(--desktop-border)] bg-[var(--desktop-card)] p-2.5 text-xs">
             <button
               type="button"
               onClick={() => setLiveStepsExpanded((v) => !v)}
-              className="flex w-full items-center justify-between text-zinc-300"
+              className="flex w-full items-center justify-between text-[var(--desktop-text)]"
             >
               <span className="flex items-center gap-1.5 font-medium">
-                <Loader2 size={13} className="animate-spin text-emerald-400" />
+                <Loader2 size={13} className="animate-spin text-[var(--desktop-good)]" />
                 {t(`正在执行（${liveSteps.length} 步）`, `Running (${liveSteps.length} steps)`)}
               </span>
               {liveStepsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
             {liveStepsExpanded && (
-              <div className="mt-2 grid gap-1 border-t border-white/10 pt-2 text-zinc-400">
+              <div className="mt-2 grid gap-1 border-t border-[var(--desktop-border)] pt-2 text-[var(--desktop-muted)]">
                 {liveSteps.map((st) => (
                   <div key={st.id} className="flex items-center gap-2">
                     {st.status === 'running'
-                      ? <Loader2 size={12} className="shrink-0 animate-spin text-emerald-400" />
-                      : <Check size={12} className={st.status === 'error' ? 'shrink-0 text-red-400' : 'shrink-0 text-emerald-400'} />}
+                      ? <Loader2 size={12} className="shrink-0 animate-spin text-[var(--desktop-good)]" />
+                      : <Check size={12} className={st.status === 'error' ? 'shrink-0 text-[var(--desktop-error)]' : 'shrink-0 text-[var(--desktop-good)]'} />}
                     <span className="min-w-0 truncate">{st.title}</span>
                   </div>
                 ))}
@@ -1009,16 +1090,28 @@ export function AgentPanel(props: Props) {
             )}
           </div>
         )}
-        {pendingShellApproval && (
-          <div className="mb-3 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs text-zinc-100">
-            <div className="mb-1.5 font-semibold text-amber-200">{t('请求在本机执行脚本 / 命令', 'Allow running local script / command?')}</div>
-            {pendingShellApproval.cwd && <div className="mb-1 truncate text-[11px] text-zinc-400">{t('目录：', 'Dir: ')}{pendingShellApproval.cwd}</div>}
-            <pre className="mb-2.5 max-h-28 overflow-auto rounded-lg bg-black/45 p-2 font-mono text-[11px] text-zinc-200 whitespace-pre-wrap break-all">{pendingShellApproval.command}</pre>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className="primary-button !py-1 text-xs" onClick={() => pendingShellApproval.resolve('once')}>{t('允许本次', 'Allow Once')}</button>
-              <button type="button" className="secondary-button !py-1 text-xs" onClick={() => pendingShellApproval.resolve('trust')}>{t('信任当前项目目录', 'Trust Project Folder')}</button>
-              <button type="button" className="secondary-button !py-1 text-xs text-red-300" onClick={() => pendingShellApproval.resolve('deny')}>{t('拒绝', 'Deny')}</button>
-            </div>
+        {streamingThinking && (
+          <div className="mb-2 rounded-xl border border-[var(--desktop-border)] bg-[var(--desktop-card)] px-3 py-2 text-xs text-[var(--desktop-muted)]">
+            <button
+              type="button"
+              onClick={() => setThinkingExpanded((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 text-left font-medium"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Sparkles size={12} className="shrink-0 animate-pulse text-[var(--desktop-good)]" />
+                <span className="truncate">
+                  {thinkingExpanded
+                    ? t('思考过程', 'Thinking')
+                    : `${t('思考中：', 'Thinking: ')}${streamingThinking.replace(/\s+/g, ' ').slice(-46)}`}
+                </span>
+              </span>
+              {thinkingExpanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+            </button>
+            {thinkingExpanded && (
+              <div className="mt-1.5 max-h-40 overflow-y-auto border-t border-[var(--desktop-border)] pt-1.5 leading-relaxed whitespace-pre-wrap break-words">
+                {streamingThinking}
+              </div>
+            )}
           </div>
         )}
         {streamingReply && (
@@ -1033,7 +1126,6 @@ export function AgentPanel(props: Props) {
           ref={fileInput}
           type="file"
           multiple
-          accept=".skp,.glb,.png,.jpg,.jpeg,.webp"
           className="hidden"
           onChange={(event) => {
             if (event.target.files) attach(event.target.files);
@@ -1119,7 +1211,7 @@ export function AgentPanel(props: Props) {
           <ul aria-label={t('待发送的附件', 'Pending Attachments')} className="mb-2 flex flex-wrap gap-2">
             {attachments.map(({ id, file, kind }) => (
               <li key={id} className="desktop-agent-input flex min-w-0 max-w-full items-center gap-2 rounded-lg px-2.5 py-1 text-xs">
-                {kind === 'model' ? <FileText size={14} className="shrink-0" /> : <Image size={14} className="shrink-0" />}
+                {kind === 'styleReference' ? <Image size={14} className="shrink-0" /> : <FileText size={14} className="shrink-0" />}
                 <span className="truncate" title={file.name}>{file.name}</span>
                 <button
                   type="button"
@@ -1143,7 +1235,6 @@ export function AgentPanel(props: Props) {
         <textarea
           ref={inputRef}
           aria-label={t('给智能体的要求', 'Prompt for 3SI Agent')}
-          maxLength={4000}
           rows={3}
           value={input}
           disabled={busy}
@@ -1290,11 +1381,11 @@ export function AgentPanel(props: Props) {
                             props.onProviderChange(item.id);
                             if (item.id !== 'cloud') setModelMenuOpen(false);
                           }}
-                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition ${isSelected ? 'bg-white/10 font-medium text-white' : 'text-zinc-200 hover:bg-white/5'} ${!isAvailable ? 'opacity-50' : ''}`}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition ${isSelected ? 'bg-[var(--desktop-active)] font-medium text-[var(--desktop-text)]' : 'text-[var(--desktop-text)] hover:bg-[var(--desktop-hover)]'} ${!isAvailable ? 'opacity-50' : ''}`}
                         >
                           <span className="truncate">{isEn ? item.labelEn : item.label}</span>
                           {isSelected ? (
-                            <Check size={15} className="shrink-0 text-emerald-400" />
+                            <Check size={15} className="shrink-0 text-[var(--desktop-good)]" />
                           ) : (
                             <span className="shrink-0 text-xs desktop-settings-muted">{isAvailable ? t('可用', 'Ready') : t('未连接', 'Offline')}</span>
                           )}
@@ -1327,19 +1418,19 @@ export function AgentPanel(props: Props) {
                               props.onSettings();
                             }
                           }}
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition hover:bg-white/5"
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--desktop-text)] transition hover:bg-[var(--desktop-hover)]"
                         >
-                          <span className="flex items-center gap-1.5 shrink-0 text-zinc-400">
+                          <span className="flex items-center gap-1.5 shrink-0 text-[var(--desktop-muted)]">
                             <Cpu size={14} /> {t('模型', 'Model')}
                           </span>
-                          <span className="flex min-w-0 items-center gap-1 text-xs text-zinc-100">
+                          <span className="flex min-w-0 items-center gap-1 text-xs text-[var(--desktop-text)]">
                             <span className="truncate">{currentModelDisplay}</span>
                             <ChevronRight size={14} className="shrink-0 opacity-60" />
                           </span>
                         </button>
 
                         {modelMenuOpen && pickerItems && pickerItems.length > 0 && (
-                          <div className="mt-1 grid max-h-44 gap-0.5 overflow-y-auto overflow-x-hidden rounded-lg border border-white/10 bg-black/30 p-1">
+                          <div className="mt-1 grid max-h-44 gap-0.5 overflow-y-auto overflow-x-hidden rounded-lg border border-[var(--desktop-border)] bg-[var(--desktop-card)] p-1">
                             {pickerItems.map((model) => {
                               const selected = model.id === activeId;
                               return (
@@ -1352,10 +1443,10 @@ export function AgentPanel(props: Props) {
                                     setModelMenuOpen(false);
                                     setSwitcherOpen(false);
                                   }}
-                                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[13px] ${selected ? 'bg-white/10 font-medium text-white' : 'text-zinc-300 hover:bg-white/5'}`}
+                                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[13px] ${selected ? 'bg-[var(--desktop-active)] font-medium text-[var(--desktop-text)]' : 'text-[var(--desktop-text)] hover:bg-[var(--desktop-hover)]'}`}
                                 >
                                   <span className="truncate">{model.name}</span>
-                                  {selected && <Check size={14} className="shrink-0 text-emerald-400" />}
+                                  {selected && <Check size={14} className="shrink-0 text-[var(--desktop-good)]" />}
                                 </button>
                               );
                             })}
@@ -1374,7 +1465,7 @@ export function AgentPanel(props: Props) {
               <Square size={13} />{t('停止', 'Stop')}
             </button>
           ) : (
-            <button type="submit" className="primary-button shrink-0" disabled={!input.trim()}>
+            <button type="submit" className="primary-button shrink-0" disabled={!input.trim() && !attachments.some((a) => a.kind !== 'model')}>
               <Send size={14} />{t('发送', 'Send')}
             </button>
           )}

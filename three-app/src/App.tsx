@@ -4648,7 +4648,19 @@ export default function App() {
   };
 
   const executeAgentTool = async (name: string, args: Record<string, unknown>, signal: AbortSignal) => {
-    if (name === 'read_project') return projectForAgent();
+    if (name === 'read_project') {
+      const summary = projectForAgent();
+      if (args.captureViewport === true) {
+        const snap = await agentContext(true).catch(() => ({ images: {} as Record<string, string> }));
+        const vp = typeof snap.images?.viewport === 'string' ? snap.images.viewport : '';
+        return {
+          ...summary,
+          viewportCaptured: Boolean(vp),
+          ...(vp ? { _visionImages: [vp] } : {}),
+        };
+      }
+      return summary;
+    }
     if (name === 'search_library') {
       const chatImages = Array.isArray(args.__chatImages) ? (args.__chatImages as string[]) : [];
       const saveIdx = Number(args.saveChatImageIndex);
@@ -5211,7 +5223,7 @@ export default function App() {
         const script = typeof args.script === 'string' ? args.script : '';
         if (!script.trim()) throw new Error(t('请提供要执行的建模脚本。', 'Please provide modeling script.'));
         const description = typeof args.description === 'string' ? args.description.trim() : '3SI Agent 建模';
-        const res = await sendDccCommand('run_script', { script, description }, 35000);
+        const res = await sendDccCommand('run_script', { script, description }, 180000);
         let captured = false;
         if (args.autoCapture !== false) {
           try {
@@ -5401,7 +5413,14 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
-        body: JSON.stringify({ action: op, path: rawPath }),
+        body: JSON.stringify({
+          action: op,
+          path: rawPath,
+          startLine: args.startLine,
+          endLine: args.endLine,
+          offset: args.offset,
+          limit: args.limit,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || t('读取本地文件失败。', 'Failed to read local file.'));
@@ -5415,7 +5434,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
-        body: JSON.stringify({ action: 'write_file', path: targetPath, content }),
+        body: JSON.stringify({ action: 'write_file', path: targetPath, content, append: Boolean(args.append) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || t('写入本地文件失败。', 'Failed to write local file.'));

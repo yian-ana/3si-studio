@@ -404,8 +404,9 @@ export interface AgentEntry {
 
 export interface AgentAttachment {
   id: string;
-  kind: 'model' | 'styleReference';
+  kind: 'model' | 'styleReference' | 'localFile';
   file: File;
+  localPath?: string;
 }
 
 export interface ProjectWorkspace {

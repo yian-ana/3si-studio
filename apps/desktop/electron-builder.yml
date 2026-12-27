@@ -7,7 +7,7 @@ asarUnpack:
   - apps/desktop/assets/**
   - apps/desktop/three-si-mcp.cjs
 extraMetadata:
-  version: 0.5.23
+  version: 0.5.24
   main: apps/desktop/main.cjs
   description: 3SI Studio
 directories:

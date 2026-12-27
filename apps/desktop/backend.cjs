@@ -1,6 +1,7 @@
 const { createServer } = require('node:http');
 const { createReadStream } = require('node:fs');
-const { mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises');
+const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises');
+const { createInterface } = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
@@ -407,7 +408,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       description: String(meta.description || '').trim().slice(0, 400),
       category: String(meta.category || '本地技能').trim().slice(0, 40) || '本地技能',
       kind: ['prompt', 'workflow', 'local_bridge'].includes(meta.kind) ? meta.kind : 'prompt',
-      instructions: body.slice(0, 4000),
+      instructions: body,
       tags,
       builtin: false,
       source: meta.source === 'community' ? 'community' : 'local',
@@ -489,7 +490,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
   async function saveLocalSkill(input) {
     await ensureStudioDirs();
     const name = String(input?.name || '').trim().slice(0, 80);
-    const instructions = String(input?.instructions || '').trim().slice(0, 4000);
+    const instructions = String(input?.instructions || '').trim();
     if (!name || !instructions) throw httpError(400, '请填写技能名称和技能指令内容。');
     const nowIso = new Date().toISOString();
     const id = typeof input.id === 'string' && input.id.trim() && !input.id.startsWith('builtin-')
@@ -922,33 +923,71 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
             throw httpError(403, '正式版仅支持 3SI 官方云端智能体。');
           }
           const provider = commercialMode ? 'cloud' : (body.provider ?? (getCodex() ? 'codex' : 'custom'));
-          if (provider === 'cloud') {
-            if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
-            return json(res, await trial.agentChat({
-              ...body,
-              tools: agentTools,
-              systemInstructions: agentInstructions,
-            }, signal));
-          }
-          if (provider === 'custom') return json(res, await agentCompletion(body, await getService('agent'), signal, fetchImpl));
-          const localAgents = { codex: getCodex, claude: getClaude, codebuddy: getCodeBuddy, antigravity: getAntigravity };
-          const names = { codex: 'Codex', claude: 'Claude Code', codebuddy: 'CodeBuddy Code', antigravity: 'Google Antigravity' };
-          if (!Object.hasOwn(localAgents, provider)) throw httpError(400, '未知的助手。');
-          const agent = localAgents[provider]();
-          if (!agent) throw httpError(409, `请先在 3SI Agent 中启用本机 ${names[provider]}。`);
-          if (body.stream === true) {
+          const openSseStream = () => {
             res.writeHead(200, {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache, no-transform',
               'Connection': 'keep-alive',
               'X-Content-Type-Options': 'nosniff',
             });
-            const emit = (eventName, payload) => {
+            return (eventName, payload) => {
               if (res.writableEnded || res.destroyed) return;
               try { res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`); } catch {}
             };
+          };
+          if (provider === 'cloud') {
+            if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
+            const cloudPayload = {
+              ...body,
+              tools: agentTools,
+              systemInstructions: agentInstructions,
+            };
+            if (body.stream === true && typeof trial.agentChatStream === 'function') {
+              const emit = openSseStream();
+              try {
+                const answer = await trial.agentChatStream(cloudPayload, signal, {
+                  onThinking: (text) => emit('thinking', { text }),
+                  onDelta: (text) => emit('delta', { text }),
+                });
+                emit('done', { message: answer });
+              } catch (err) {
+                emit('error', { error: err?.message || '3SI Cloud 智能体执行失败。' });
+              } finally {
+                if (!res.writableEnded) res.end();
+              }
+              return;
+            }
+            return json(res, await trial.agentChat(cloudPayload, signal));
+          }
+          if (provider === 'custom') {
+            const svc = await getService('agent');
+            if (body.stream === true) {
+              const emit = openSseStream();
+              try {
+                const answer = await agentCompletion(body, svc, signal, fetchImpl, {
+                  onThinking: (text) => emit('thinking', { text }),
+                  onDelta: (text) => emit('delta', { text }),
+                });
+                emit('done', { message: answer });
+              } catch (err) {
+                emit('error', { error: err?.message || '智能体执行失败。' });
+              } finally {
+                if (!res.writableEnded) res.end();
+              }
+              return;
+            }
+            return json(res, await agentCompletion(body, svc, signal, fetchImpl));
+          }
+          const localAgents = { codex: getCodex, claude: getClaude, codebuddy: getCodeBuddy, antigravity: getAntigravity };
+          const names = { codex: 'Codex', claude: 'Claude Code', codebuddy: 'CodeBuddy Code', antigravity: 'Google Antigravity' };
+          if (!Object.hasOwn(localAgents, provider)) throw httpError(400, '未知的助手。');
+          const agent = localAgents[provider]();
+          if (!agent) throw httpError(409, `请先在 3SI Agent 中启用本机 ${names[provider]}。`);
+          if (body.stream === true) {
+            const emit = openSseStream();
             try {
               const answer = await agent.completion(body, signal, {
+                onThinking: (text) => emit('thinking', { text }),
                 onDelta: (text) => emit('delta', { text }),
                 onStep: (step) => emit('step', step),
               });
@@ -1027,7 +1066,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         return json(res, { ok: true });
       }
       case 'POST /api/agent/workspace-fs': {
-        const body = await readJson(req, 512 * 1024);
+        const body = await readJson(req, 16 * 1024 * 1024);
         const op = String(body.action || 'list_dir').trim().toLowerCase();
         const rawPath = String(body.path || body.directory || '').trim().replace(/^["']|["']$/g, '');
         if (!rawPath) throw httpError(400, '请提供有效的本地路径。');
@@ -1038,37 +1077,82 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
             throw httpError(403, '安全保护：禁止向系统目录写入文件。');
           }
           const content = typeof body.content === 'string' ? body.content : '';
-          if (content.length > 512 * 1024) throw httpError(400, '写入内容超过 512 KB 上限。');
           await mkdir(path.dirname(resolved), { recursive: true });
-          await writeFile(resolved, content, 'utf8');
-          return json(res, { ok: true, path: resolved, bytes: Buffer.byteLength(content, 'utf8') });
+          if (body.append === true) await appendFile(resolved, content, 'utf8');
+          else await writeFile(resolved, content, 'utf8');
+          return json(res, { ok: true, path: resolved, appended: Boolean(body.append), bytes: Buffer.byteLength(content, 'utf8') });
         }
         if (op === 'read_file') {
           const fstat = await stat(resolved).catch(() => null);
           if (!fstat?.isFile()) throw httpError(404, `找不到文件：${resolved}`);
-          if (fstat.size > 512 * 1024) throw httpError(400, '文本文件超过 512 KB，请分段或用脚本读取。');
-          const content = await readFile(resolved, 'utf8');
-          return json(res, { ok: true, path: resolved, size: fstat.size, content: content.slice(0, 128 * 1024) });
+          const startLine = Math.max(1, Math.floor(Number(body.startLine) || 1));
+          const requestedEnd = Number(body.endLine);
+          const endLine = Number.isFinite(requestedEnd) && requestedEnd >= startLine
+            ? Math.min(startLine + 1999, Math.floor(requestedEnd))
+            : startLine + 799;
+          const maxWindowBytes = 96 * 1024;
+          const pickedLines = [];
+          let lineNo = 0;
+          let pickedBytes = 0;
+          let hitByteCap = false;
+          let lastPickedLine = startLine - 1;
+          const stream = createReadStream(resolved, { encoding: 'utf8' });
+          const rl = createInterface({ input: stream, crlfDelay: Infinity });
+          try {
+            for await (const line of rl) {
+              lineNo += 1;
+              if (lineNo >= startLine && lineNo <= endLine && !hitByteCap) {
+                const lineText = line.length > 8192 ? `${line.slice(0, 8192)} …[单行过长已截断]` : line;
+                const b = Buffer.byteLength(lineText, 'utf8') + 1;
+                if (pickedLines.length > 0 && pickedBytes + b > maxWindowBytes) {
+                  hitByteCap = true;
+                } else {
+                  pickedLines.push(lineText);
+                  pickedBytes += b;
+                  lastPickedLine = lineNo;
+                }
+              }
+              if (lineNo > endLine && lineNo >= 200_000) {
+                break;
+              }
+            }
+          } finally {
+            rl.close();
+            stream.destroy();
+          }
+          const hasMore = lineNo > lastPickedLine;
+          return json(res, {
+            ok: true,
+            path: resolved,
+            size: fstat.size,
+            startLine,
+            endLine: Math.max(startLine - 1, lastPickedLine),
+            totalLines: lineNo,
+            hasMore,
+            ...(hasMore ? { nextStartLine: lastPickedLine + 1 } : {}),
+            content: pickedLines.join('\n'),
+          });
         }
         if (op === 'list_images') {
           const dstat = await stat(resolved).catch(() => null);
           if (!dstat?.isDirectory()) throw httpError(404, `找不到文件夹：${resolved}`);
           const imgExts = new Set(['.png', '.jpg', '.jpeg', '.webp']);
           const skipDirs = new Set(['node_modules', '.git', '$recycle.bin']);
+          const limit = Math.min(2000, Math.max(1, Math.floor(Number(body.limit) || 1000)));
           const images = [];
           const queue = [{ dir: resolved, depth: 0 }];
           let scanned = 0;
-          while (queue.length && scanned < 3000 && images.length < 200) {
+          while (queue.length && scanned < 20000 && images.length < limit) {
             const cur = queue.shift();
             let entries;
             try { entries = await readdir(cur.dir, { withFileTypes: true }); } catch { continue; }
             entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
             for (const entry of entries) {
               scanned += 1;
-              if (scanned > 3000 || images.length >= 200) break;
+              if (scanned > 20000 || images.length >= limit) break;
               const full = path.join(cur.dir, entry.name);
               if (entry.isDirectory()) {
-                if (cur.depth < 3 && !skipDirs.has(entry.name.toLowerCase())) queue.push({ dir: full, depth: cur.depth + 1 });
+                if (cur.depth < 5 && !skipDirs.has(entry.name.toLowerCase())) queue.push({ dir: full, depth: cur.depth + 1 });
               } else if (entry.isFile() && imgExts.has(path.extname(entry.name).toLowerCase())) {
                 const st = await stat(full).catch(() => null);
                 images.push({ name: entry.name, path: full, size: st?.size || 0 });
@@ -1080,21 +1164,36 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const dstat = await stat(resolved).catch(() => null);
         if (!dstat?.isDirectory()) throw httpError(404, `找不到文件夹：${resolved}`);
         const entries = await readdir(resolved, { withFileTypes: true });
-        const items = entries.slice(0, 120).map((e) => ({
+        entries.sort((a, b) => (Number(b.isDirectory()) - Number(a.isDirectory())) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+        const offset = Math.max(0, Math.floor(Number(body.offset) || 0));
+        const limit = Math.min(2000, Math.max(1, Math.floor(Number(body.limit) || 500)));
+        const items = entries.slice(offset, offset + limit).map((e) => ({
           name: e.name,
           type: e.isDirectory() ? 'dir' : 'file',
           path: path.join(resolved, e.name),
         }));
-        return json(res, { ok: true, directory: resolved, count: items.length, items });
+        return json(res, {
+          ok: true,
+          directory: resolved,
+          total: entries.length,
+          offset,
+          count: items.length,
+          hasMore: offset + items.length < entries.length,
+          items,
+        });
       }
       case 'POST /api/agent/run-command': {
-        const body = await readJson(req, 64 * 1024);
+        const body = await readJson(req, 128 * 1024);
         const command = String(body.command || '').trim();
-        if (!command || command.length > 8000) throw httpError(400, '请提供有效的命令内容。');
+        if (!command || command.length > 32000) throw httpError(400, '请提供有效的命令内容。');
+        if (/\b(?:diskpart|bcdedit|format-volume)\b/i.test(command)
+          || /(?:\brm\b|\bdel\b|\brd\b|\brmdir\b|remove-item)[^\r\n;|&]*c:[\\/](?:windows|program files)/i.test(command)) {
+          throw httpError(403, '安全保护：禁止对系统核心目录或磁盘分区执行破坏性命令。');
+        }
         const cwd = body.cwd ? path.resolve(String(body.cwd).trim()) : os.homedir();
         const cwdStat = await stat(cwd).catch(() => null);
         const effectiveCwd = cwdStat?.isDirectory() ? cwd : os.homedir();
-        const timeoutMs = Math.min(120_000, Math.max(5000, Number(body.timeoutMs) || 45_000));
+        const timeoutMs = Math.min(180_000, Math.max(5000, Number(body.timeoutMs) || 60_000));
         const shellExe = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
         const shellArgs = process.platform === 'win32'
           ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]
@@ -1104,13 +1203,23 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           let stdout = '';
           let stderr = '';
           let done = false;
+          const killTree = () => {
+            if (process.platform === 'win32' && child.pid) {
+              execFile('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true }, () => {});
+            } else {
+              try { child.kill(); } catch {}
+            }
+          };
+          const onReqClose = () => { if (!res.writableEnded) { killTree(); finish(-1, false); } };
+          res.once('close', onReqClose);
           const finish = (exitCode, timedOut = false) => {
             if (done) return;
             done = true;
             clearTimeout(timer);
+            res.off('close', onReqClose);
             resolve({ ok: exitCode === 0 && !timedOut, exitCode, timedOut, cwd: effectiveCwd, stdout: stdout.slice(0, 24000), stderr: stderr.slice(0, 12000) });
           };
-          const timer = setTimeout(() => { try { child.kill(); } catch {} finish(-1, true); }, timeoutMs);
+          const timer = setTimeout(() => { killTree(); finish(-1, true); }, timeoutMs);
           child.stdout.on('data', (d) => { if (stdout.length < 32000) stdout += d.toString('utf8'); });
           child.stderr.on('data', (d) => { if (stderr.length < 16000) stderr += d.toString('utf8'); });
           child.on('error', (err) => { stderr += String(err?.message || err); finish(-1); });
@@ -1363,19 +1472,18 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       }
       case 'POST /api/dcc/commands': {
         if (!dccBridge) throw httpError(503, 'DCC 实时桥接服务未启动。');
-        const body = await readJson(req, 1024 * 1024);
+        const body = await readJson(req, 8 * 1024 * 1024);
         const action = String(body.action || '').trim();
         const params = body.params && typeof body.params === 'object' ? { ...body.params } : {};
         if (action === 'run_script') {
           const script = typeof params.script === 'string' ? params.script : '';
           if (!script.trim()) throw httpError(400, '建模脚本不能为空。');
-          if (script.length > 64 * 1024) throw httpError(400, '单次建模脚本过长，请分段执行。');
           if (/\b(DOSCommand|ShellLaunch|HiddenDOSCommand|deleteFile|removeDir|subprocess|os\.system|os\.remove|os\.unlink|shutil\.rmtree|FileUtils\.rm|File\.delete|File\.unlink|Dir\.rmdir|Kernel\.system|Kernel\.exec|Process\.spawn)\b/i.test(script)) {
             throw httpError(400, '安全策略已拦截：建模脚本禁止调用删除文件或执行系统命令的接口。');
           }
           params.scriptB64 = Buffer.from(script, 'utf8').toString('base64');
         }
-        const defaultTimeout = action === 'run_script' ? 30_000 : 15_000;
+        const defaultTimeout = action === 'run_script' ? 180_000 : 25_000;
         const result = await dccBridge.enqueueCommand(body.provider, action, params, body.timeoutMs || defaultTimeout);
         return json(res, result);
       }
