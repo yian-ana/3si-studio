@@ -4365,11 +4365,34 @@ export default function App() {
   const canvasImageHistory = canvasNodes.filter(node => node.generation && node.image).slice().reverse();
   const latestCanvasImage = [...canvasNodes].reverse().find(node => node.generation || (node.kind === 'result' && node.taskId));
 
-  const projectForAgent = () => ({
+  const parentFolderOf = (folder: string) => {
+    const cleaned = folder.replace(/[\\/]+$/, '');
+    const idx = Math.max(cleaned.lastIndexOf('\\'), cleaned.lastIndexOf('/'));
+    return idx > 2 ? cleaned.slice(0, idx) : '';
+  };
+
+  const normalizeWinDir = (p: string) => p.trim().replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+
+  const resolveCurrentProjectFolders = () => {
+    const id = currentProjectIdRef.current || currentProjectId;
+    const matched = id ? projects.find((p) => p.id === id) : undefined;
+    const projectFolder = (matched?.storageFolder || '').trim();
+    const rawParent = projectFolder ? parentFolderOf(projectFolder) : '';
+    const defaultRoot = (desktopPreferences?.folder || '').trim();
+    const isParentDefaultRoot = Boolean(rawParent && defaultRoot && normalizeWinDir(rawParent) === normalizeWinDir(defaultRoot));
+    const projectParentFolder = isParentDefaultRoot ? projectFolder : rawParent;
+    return { projectFolder, projectParentFolder };
+  };
+
+  const projectForAgent = () => {
+    const { projectFolder, projectParentFolder } = resolveCurrentProjectFolders();
+    return {
     inProject: Boolean(currentProjectId),
     activeView: currentProjectId ? activePage : 'home',
     name: currentProjectName,
-    projects: projects.slice(0, 40).map((p) => ({ id: p.id, name: p.name })),
+    ...(projectFolder ? { projectFolder } : {}),
+    ...(projectParentFolder ? { projectParentFolder } : {}),
+    projects: projects.slice(0, 40).map((p) => ({ id: p.id, name: p.name, ...(p.storageFolder ? { projectFolder: p.storageFolder } : {}) })),
     hasModel: Boolean(modelBlob || sketchUpLink?.nativeAssetId),
     objects: sceneObjects.length,
     camera: viewedCamera ? { id: viewedCamera.id, name: viewedCamera.name, focalLength: viewedCamera.focalLength, twoPoint: viewedCamera.projectionMode === 'two-point', frame: viewedCamera.frame } : null,
@@ -4392,7 +4415,8 @@ export default function App() {
       generate: desktopPreferences?.serviceAssignments?.generate?.model,
       edit: desktopPreferences?.serviceAssignments?.edit?.model,
     },
-  });
+    };
+  };
 
   const ensureCanvasApi = async () => {
     setWorkspaceModal(null);
@@ -5040,6 +5064,7 @@ export default function App() {
           name: p.name,
           updatedAt: p.updatedAt,
           current: p.id === currentProjectId,
+          ...(p.storageFolder ? { projectFolder: p.storageFolder, projectParentFolder: parentFolderOf(p.storageFolder) || undefined } : {}),
         })),
       };
     }
@@ -5123,8 +5148,21 @@ export default function App() {
           providers,
           hint: onlineProviders.length
             ? undefined
-            : t('当前没有在线连接的建模软件。请先打开 SketchUp / Blender / 3ds Max（如首次使用或刚升级，请在「设置 → 通用 → 建模软件插件」点一次「一键安装插件」并重启软件；3ds Max 需打开顶部菜单 3SI → 实时视口联动面板）。', 'No modeling software is currently connected. Install/update plugins in Settings -> General -> 3D Software Plugins and launch SketchUp / Blender / 3ds Max.'),
+            : t('当前没有在线连接的建模软件。你可以直接调用 dcc_modeling(action="launch", provider="3ds-max" | "sketchup" | "blender") 自动启动对应软件并等待连线，无需让用户手动打开。', 'No modeling software is currently connected. You can directly call dcc_modeling(action="launch", provider="3ds-max" | "sketchup" | "blender") to launch it automatically.'),
         };
+      }
+      if (action === 'launch') {
+        const targetProvider = typeof args.provider === 'string' ? args.provider.trim().toLowerCase() : '3ds-max';
+        const filePath = typeof (args.filePath ?? args.path) === 'string' ? String(args.filePath ?? args.path).trim() : '';
+        const r = await fetch('/api/dcc/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({ provider: targetProvider, ...(filePath ? { filePath } : {}), waitForOnline: true, timeoutMs: 75000 }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || t(`自动启动 ${targetProvider} 失败。`, `Failed to launch ${targetProvider}.`));
+        return d;
       }
       let provider = typeof args.provider === 'string' ? args.provider.trim().toLowerCase() : '';
       if (!['sketchup', 'blender', '3ds-max'].includes(provider)) {
@@ -5195,7 +5233,16 @@ export default function App() {
       return { ok: true, projectId: createdId, name: projectName };
     }
     if (name === 'find_local_files') {
-      const targetDir = args.directory ?? args.path ?? args.folder ?? args.dir ?? args.folderPath ?? '';
+      const { projectFolder, projectParentFolder } = resolveCurrentProjectFolders();
+      const normalizeDir = (p: string) => p.trim().replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+      const rawTargetDir = args.directory ?? args.path ?? args.folder ?? args.dir ?? args.folderPath ?? '';
+      const requestedDir = typeof rawTargetDir === 'string' ? rawTargetDir.trim() : '';
+      const isExactProjectSubfolder = Boolean(
+        requestedDir && projectFolder && projectParentFolder && normalizeDir(requestedDir) === normalizeDir(projectFolder),
+      );
+      const targetDir = !requestedDir || isExactProjectSubfolder
+        ? (projectParentFolder || projectFolder)
+        : requestedDir;
       if (args.openInExplorer === true) {
         const res = await fetch('/api/agent/open-local-path', {
           method: 'POST',
@@ -5219,6 +5266,214 @@ export default function App() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || t('查找本机文件失败。', 'Failed to search local files.'));
+      return data;
+    }
+    if (name === 'local_read') {
+      const op = String(args.action || 'list_dir').trim().toLowerCase();
+      const { projectFolder, projectParentFolder } = resolveCurrentProjectFolders();
+      const defaultDir = projectParentFolder || projectFolder || desktopPreferences?.folder || '';
+      const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : defaultDir;
+      const loadLocalImageScaled = async (filePath: string, maxEdge: number) => {
+        const r = await fetch('/api/agent/read-local-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({ filePath }),
+        });
+        if (!r.ok) throw new Error(t(`无法读取本地图片：${filePath}`, `Unable to read local image: ${filePath}`));
+        const blob = await r.blob();
+        const bmp = await createImageBitmap(blob);
+        try {
+          const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height, 1));
+          const w = Math.max(1, Math.round(bmp.width * scale));
+          const h = Math.max(1, Math.round(bmp.height * scale));
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) throw new Error('Canvas unavailable');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(bmp, 0, 0, w, h);
+          return { dataUrl: c.toDataURL('image/jpeg', 0.82), width: bmp.width, height: bmp.height };
+        } finally {
+          bmp.close();
+        }
+      };
+      if (op === 'inspect_images') {
+        const list = Array.isArray(args.paths) ? args.paths.map((p) => String(p || '').trim()).filter(Boolean).slice(0, 6)
+          : (rawPath ? [rawPath] : []);
+        if (!list.length) throw new Error(t('请提供要查看的本地图片路径（paths）。', 'Please provide image file paths to inspect.'));
+        const loaded: Array<{ index: number; path: string; width: number; height: number }> = [];
+        const visionImages: string[] = [];
+        for (let i = 0; i < list.length; i += 1) {
+          const img = await loadLocalImageScaled(list[i], 1280);
+          loaded.push({ index: i + 1, path: list[i], width: img.width, height: img.height });
+          visionImages.push(img.dataUrl);
+        }
+        return { ok: true, count: loaded.length, inspected: loaded, _visionImages: visionImages };
+      }
+      if (op === 'contact_sheet') {
+        if (!rawPath) throw new Error(t('请提供要生成缩略图拼版的文件夹路径。', 'Please provide a folder path for the contact sheet.'));
+        const r = await fetch('/api/agent/workspace-fs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({ action: 'list_images', path: rawPath }),
+        });
+        const d = await r.json().catch(() => ({})) as { directory?: string; total?: number; images?: Array<{ name: string; path: string; size: number }>; error?: string };
+        if (!r.ok) throw new Error(d.error || t('读取文件夹照片失败。', 'Failed to list folder images.'));
+        const allImages = Array.isArray(d.images) ? d.images : [];
+        if (!allImages.length) return { ok: true, directory: d.directory || rawPath, totalImages: 0, page: 1, totalPages: 0, items: [] };
+        const pageSize = 25;
+        const totalPages = Math.ceil(allImages.length / pageSize);
+        const page = Math.min(totalPages, Math.max(1, Number(args.page) || 1));
+        const slice = allImages.slice((page - 1) * pageSize, page * pageSize);
+        const cols = 5;
+        const rows = Math.max(1, Math.ceil(slice.length / cols));
+        const cellW = 320;
+        const cellH = 260;
+        const sheet = document.createElement('canvas');
+        sheet.width = cols * cellW;
+        sheet.height = rows * cellH;
+        const ctx = sheet.getContext('2d');
+        if (!ctx) throw new Error('Canvas unavailable');
+        ctx.fillStyle = '#111113';
+        ctx.fillRect(0, 0, sheet.width, sheet.height);
+        const items: Array<{ code: string; name: string; path: string }> = [];
+        for (let i = 0; i < slice.length; i += 1) {
+          const item = slice[i];
+          const globalIdx = (page - 1) * pageSize + i + 1;
+          const code = String(globalIdx).padStart(3, '0');
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x0 = col * cellW;
+          const y0 = row * cellH;
+          items.push({ code, name: item.name, path: item.path });
+          ctx.fillStyle = '#1c1c1f';
+          ctx.fillRect(x0 + 6, y0 + 6, cellW - 12, cellH - 12);
+          try {
+            const rr = await fetch('/api/agent/read-local-file', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal,
+              body: JSON.stringify({ filePath: item.path }),
+            });
+            if (rr.ok) {
+              const bmp = await createImageBitmap(await rr.blob());
+              try {
+                const pad = 10;
+                const availW = cellW - pad * 2;
+                const availH = cellH - 38;
+                const sc = Math.min(availW / Math.max(1, bmp.width), availH / Math.max(1, bmp.height));
+                const dw = Math.round(bmp.width * sc);
+                const dh = Math.round(bmp.height * sc);
+                const dx = x0 + Math.round((cellW - dw) / 2);
+                const dy = y0 + 8 + Math.round((availH - dh) / 2);
+                ctx.drawImage(bmp, dx, dy, dw, dh);
+              } finally {
+                bmp.close();
+              }
+            }
+          } catch {}
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.82)';
+          ctx.fillRect(x0 + 10, y0 + 10, 56, 26);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 15px ui-monospace, Consolas, monospace';
+          ctx.fillText(code, x0 + 20, y0 + 28);
+          ctx.fillStyle = '#d4d4d8';
+          ctx.font = '12px sans-serif';
+          ctx.fillText(item.name.slice(0, 26), x0 + 12, y0 + cellH - 12);
+        }
+        const sheetDataUrl = sheet.toDataURL('image/jpeg', 0.84);
+        return {
+          ok: true,
+          directory: d.directory || rawPath,
+          totalImages: allImages.length,
+          page,
+          totalPages,
+          items,
+          hint: '5×5 缩略图拼版已送入视觉上下文。如需看清某几张的尺寸或局部细节，请调用 local_read(action="inspect_images", paths=[对应完整路径])。',
+          _visionImages: [sheetDataUrl],
+        };
+      }
+      const res = await fetch('/api/agent/workspace-fs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ action: op, path: rawPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || t('读取本地文件失败。', 'Failed to read local file.'));
+      return data;
+    }
+    if (name === 'local_write') {
+      const targetPath = typeof args.path === 'string' ? args.path.trim() : '';
+      const content = typeof args.content === 'string' ? args.content : '';
+      if (!targetPath) throw new Error(t('请提供写入文件路径。', 'Please provide target file path.'));
+      const res = await fetch('/api/agent/workspace-fs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ action: 'write_file', path: targetPath, content }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || t('写入本地文件失败。', 'Failed to write local file.'));
+      return data;
+    }
+    if (name === 'local_shell') {
+      const command = typeof args.command === 'string' ? args.command.trim() : '';
+      if (!command) throw new Error(t('请提供要执行的命令。', 'Please provide command to run.'));
+      const { projectFolder, projectParentFolder } = resolveCurrentProjectFolders();
+      const cwd = (typeof args.cwd === 'string' && args.cwd.trim())
+        ? args.cwd.trim()
+        : (projectParentFolder || projectFolder || desktopPreferences?.folder || '');
+      const res = await fetch('/api/agent/run-command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ command, cwd, timeoutMs: args.timeoutMs }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || t('命令执行失败。', 'Command execution failed.'));
+      return data;
+    }
+    if (name === 'web_research') {
+      const op = String(args.action || 'search').trim().toLowerCase();
+      const res = await fetch('/api/agent/web-research', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ action: op, query: args.query, url: args.url }),
+      });
+      const data = await res.json().catch(() => ({})) as { images?: Array<{ url: string; dataUrl: string }>; error?: string; [k: string]: unknown };
+      if (!res.ok) throw new Error(data.error || t('联网请求失败。', 'Web request failed.'));
+      if (Array.isArray(data.images) && data.images.length > 0) {
+        const visionImages: string[] = [];
+        for (const item of data.images.slice(0, 4)) {
+          try {
+            const b = await (await fetch(item.dataUrl)).blob();
+            const bmp = await createImageBitmap(b);
+            try {
+              const sc = Math.min(1, 1024 / Math.max(bmp.width, bmp.height, 1));
+              const c = document.createElement('canvas');
+              c.width = Math.max(1, Math.round(bmp.width * sc));
+              c.height = Math.max(1, Math.round(bmp.height * sc));
+              const ctx = c.getContext('2d');
+              if (ctx) {
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, c.width, c.height);
+                ctx.drawImage(bmp, 0, 0, c.width, c.height);
+                visionImages.push(c.toDataURL('image/jpeg', 0.8));
+              }
+            } finally {
+              bmp.close();
+            }
+          } catch {}
+        }
+        const { images: rawImgs, ...rest } = data;
+        return { ...rest, fetchedImageCount: rawImgs.length, imageUrls: rawImgs.map((i) => i.url), ...(visionImages.length ? { _visionImages: visionImages } : {}) };
+      }
       return data;
     }
     if (name === 'import_local_model') {
@@ -5966,6 +6221,49 @@ export default function App() {
     throw new Error(t('暂不支持此操作。', 'Unsupported tool action.'));
   };
 
+  const executeAgentToolRef = useRef(executeAgentTool);
+  executeAgentToolRef.current = executeAgentTool;
+  useEffect(() => {
+    if (!desktop) return;
+    const es = new EventSource('/api/mcp/events');
+    const onToolCall = async (ev: MessageEvent) => {
+      let payload: { id?: string; name?: string; arguments?: Record<string, unknown> } | null = null;
+      try { payload = JSON.parse(ev.data); } catch { return; }
+      if (!payload?.id || !payload.name) return;
+      try {
+        const rawRes = await executeAgentToolRef.current(payload.name, payload.arguments ?? {}, AbortSignal.timeout(175_000));
+        let imageDataUrl: string | undefined;
+        let cleanResult: unknown = rawRes;
+        if (rawRes && typeof rawRes === 'object' && '_visionImages' in (rawRes as Record<string, unknown>)) {
+          const { _visionImages, ...rest } = rawRes as Record<string, unknown> & { _visionImages?: string[] };
+          cleanResult = rest;
+          if (Array.isArray(_visionImages) && _visionImages[0]) imageDataUrl = _visionImages[0];
+        } else if (['read_project', 'control_3d_camera', 'dcc_modeling', 'annotate_live_viewport', 'annotate_viewport'].includes(payload.name)) {
+          try {
+            const snap = await agentContext(true);
+            imageDataUrl = snap.images?.viewport;
+          } catch {}
+        }
+        await fetch('/api/mcp/result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: payload.id, ok: true, result: cleanResult, ...(imageDataUrl ? { imageDataUrl } : {}) }),
+        });
+      } catch (err) {
+        await fetch('/api/mcp/result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: payload.id, ok: false, error: err instanceof Error ? err.message : String(err) }),
+        }).catch(() => {});
+      }
+    };
+    es.addEventListener('tool_call', onToolCall as unknown as EventListener);
+    return () => {
+      es.removeEventListener('tool_call', onToolCall as unknown as EventListener);
+      es.close();
+    };
+  }, []);
+
   const openBilling = useCallback(async () => {
     if (!requireAuth(tGlobal('登录后才能查看积分', 'Sign in to view credit balance'))) return;
     setIsBillingOpen(true);
@@ -6005,22 +6303,48 @@ export default function App() {
   );
   const renderAgentPanel = (projectId: string | null) => {
     const provider = commercialMode ? 'cloud' : ((projectId ? agentProvider : libraryAgentProvider) ?? defaultAgent);
+    const { projectFolder, projectParentFolder } = resolveCurrentProjectFolders();
+    const agentWorkingDir = projectParentFolder || projectFolder || desktopPreferences?.folder || '';
+    const localModelAgent = provider === 'codex' || provider === 'codebuddy' || provider === 'antigravity' ? provider : null;
+    const localAgentModels = localModelAgent === 'codex'
+      ? (desktopPreferences?.codex?.models ?? [])
+      : localModelAgent
+        ? (desktopPreferences?.[localModelAgent]?.models ?? [])
+        : [];
+    const localAgentModel = localModelAgent
+      ? (desktopPreferences?.agentModels?.[localModelAgent]
+        || (localModelAgent === 'codex' ? desktopPreferences?.codex?.currentModel : desktopPreferences?.[localModelAgent]?.currentModel)
+        || localAgentModels[0]?.id
+        || '')
+      : '';
+    const localModelDisplayName = localAgentModels.find((m) => m.id === localAgentModel)?.name || localAgentModel;
     const activeModelLabel = provider === 'custom'
       ? (desktopPreferences?.services.agent?.model || t('未配置模型', 'No model configured'))
       : provider === 'codex'
-        ? (desktopPreferences?.codex?.plan ? `Codex (${desktopPreferences.codex.plan})` : t('Codex 默认模型', 'Codex Default'))
+        ? (localModelDisplayName || (desktopPreferences?.codex?.plan ? `Codex (${desktopPreferences.codex.plan})` : t('Codex 默认模型', 'Codex Default')))
         : provider === 'claude'
           ? t('Claude 默认模型', 'Claude Default')
           : provider === 'codebuddy'
-            ? (desktopPreferences?.codebuddy?.currentModel || t('CodeBuddy 默认模型', 'CodeBuddy Default'))
+            ? (localModelDisplayName || t('CodeBuddy 默认模型', 'CodeBuddy Default'))
             : provider === 'antigravity'
-              ? (desktopPreferences?.antigravity?.currentModel || t('Antigravity 默认模型', 'Antigravity Default'))
+              ? (localModelDisplayName || t('Antigravity 默认模型', 'Antigravity Default'))
               : undefined;
     return desktop && <div hidden={!agentOpen}><AgentPanel key="global-3si-agent"
-    projectId={projectId} commercialMode={commercialMode} provider={provider} available={availableAgents}
+    projectId={projectId} workingDir={agentWorkingDir} commercialMode={commercialMode} provider={provider} available={availableAgents}
     cloudAgentModels={cloudAgentModels}
     cloudAgentModel={cloudAgentModel || cloudAgentModels[0]?.id}
     onCloudAgentModelChange={setCloudAgentModel}
+    localAgentModels={localAgentModels}
+    localAgentModel={localAgentModel}
+    onLocalAgentModelChange={localModelAgent && desktop?.setAgentModel
+      ? (modelId) => {
+        const setModel = desktop?.setAgentModel;
+        if (!setModel) return;
+        void setModel(localModelAgent, modelId)
+          .then((next) => setDesktopPreferences(next))
+          .catch((err) => setError(err instanceof Error ? tr(err.message) : t('切换智能体模型失败。', 'Failed to switch agent model.')));
+      }
+      : undefined}
     activeModelLabel={activeModelLabel}
     skills={desktopSkills}
     activeSkillId={activeSkillId}

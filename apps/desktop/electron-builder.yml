@@ -5,8 +5,9 @@ artifactName: 3SI-Setup-x64.${ext}
 asar: true
 asarUnpack:
   - apps/desktop/assets/**
+  - apps/desktop/three-si-mcp.cjs
 extraMetadata:
-  version: 0.5.22
+  version: 0.5.23
   main: apps/desktop/main.cjs
   description: 3SI Studio
 directories:

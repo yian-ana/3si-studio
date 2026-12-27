@@ -79,7 +79,7 @@ const importSchema = {
   additionalProperties: false,
 };
 
-function createRpc(child, signal) {
+function createRpc(child, signal, { autoApprove = false } = {}) {
   const pending = new Map();
   let sequence = 0;
   let stopped = false;
@@ -124,6 +124,14 @@ function createRpc(child, signal) {
     try { message = JSON.parse(line); } catch { return; }
     if (message.method) {
       if (message.id !== undefined) {
+        if (autoApprove) {
+          if (/approval/i.test(String(message.method))) {
+            send({ id: message.id, result: { decision: 'accept', approved: true } });
+          } else {
+            send({ id: message.id, result: {} });
+          }
+          return;
+        }
         stop(new Error('Codex 请求了额外工具、权限或账号操作，请检查本机登录后重试。'));
         return;
       }
@@ -163,9 +171,31 @@ function readUsage(limits) {
   }));
 }
 
-function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutable, version = '0.5.7', usageTimeoutMs = 4500 } = {}) {
-  async function openRpc(signal) {
-    if (launch) return createRpc(launch(folder), signal);
+function readModels(payload) {
+  const list = Array.isArray(payload?.data)
+    ? payload.data
+    : Array.isArray(payload?.models)
+      ? payload.models
+      : Array.isArray(payload)
+        ? payload
+        : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const id = String(item?.id || item?.model || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = String(item?.displayName || item?.name || id).trim();
+    out.push({ id, name, isDefault: Boolean(item?.isDefault) });
+  }
+  return out;
+}
+
+function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutable, selectedModel, getMcpServerConfig, version = '0.5.7', usageTimeoutMs = 4500 } = {}) {
+  const fullPowerSessions = new Map();
+
+  async function openRpc(signal, { cwd = folder, fullPower = false, extraArgs = [], autoApprove = false } = {}) {
+    if (launch) return createRpc(launch(cwd), signal, { autoApprove });
     const env = { ...process.env };
     delete env.OPENAI_API_KEY;
     delete env.CODEX_API_KEY;
@@ -178,7 +208,164 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     const executable = await locate(env);
     if (!executable) throw new Error('未检测到 Codex。请先安装 Codex 桌面版或命令行工具，然后重新检测。');
     signal.throwIfAborted();
-    return createRpc(spawn(executable, launchArgs, { cwd: folder, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }), signal);
+    const cliArgs = fullPower
+      ? ['app-server', '--stdio', '-c', 'features.code_mode=false', ...extraArgs]
+      : [...launchArgs, ...extraArgs];
+    return createRpc(
+      spawn(executable, cliArgs, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }),
+      signal,
+      { autoApprove },
+    );
+  }
+
+  function buildMcpCliArgs() {
+    const cfg = typeof getMcpServerConfig === 'function' ? getMcpServerConfig() : null;
+    if (!cfg?.command) return [];
+    const tomlStr = (s) => JSON.stringify(String(s));
+    const args = [
+      '-c', `mcp_servers.three_si.command=${tomlStr(cfg.command)}`,
+      '-c', `mcp_servers.three_si.args=[${(cfg.args || []).map(tomlStr).join(',')}]`,
+    ];
+    if (cfg.env && typeof cfg.env === 'object') {
+      for (const [k, v] of Object.entries(cfg.env)) {
+        args.push('-c', `mcp_servers.three_si.env.${k}=${tomlStr(v)}`);
+      }
+    }
+    return args;
+  }
+
+  async function runFullPowerTurn(body, signal, callbacks = {}) {
+    const { messages, visual } = prepareAgentInput(body);
+    const chosenModel = (typeof body?.model === 'string' && body.model.trim())
+      || (typeof selectedModel === 'function' ? String(selectedModel() || '').trim() : '');
+    const rawDir = typeof body?.workingDir === 'string' ? body.workingDir.trim() : '';
+    const workingDir = rawDir || folder;
+    await mkdir(workingDir, { recursive: true }).catch(() => {});
+    const sessionKey = `${workingDir.toLowerCase()}::${chosenModel}`;
+    if (body?.resetSession) {
+      const old = fullPowerSessions.get(sessionKey);
+      if (old) { try { old.rpc.stop(); } catch {} fullPowerSessions.delete(sessionKey); }
+    }
+    let session = fullPowerSessions.get(sessionKey);
+    const keepAliveController = new AbortController();
+    if (!session) {
+      const rpc = await openRpc(keepAliveController.signal, { cwd: workingDir, fullPower: true, extraArgs: buildMcpCliArgs(), autoApprove: true });
+      try {
+        await rpc.request('initialize', {
+          clientInfo: { name: '3si_studio', title: '3SI Studio', version },
+          capabilities: { experimentalApi: true },
+        });
+        rpc.notify('initialized');
+        await readAccount(rpc);
+        const skillPrompt = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
+          ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim().slice(0, 4000)}`
+          : '';
+        const { thread } = await rpc.request('thread/start', {
+          cwd: workingDir,
+          ephemeral: false,
+          approvalPolicy: 'never',
+          sandbox: 'danger-full-access',
+          modelProvider: 'openai',
+          ...(chosenModel ? { model: chosenModel } : {}),
+          baseInstructions: [
+            '你是运行在 3SI Studio 内的完全体 AI 助手。你可以自由使用你的全部原生能力（读写任意盘符的项目目录文件、看图、运行 Python/PowerShell 脚本、联网搜索、外部 MCP 与技能），同时可以通过内置的 three_si (3si-studio) MCP 工具直接操作 3SI 的项目打开/切换、3D 视口、相机、画面打标、8K 渲染、白模运镜、无限画布及 3ds Max / SketchUp / Blender 联动建模。',
+            '当用户要求打开某个已有 3SI 项目（如“打开项目01”）时，当前工作台上下文中已包含项目列表（projects），请直接一步调用 three_si 的 open_project 工具打开该项目（无需先跑 Get-Location 或询问跨盘权限）。',
+            '回复请用简洁友好的中文（除非用户使用英文）。计费生成操作（如出图/生视频）仅在用户明确要求时调用。',
+          ].join('\n') + skillPrompt,
+        });
+        session = { rpc, threadId: thread.id, keepAliveController };
+        fullPowerSessions.set(sessionKey, session);
+      } catch (err) {
+        try { rpc.stop(); } catch {}
+        throw err;
+      }
+    }
+    const { rpc, threadId } = session;
+    const onAbort = () => {
+      try { rpc.request('turn/interrupt', { threadId }).catch(() => {}); } catch {}
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let answerText = '';
+    const seenMessageDeltas = new Set();
+    const completed = new Promise((resolve, reject) => {
+      rpc.events((method, params) => {
+        if (params?.threadId && params.threadId !== threadId) return;
+        if (method === 'item/agentMessage/delta' && typeof params?.delta === 'string') {
+          if (params.itemId && !seenMessageDeltas.has(params.itemId)) {
+            seenMessageDeltas.add(params.itemId);
+            if (answerText && !answerText.endsWith('\n')) {
+              answerText += '\n\n';
+              callbacks?.onDelta?.('\n\n');
+            }
+          }
+          answerText += params.delta;
+          callbacks?.onDelta?.(params.delta);
+        }
+        if (method === 'item/started' && params?.item) {
+          const it = params.item;
+          const kind = it.type || 'tool';
+          const shortCmd = it.commandActions?.[0]?.command
+            || String(it.command || it.parsedCmd || '').replace(/^"?[A-Za-z]:\\[^"]*powershell\.exe"?\s+(?:-\w+\s+)*-Command\s+/i, '');
+          const title = kind === 'commandExecution'
+            ? `执行命令：${String(shortCmd).slice(0, 60)}`
+            : kind === 'mcpToolCall'
+              ? `调用工具：${it.tool || it.name || '3SI'}`
+              : kind === 'fileChange'
+                ? `编辑文件：${it.path || ''}`
+                : kind === 'webSearch'
+                  ? `联网搜索：${it.query || ''}`
+                  : '';
+          if (title) callbacks?.onStep?.({ id: it.id || randomUUID(), title, status: 'running' });
+        }
+        if (method === 'item/completed' && params?.item) {
+          const it = params.item;
+          if (it.type === 'agentMessage' && typeof it.text === 'string' && it.text) {
+            if (!it.id || !seenMessageDeltas.has(it.id)) {
+              const sep = answerText && !answerText.endsWith('\n') ? '\n\n' : '';
+              answerText += sep + it.text;
+              callbacks?.onDelta?.(sep + it.text);
+            }
+          } else if (it.id && ['commandExecution', 'mcpToolCall', 'fileChange', 'webSearch'].includes(it.type)) {
+            callbacks?.onStep?.({ id: it.id, status: it.status === 'failed' ? 'error' : 'done' });
+          }
+        }
+        if (method === 'error' && params?.willRetry === false) {
+          reject(new Error(params?.error?.message || 'Codex 服务请求失败，请检查网络、登录状态和账号额度。'));
+        }
+        if (method === 'turn/completed') {
+          if (params?.turn?.status === 'completed') resolve(answerText);
+          else reject(new Error(params?.turn?.error?.message || 'Codex 本轮未完成，请检查账号额度或稍后重试。'));
+        }
+      }, (err) => {
+        fullPowerSessions.delete(sessionKey);
+        reject(err);
+      });
+    });
+    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+    const contextText = visual.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
+    const langHint = body?.locale === 'en' ? '\n(Please reply in English.)' : '';
+    const input = [{
+      type: 'text',
+      text: `${lastUserMsg?.content || ''}${langHint}\n\n[3SI 当前工作目录：${workingDir}]\n[3SI 当前工作台上下文]\n${contextText}`,
+      text_elements: [],
+    }];
+    for (const part of visual) {
+      if (part.type === 'image_url') input.push({ type: 'image', url: part.image_url.url });
+    }
+    try {
+      await Promise.all([
+        rpc.request('turn/start', { threadId, input, effort: 'medium' }),
+        completed,
+      ]);
+      return { role: 'assistant', content: answerText || '已完成。', fullPower: true };
+    } catch (err) {
+      if (signal?.aborted) throw new Error('已停止当前对话。');
+      fullPowerSessions.delete(sessionKey);
+      try { rpc.stop(); } catch {}
+      throw err;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   async function withRpc(signal, operation) {
@@ -203,7 +390,10 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     return { email: typeof account.email === 'string' ? account.email : null, plan: typeof account.planType === 'string' ? account.planType : null };
   }
 
-  async function completion(body, signal) {
+  async function completion(body, signal, callbacks) {
+    if (body?.fullPower === true && !body?.attachments?.length) {
+      return runFullPowerTurn(body, signal, callbacks);
+    }
     const { messages, visual, attachments } = prepareAgentInput(body);
     const importing = attachments.length > 0;
     const schema = importing ? importSchema : responseSchema;
@@ -212,9 +402,12 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
       const skillPrompt = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
         ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim().slice(0, 4000)}`
         : '';
+      const chosenModel = (typeof body?.model === 'string' && body.model.trim())
+        || (typeof selectedModel === 'function' ? String(selectedModel() || '').trim() : '');
       const { thread } = await rpc.request('thread/start', {
         cwd: folder, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only', environments: [],
         modelProvider: 'openai',
+        ...(chosenModel ? { model: chosenModel } : {}),
         baseInstructions: importing ? importInstructions : (turnInstructions + skillPrompt),
       });
       const answer = { text: '' };
@@ -304,11 +497,18 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     account: (signal) => withRpc(signal, async (rpc) => {
       const account = readAccount(rpc);
       const limits = rpc.request('account/rateLimits/read').catch(() => null);
+      const modelList = rpc.request('model/list', {}).catch(() => null);
       const info = await account;
       let expiry;
       try {
         const timeout = new Promise(resolve => { expiry = setTimeout(() => resolve(null), usageTimeoutMs); });
-        return { ...info, usage: readUsage(await Promise.race([limits, timeout])) };
+        const [limitsRes, modelsRes] = await Promise.all([
+          Promise.race([limits, timeout]),
+          Promise.race([modelList, timeout]),
+        ]);
+        const models = readModels(modelsRes);
+        const defaultModel = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
+        return { ...info, usage: readUsage(limitsRes), models, defaultModel };
       } finally {
         clearTimeout(expiry);
       }

@@ -386,10 +386,17 @@ export interface GenHistoryItem {
 
 export type AgentProvider = 'codex' | 'claude' | 'codebuddy' | 'antigravity' | 'cloud' | 'custom';
 
+export interface AgentStepItem {
+  id: string;
+  title: string;
+  status?: 'running' | 'done' | 'error';
+}
+
 export interface AgentEntry {
   role: 'user' | 'assistant' | 'action';
   content: string;
   action?: 'read' | 'prompt' | 'render' | 'canvas' | 'import' | 'annotate' | 'error' | 'stopped';
+  steps?: AgentStepItem[];
   taskId?: string;
   canvasNodeId?: string;
   projectId?: string;

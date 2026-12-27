@@ -106,7 +106,9 @@ function antigravityBridge(folder, { locate = async () => {
   return executable && { executable };
 }, readUsage = readAntigravityUsage, ...options } = {}) {
   return acpAgentBridge(folder, {
-    name: 'Google Antigravity', locate, readUsage, args: ['acp', '--agent', '3si-studio', '--sandbox'],
+    name: 'Google Antigravity', locate, readUsage,
+    args: ['acp', '--agent', '3si-studio', '--sandbox'],
+    fullPowerArgs: ['acp'],
     async prepare(cwd) {
       const agents = path.join(cwd, '.agents', 'agents');
       await fs.mkdir(agents, { recursive: true });

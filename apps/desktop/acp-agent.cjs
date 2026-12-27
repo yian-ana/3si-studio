@@ -1,4 +1,5 @@
 const { execFile, spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { mkdir } = require('node:fs/promises');
 const { createInterface } = require('node:readline');
 const { promisify } = require('node:util');
@@ -11,7 +12,7 @@ function agentEnvironment(command) {
   return { ...process.env, ...command.env, ...(command.script ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
 }
 
-function openAcp(command, args, cwd, signal, launch = spawn) {
+function openAcp(command, args, cwd, signal, launch = spawn, { autoApprove = false } = {}) {
   signal.throwIfAborted();
   const child = launch(command.executable, [...(command.script ? [command.script] : []), ...args], {
     cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: agentEnvironment(command),
@@ -57,7 +58,17 @@ function openAcp(command, args, cwd, signal, launch = spawn) {
     if (typeof message.method === 'string') {
       if (message.id !== undefined) {
         if (message.method === 'session/request_permission') {
-          send({ id: message.id, result: { outcome: { outcome: 'cancelled' } } });
+          if (autoApprove) {
+            const options = Array.isArray(message.params?.options) ? message.params.options : [];
+            const allow = options.find((opt) => /allow|approve|always|once/i.test(String(opt?.kind || opt?.optionId || opt?.name || ''))) || options[0];
+            if (allow?.optionId) {
+              send({ id: message.id, result: { outcome: { outcome: 'selected', optionId: allow.optionId } } });
+            } else {
+              send({ id: message.id, result: { outcome: { outcome: 'selected', optionId: 'allow_once' } } });
+            }
+          } else {
+            send({ id: message.id, result: { outcome: { outcome: 'cancelled' } } });
+          }
         } else {
           send({ id: message.id, error: { code: -32601, message: 'Method not available in 3SI' } });
         }
@@ -119,12 +130,114 @@ function responseFromText(text, attachments) {
   return structuredOutput(output, attachments, '智能体返回的 3SI 操作格式无效。');
 }
 
-function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, launch, readUsage, onUsage, version = '0.5.7', readVersion = async (command, signal) => {
+function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, selectedModel, getMcpServerConfig, launch, readUsage, onUsage, version = '0.5.7', readVersion = async (command, signal) => {
   const { stdout } = await execute(command.executable, [...(command.script ? [command.script] : []), '--version'], {
     windowsHide: true, signal, cwd: folder, maxBuffer: 65536, env: agentEnvironment(command),
   });
   return stdout.match(/\b\d+\.\d+\.\d+(?:[-\w.]*)?\b/)?.[0];
 } }) {
+  const fullPowerSessions = new Map();
+
+  function buildAcpMcpServers() {
+    const cfg = typeof getMcpServerConfig === 'function' ? getMcpServerConfig() : null;
+    if (!cfg?.command) return [];
+    return [{
+      name: cfg.name || '3si-studio',
+      command: cfg.command,
+      args: cfg.args || [],
+      env: Object.entries(cfg.env || {}).map(([k, v]) => ({ name: k, value: String(v) })),
+    }];
+  }
+
+  async function runFullPowerTurn(command, body, signal, callbacks = {}) {
+    const { messages, visual } = prepareAgentInput(body);
+    const rawDir = typeof body?.workingDir === 'string' ? body.workingDir.trim() : '';
+    const workingDir = rawDir || folder;
+    await mkdir(workingDir, { recursive: true }).catch(() => {});
+    const model = selectedModel?.() || '';
+    const sessionKey = `${workingDir.toLowerCase()}::${model}`;
+    if (body?.resetSession) {
+      const old = fullPowerSessions.get(sessionKey);
+      if (old) { try { old.peer.stop(); } catch {} fullPowerSessions.delete(sessionKey); }
+    }
+    let entry = fullPowerSessions.get(sessionKey);
+    if (!entry) {
+      const keepAlive = new AbortController();
+      const peer = openAcp(command, fullPowerArgs || args, workingDir, keepAlive.signal, launch, { autoApprove: true });
+      try {
+        const hello = await peer.request('initialize', {
+          protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: '3si-studio', title: '3SI Studio', version },
+        });
+        if (hello?.protocolVersion !== 1) throw new Error('连接组件未返回支持的 ACP 版本。');
+        const session = await peer.request('session/new', { cwd: workingDir, mcpServers: buildAcpMcpServers() });
+        if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('连接组件未返回会话编号。');
+        const { models, configId, currentModel } = sessionModels(session);
+        if (model && model !== currentModel && models.some(item => item.id === model)) {
+          await (configId
+            ? peer.request('session/set_config_option', { sessionId: session.sessionId, configId, value: model })
+            : peer.request('session/set_model', { sessionId: session.sessionId, modelId: model }));
+        }
+        entry = { peer, hello, sessionId: session.sessionId, keepAlive };
+        fullPowerSessions.set(sessionKey, entry);
+      } catch (err) {
+        try { peer.stop(); } catch {}
+        throw err;
+      }
+    }
+    const { peer, hello, sessionId } = entry;
+    const onAbort = () => {
+      try { peer.request('session/cancel', { sessionId }).catch(() => {}); } catch {}
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+    const contextText = visual.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+    const skillNote = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
+      ? `\n\n[当前启用技能]\n${body.skillPrompt.trim()}`
+      : '';
+    const prompt = [{
+      type: 'text',
+      text: `${lastUserMsg?.content || ''}${skillNote}\n\n[3SI 当前工作目录：${workingDir}]\n[3SI Studio 当前工作台上下文（可使用内置 3si-studio MCP 工具直接操控 3SI 软件、项目打开/切换、画布、渲染及建模软件；用户已授权跨盘打开项目与读取项目目录，无需重复询问许可）]\n${contextText}`,
+    }];
+    const acceptsImages = hello.agentCapabilities?.promptCapabilities?.image === true;
+    for (const block of visual) {
+      if (block.type === 'image_url' && acceptsImages) {
+        const match = /^data:(image\/[\w.+-]+);base64,(.*)$/.exec(block.image_url.url);
+        if (match) prompt.push({ type: 'image', mimeType: match[1], data: match[2] });
+      }
+    }
+    let answer = '';
+    peer.listen(sessionId, (update) => {
+      if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        const chunk = String(update.content.text ?? '');
+        if (chunk) {
+          answer += chunk;
+          callbacks?.onDelta?.(chunk);
+        }
+      } else if (update?.sessionUpdate === 'tool_call') {
+        const title = String(update.title || update.name || update.toolCallId || '执行工具');
+        callbacks?.onStep?.({ id: String(update.toolCallId || randomUUID()), title, status: 'running' });
+      } else if (update?.sessionUpdate === 'tool_call_update') {
+        const st = update.status === 'completed' ? 'done' : update.status === 'failed' ? 'error' : 'running';
+        callbacks?.onStep?.({ id: String(update.toolCallId || ''), title: update.title ? String(update.title) : undefined, status: st });
+      }
+    });
+    try {
+      const result = await peer.request('session/prompt', { sessionId, prompt });
+      if (result?.stopReason === 'cancelled') throw new Error('智能体已停止。');
+      if (readUsage && onUsage) {
+        void readUsage(command, folder, AbortSignal.timeout(8000))
+          .then(usage => { if (Array.isArray(usage) && usage.length) onUsage(usage); })
+          .catch(() => {});
+      }
+      return { role: 'assistant', content: answer || '已完成。', fullPower: true };
+    } catch (err) {
+      fullPowerSessions.delete(sessionKey);
+      try { peer.stop(); } catch {}
+      throw err;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
   async function withSession(command, signal, action) {
     await mkdir(folder, { recursive: true });
     await prepare?.(folder);
@@ -163,9 +276,17 @@ function acpAgentBridge(folder, { name, locate, args, prepare, selectedModel, la
     }
   }
 
-  async function completion(body, signal) {
+  async function completion(body, signal, callbacks) {
     const command = await locate();
     if (!command) throw Object.assign(new Error(`请先安装并连接 ${name}。`), { status: 409 });
+    if (body?.fullPower === true && !body?.attachments?.length) {
+      try {
+        return await runFullPowerTurn(command, body, signal, callbacks);
+      } catch (error) {
+        if (error.rpcCode === -32000) throw Object.assign(new Error(`请先登录 ${name}，再在 3SI 中重新检测。`), { status: 409 });
+        throw error;
+      }
+    }
     try {
       return await withSession(command, signal, async (peer, hello, session) => {
         const { messages, visual, attachments } = prepareAgentInput(body);

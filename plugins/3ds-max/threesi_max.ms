@@ -768,6 +768,33 @@ struct ThreeSI_LiveBridgeImpl
 
 ThreeSI_Live = ThreeSI_LiveBridgeImpl()
 
+-- 后台常驻静默监听定时器：随 3ds Max 启动自动连线 3SI（无需手动打开实时联动面板，空白场景也可直接建模）
+global ThreeSI_BgCmdTimer
+global ThreeSI_BgBusy = false
+
+fn ThreeSI_BgPollTick sender args = (
+    if ThreeSI_BgBusy do return ()
+    if (try (ThreeSI_LiveBridgeRollout != undefined and ThreeSI_LiveBridgeRollout.open) catch (false)) do return ()
+    ThreeSI_BgBusy = true
+    try (
+        ThreeSI_Live.pollAndRunCommand()
+    ) catch ()
+    ThreeSI_BgBusy = false
+)
+
+try (
+    if ThreeSI_BgCmdTimer != undefined do (
+        ThreeSI_BgCmdTimer.Stop()
+        ThreeSI_BgCmdTimer.Dispose()
+    )
+) catch ()
+try (
+    ThreeSI_BgCmdTimer = dotNetObject "System.Windows.Forms.Timer"
+    ThreeSI_BgCmdTimer.Interval = 900
+    dotNet.addEventHandler ThreeSI_BgCmdTimer "Tick" ThreeSI_BgPollTick
+    ThreeSI_BgCmdTimer.Start()
+) catch ()
+
 try (destroyDialog ThreeSI_LiveBridgeRollout) catch ()
 
 rollout ThreeSI_LiveBridgeRollout "3SI 实时视口联动" width:240 height:158 (

@@ -149,9 +149,16 @@ async function publicSettings() {
     isDefaultFolder: sameFolder(projectParent, defaultProjectFolder),
     sketchUpExecutable: nativeWorker ? null : await findSketchUpExecutable(),
     codex: commercialMode
-      ? { enabled: false, connected: false, email: null, plan: null, usage: [] }
-      : { enabled: preferences.codex === true, connected: Boolean(codexAccount), email: codexAccount?.email ?? null,
-        plan: codexAccount?.plan ?? null, usage: codexAccount?.usage ?? [] },
+      ? { enabled: false, connected: false, email: null, plan: null, usage: [], models: [], currentModel: null }
+      : {
+        enabled: preferences.codex === true,
+        connected: Boolean(codexAccount),
+        email: codexAccount?.email ?? null,
+        plan: codexAccount?.plan ?? null,
+        usage: codexAccount?.usage ?? [],
+        models: codexAccount?.models ?? [],
+        currentModel: preferences.agentModels?.codex || codexAccount?.defaultModel || null,
+      },
     claude: commercialMode ? { state: 'unchecked' } : claudeStatus,
     codebuddy: commercialMode
       ? { state: 'unchecked', enabled: false }
@@ -389,6 +396,14 @@ function registerSettings() {
   allowRenderer('desktop:agent-model', (id, model) => serializeChange(async () => {
     assertNotCommercial();
     await ensureTrialActive();
+    if (id === 'codex') {
+      const list = codexAccount?.models ?? [];
+      if (!codexAccount || (model !== '' && !list.some(item => item.id === model))) {
+        throw new Error('请先刷新 Codex 状态，再选择已返回的模型。');
+      }
+      await savePreferences({ ...preferences, agentModels: { ...preferences.agentModels, codex: model } });
+      return publicSettings();
+    }
     const status = id === 'antigravity' ? antigravityStatus : id === 'codebuddy' ? codeBuddyStatus : null;
     if (status?.state !== 'connected' || (model !== '' && !status.models.some(item => item.id === model))) {
       throw new Error('请先重新检测，再选择已返回的模型。');
@@ -906,10 +921,43 @@ async function launch() {
   const candidate = app.isPackaged ? path.join(process.resourcesPath, 'native-trial', 'threesi-skp.exe')
     : path.resolve(__dirname, '../../outputs/native-trial/threesi-skp.exe');
   if ((await fs.stat(candidate).catch(() => null))?.isFile()) nativeWorker = candidate;
+  const mcpScriptPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'apps', 'desktop', 'three-si-mcp.cjs')
+    : path.join(__dirname, 'three-si-mcp.cjs');
+  const resolveMcpNodeCommand = async () => {
+    const pathDirs = (process.env.Path || process.env.PATH || '')
+      .split(path.delimiter)
+      .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+      .filter(Boolean);
+    const candidates = [
+      ...pathDirs.map((d) => path.join(d, 'node.exe')),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'nodejs', 'node.exe'),
+      process.env.NVM_SYMLINK && path.join(process.env.NVM_SYMLINK, 'node.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'nodejs', 'node.exe'),
+    ].filter(Boolean);
+    const codexExe = await locateAgent('codex').then((r) => r?.executable).catch(() => null);
+    if (codexExe) candidates.push(path.join(path.dirname(codexExe), 'cua_node', 'bin', 'node.exe'));
+    for (const exe of candidates) {
+      if ((await fs.stat(exe).catch(() => null))?.isFile()) return exe;
+    }
+    return 'node';
+  };
+  const mcpNodeCommand = await resolveMcpNodeCommand();
+  const getMcpServerConfig = () => (origin ? {
+    name: '3si-studio',
+    command: mcpNodeCommand,
+    args: [mcpScriptPath],
+    env: {
+      THREE_SI_MCP_URL: origin,
+      THREE_SI_MCP_TOKEN: token,
+    },
+  } : null);
   if (!commercialMode) {
     codex = codexBridge(path.join(dataPath, 'codex-agent'), {
       resolveProxy: () => session.defaultSession.resolveProxy('https://chatgpt.com'),
       locate: async () => (await locateAgent('codex'))?.executable,
+      selectedModel: () => preferences.agentModels?.codex,
+      getMcpServerConfig,
       version: app.getVersion(),
     });
     claude = claudeBridge(path.join(dataPath, 'claude-agent'), {
@@ -922,10 +970,10 @@ async function launch() {
       },
     });
     codeBuddy = codeBuddyBridge(path.join(dataPath, 'codebuddy-agent'), {
-      locate: () => locateAgent('codebuddy'), selectedModel: () => preferences.agentModels?.codebuddy, version: app.getVersion(),
+      locate: () => locateAgent('codebuddy'), selectedModel: () => preferences.agentModels?.codebuddy, getMcpServerConfig, version: app.getVersion(),
     });
     antigravity = antigravityBridge(path.join(dataPath, 'antigravity-agent'), {
-      locate: () => locateAgent('antigravity'), selectedModel: () => preferences.agentModels?.antigravity, version: app.getVersion(),
+      locate: () => locateAgent('antigravity'), selectedModel: () => preferences.agentModels?.antigravity, getMcpServerConfig, version: app.getVersion(),
       onUsage(usage) {
         if (!preferences.antigravity) return;
         antigravityStatus = { ...antigravityStatus, usage };

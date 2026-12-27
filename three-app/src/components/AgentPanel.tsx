@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowUpRight, AtSign, Bot, Check, ChevronDown, ChevronRight, Cpu, FileText, Image,
   Loader2, MapPin, Mic, Paperclip, PencilLine, Send, Settings, Sparkles, Square, Upload, X,
 } from 'lucide-react';
-import type { AgentAttachment, AgentEntry, AgentProvider, DesktopSkill } from '../types';
+import type { AgentAttachment, AgentEntry, AgentProvider, AgentStepItem, DesktopSkill } from '../types';
 import type { CloudModelSummary } from './TrialAccount';
 import { collectSketchUpPath, type PendingSketchUpPart, type parseSketchUpPath } from '../lib/sketchupPath';
 import { tGlobal, useI18n } from '../lib/i18n';
@@ -16,12 +16,16 @@ export interface AgentContext {
 }
 interface Props {
   projectId: string | null;
+  workingDir?: string;
   commercialMode?: boolean;
   provider: AgentProvider;
   available: Record<AgentProvider, boolean>;
   cloudAgentModels?: CloudModelSummary[];
   cloudAgentModel?: string;
   onCloudAgentModelChange?(modelId: string): void;
+  localAgentModels?: { id: string; name: string }[];
+  localAgentModel?: string;
+  onLocalAgentModelChange?(modelId: string): void;
   activeModelLabel?: string;
   skills?: DesktopSkill[];
   activeSkillId?: string | null;
@@ -80,9 +84,81 @@ const actions = {
   find_local_files: { label: '查找本机文件', labelEn: 'Searching local files', doneEn: 'Local files searched', action: 'read' },
   import_local_model: { label: '导入本机模型', labelEn: 'Importing local model', doneEn: 'Local model imported', action: 'import' },
   dcc_modeling: { label: '操控建模软件', labelEn: 'Modeling in DCC software', doneEn: 'DCC modeling step done', action: 'import' },
+  local_read: { label: '读取文件 / 拼版看图', labelEn: 'Reading local files / images', doneEn: 'Local files inspected', action: 'read' },
+  local_write: { label: '写入本地文件', labelEn: 'Writing local file', doneEn: 'Local file written', action: 'prompt' },
+  local_shell: { label: '执行本机脚本命令', labelEn: 'Running local script', doneEn: 'Local script finished', action: 'read' },
+  web_research: { label: '联网检索 / 读取网页', labelEn: 'Searching / reading web page', doneEn: 'Web research finished', action: 'read' },
 } as const;
 
 const actionIcons = { read: FileText, prompt: PencilLine, render: Image, canvas: Image, import: Paperclip, annotate: MapPin, error: AlertCircle, stopped: Square };
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return (
+        <code key={i} className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[12px] text-emerald-200">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
+      return <strong key={i} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
+    }
+    return part;
+  });
+}
+
+function renderAgentMarkdown(content: string): React.ReactNode {
+  const segments = String(content || '').split(/(```[\s\S]*?```)/g);
+  return segments.map((seg, sIdx) => {
+    if (seg.startsWith('```') && seg.endsWith('```')) {
+      const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\r?\n/, '');
+      return (
+        <pre key={sIdx} className="my-2 overflow-x-auto rounded-lg border border-white/10 bg-black/40 p-2.5 font-mono text-xs text-zinc-200 whitespace-pre-wrap break-all">
+          {inner.trimEnd()}
+        </pre>
+      );
+    }
+    const lines = seg.split(/\r?\n/);
+    const blocks: React.ReactNode[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (blocks.length > 0 && i < lines.length - 1) blocks.push(<div key={`sp-${i}`} className="h-1.5" />);
+        continue;
+      }
+      const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (heading) {
+        blocks.push(<div key={i} className="mt-2 mb-1 font-semibold text-white">{renderInlineMarkdown(heading[2])}</div>);
+        continue;
+      }
+      const bullet = /^[-*•]\s+(.+)$/.exec(trimmed);
+      if (bullet) {
+        blocks.push(
+          <div key={i} className="flex items-start gap-1.5 pl-1 leading-relaxed">
+            <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-zinc-400" />
+            <span className="min-w-0 flex-1">{renderInlineMarkdown(bullet[1])}</span>
+          </div>,
+        );
+        continue;
+      }
+      const numbered = /^(\d+)[.)、]\s+(.+)$/.exec(trimmed);
+      if (numbered) {
+        blocks.push(
+          <div key={i} className="flex items-start gap-1.5 pl-0.5 leading-relaxed">
+            <span className="shrink-0 font-medium text-zinc-400">{numbered[1]}.</span>
+            <span className="min-w-0 flex-1">{renderInlineMarkdown(numbered[2])}</span>
+          </div>,
+        );
+        continue;
+      }
+      blocks.push(<div key={i} className="leading-relaxed">{renderInlineMarkdown(line)}</div>);
+    }
+    return <div key={sIdx}>{blocks}</div>;
+  });
+}
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -168,6 +244,16 @@ export function AgentPanel(props: Props) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [streamingReply, setStreamingReply] = useState('');
+  const [liveSteps, setLiveSteps] = useState<AgentStepItem[]>([]);
+  const [expandedStepEntries, setExpandedStepEntries] = useState<Record<number, boolean>>({});
+  const [liveStepsExpanded, setLiveStepsExpanded] = useState(true);
+  const [pendingShellApproval, setPendingShellApproval] = useState<{
+    command: string;
+    cwd: string;
+    resolve: (decision: 'once' | 'trust' | 'deny') => void;
+  } | null>(null);
+  const trustedDirsRef = useRef<Set<string>>(new Set());
   const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -274,6 +360,9 @@ export function AgentPanel(props: Props) {
       controller.current = null;
       setBusy(false);
       current.current.setBusy(false);
+      setStreamingReply('');
+      setLiveSteps([]);
+      setPendingShellApproval(null);
       setStatus('');
     }
   }
@@ -303,6 +392,9 @@ export function AgentPanel(props: Props) {
       controller.current = null;
       setBusy(false);
       current.current.setBusy(false);
+      setStreamingReply('');
+      setLiveSteps([]);
+      setPendingShellApproval(null);
       setStatus('');
     }
   }
@@ -329,8 +421,8 @@ export function AgentPanel(props: Props) {
         errors.push(t(`${file.name} 是空文件，请重新选择。`, `${file.name} is empty. Please choose another file.`));
       } else if (kind === 'styleReference') {
         const currentImgCount = next.filter((item) => item.kind === 'styleReference').length;
-        if (currentImgCount >= 4) {
-          errors.push(t('单次对话最多添加 4 张图片。', 'Up to 4 images can be attached per message.'));
+        if (currentImgCount >= 6) {
+          errors.push(t('单次对话最多添加 6 张图片。', 'Up to 6 images can be attached per message.'));
         } else {
           next.push({ id: crypto.randomUUID(), kind, file });
         }
@@ -455,7 +547,10 @@ export function AgentPanel(props: Props) {
         controller.current = null;
         setBusy(false);
         current.current.setBusy(false);
-        setStatus('');
+        setStreamingReply('');
+      setLiveSteps([]);
+      setPendingShellApproval(null);
+      setStatus('');
       }
       return;
     }
@@ -492,7 +587,7 @@ export function AgentPanel(props: Props) {
             : t('读取当前软件状态…', 'Reading workspace context…'));
       const chatImageDataUrls: string[] = [];
       const chatImageVisionUrls: string[] = [];
-      for (const item of imageAttachments.slice(0, 4)) {
+      for (const item of imageAttachments.slice(0, 6)) {
         chatImageDataUrls.push(await blobToDataUrl(item.file));
         chatImageVisionUrls.push(await compressImageForAgentVision(item.file, 1024));
       }
@@ -507,7 +602,7 @@ export function AgentPanel(props: Props) {
       let context = {
         context: {
           ...(baseContext.context ?? {}),
-          ...(chatImageDataUrls.length ? { chatImages: imageAttachments.slice(0, 4).map((item, idx) => ({ index: idx + 1, name: item.file.name })) } : {}),
+          ...(chatImageDataUrls.length ? { chatImages: imageAttachments.slice(0, 6).map((item, idx) => ({ index: idx + 1, name: item.file.name })) } : {}),
         },
         images: mergedImages,
       };
@@ -524,7 +619,98 @@ export function AgentPanel(props: Props) {
       const combinedSkillPrompt = activeSkill
         ? `${activeSkill.instructions}${englishReplyDirective}`
         : (englishReplyDirective ? englishReplyDirective.trim() : '');
-      for (let step = 0; step < 10; step++) {
+
+      const collectedSteps: AgentStepItem[] = [];
+      const upsertStep = (item: { id: string; title?: string; status?: AgentStepItem['status'] }) => {
+        const idx = collectedSteps.findIndex((s) => s.id === item.id);
+        if (idx >= 0) {
+          collectedSteps[idx] = { ...collectedSteps[idx], ...(item.title ? { title: item.title } : {}), status: item.status ?? collectedSteps[idx].status };
+        } else {
+          collectedSteps.push({ id: item.id, title: item.title || t('执行操作', 'Running step'), status: item.status ?? 'running' });
+        }
+        setLiveSteps([...collectedSteps]);
+      };
+      setStreamingReply('');
+      setLiveSteps([]);
+
+      const useNativeFullPowerStream = !local && !modelAttachments.length
+        && ['codex', 'antigravity', 'codebuddy'].includes(current.current.provider);
+
+      if (useNativeFullPowerStream) {
+        setStatus(t('正在思考与执行…', 'Thinking & executing…'));
+        const response = await fetch('/api/agent/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abort.signal,
+          body: JSON.stringify({
+            projectId: current.current.projectId,
+            workingDir: current.current.workingDir,
+            provider: current.current.provider,
+            fullPower: true,
+            stream: true,
+            locale,
+            ...(combinedSkillPrompt ? { skillPrompt: combinedSkillPrompt } : {}),
+            ...context,
+            messages,
+            attachments: [],
+          }),
+        });
+        if (!response.ok || !response.body) {
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(errData.error ? tr(errData.error) : t('智能体请求失败。', 'Agent request failed.'));
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamedText = '';
+        let doneMessage: { content?: string } | null = null;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary: number;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const rawBlock = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            let eventType = 'message';
+            let dataText = '';
+            for (const line of rawBlock.split('\n')) {
+              if (line.startsWith('event:')) eventType = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataText += line.slice(5).trim();
+            }
+            if (!dataText) continue;
+            let payload: Record<string, unknown>;
+            try { payload = JSON.parse(dataText); } catch { continue; }
+            if (eventType === 'delta' && typeof payload.text === 'string') {
+              streamedText += payload.text;
+              setStreamingReply(streamedText);
+            } else if (eventType === 'step') {
+              upsertStep({
+                id: String(payload.id || crypto.randomUUID()),
+                title: typeof payload.title === 'string' ? payload.title : '',
+                status: (payload.status as AgentStepItem['status']) || 'running',
+              });
+            } else if (eventType === 'done') {
+              doneMessage = (payload.message as { content?: string }) || null;
+            } else if (eventType === 'error') {
+              throw new Error(typeof payload.error === 'string' ? payload.error : t('智能体执行失败。', 'Agent execution failed.'));
+            }
+          }
+        }
+        const finalText = (doneMessage?.content || streamedText || '').trim() || t('已完成。', 'Done.');
+        const finishedSteps = collectedSteps.map((s) => (s.status === 'running' ? { ...s, status: 'done' as const } : s));
+        setStreamingReply('');
+        setLiveSteps([]);
+        current.current.append({
+          role: 'assistant',
+          content: finalText,
+          ...(finishedSteps.length ? { steps: finishedSteps } : {}),
+        });
+        return;
+      }
+
+      let activeLocalVisionImages: string[] = [];
+      for (let step = 0; step < 16; step++) {
         abort.signal.throwIfAborted();
         setStatus(t('正在思考…', 'Thinking…'));
         const response = await fetch('/api/agent/chat', {
@@ -569,8 +755,19 @@ export function AgentPanel(props: Props) {
           return;
         }
         messages.push(message);
+        if (!message.tool_calls?.length) {
+          const finishedSteps = collectedSteps.map((s) => (s.status === 'running' ? { ...s, status: 'done' as const } : s));
+          setLiveSteps([]);
+          if (message.content || finishedSteps.length) {
+            current.current.append({
+              role: 'assistant',
+              content: message.content || t('已完成。', 'Done.'),
+              ...(finishedSteps.length ? { steps: finishedSteps } : {}),
+            });
+          }
+          return;
+        }
         if (message.content) current.current.append({ role: 'assistant', content: message.content });
-        if (!message.tool_calls?.length) return;
         for (const call of message.tool_calls) {
           abort.signal.throwIfAborted();
           const name = call.function.name;
@@ -580,30 +777,83 @@ export function AgentPanel(props: Props) {
             if (renderAttempted) throw new Error(t('本轮已尝试生成一次，请查看结果或错误后再发送下一条要求。', 'One generation was already run in this turn. Review the result before requesting another.'));
             renderAttempted = true;
           }
-          setStatus(isEn ? `${labelEn}…` : `${label}…`);
           const parsedArgs = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+          const stepId = call.id || crypto.randomUUID();
+          const stepDetail = name === 'local_shell'
+            ? `${isEn ? labelEn : label}：${String(parsedArgs.command || '').slice(0, 50)}`
+            : name === 'local_read'
+              ? `${isEn ? labelEn : label}（${String(parsedArgs.action || 'read')}）`
+              : name === 'web_research'
+                ? `${isEn ? labelEn : label}：${String(parsedArgs.query || parsedArgs.url || '').slice(0, 45)}`
+                : (isEn ? labelEn : label);
+          upsertStep({ id: stepId, title: stepDetail, status: 'running' });
+          setStatus(`${stepDetail}…`);
+
+          if (name === 'local_shell') {
+            const targetCwd = (typeof parsedArgs.cwd === 'string' && parsedArgs.cwd.trim())
+              ? parsedArgs.cwd.trim()
+              : (current.current.workingDir || '');
+            const dirKey = (targetCwd || '__default__').toLowerCase();
+            if (!trustedDirsRef.current.has(dirKey)) {
+              const decision = await new Promise<'once' | 'trust' | 'deny'>((resolve) => {
+                setPendingShellApproval({
+                  command: String(parsedArgs.command || ''),
+                  cwd: targetCwd,
+                  resolve: (d) => {
+                    setPendingShellApproval(null);
+                    resolve(d);
+                  },
+                });
+              });
+              if (decision === 'trust') trustedDirsRef.current.add(dirKey);
+              if (decision === 'deny') {
+                upsertStep({ id: stepId, status: 'error' });
+                messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, deniedByUser: true, error: '用户拒绝了本次本机命令执行。' }) });
+                continue;
+              }
+            }
+          }
+
           if (chatImageDataUrls.length) parsedArgs.__chatImages = chatImageDataUrls;
-          const result = await current.current.execute(name, parsedArgs, abort.signal);
-          const renderResult = result as { taskId?: string; canvasNodeId?: string; projectId?: string };
-          current.current.append({
-            role: 'action',
-            content: isEn ? doneEn : `${label}完成`,
-            action,
-            taskId: renderResult.taskId,
-            canvasNodeId: renderResult.canvasNodeId,
-            projectId: renderResult.projectId,
-          });
-          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
-          if (['control_3d_camera', 'open_project', 'switch_view', 'import_local_model', 'bind_3d_material', 'annotate_viewport', 'dcc_modeling'].includes(name)) {
-            await new Promise((r) => window.setTimeout(r, 150));
+          const rawResult = await current.current.execute(name, parsedArgs, abort.signal);
+          upsertStep({ id: stepId, status: 'done' });
+
+          let cleanResult: unknown = rawResult;
+          if (rawResult && typeof rawResult === 'object' && '_visionImages' in (rawResult as Record<string, unknown>)) {
+            const { _visionImages, ...rest } = rawResult as Record<string, unknown> & { _visionImages?: string[] };
+            cleanResult = rest;
+            if (Array.isArray(_visionImages) && _visionImages.length) {
+              activeLocalVisionImages = _visionImages.slice(0, 6);
+            }
+          }
+
+          const renderResult = cleanResult as { taskId?: string; canvasNodeId?: string; projectId?: string };
+          if (renderResult?.taskId || renderResult?.canvasNodeId || renderResult?.projectId) {
+            current.current.append({
+              role: 'action',
+              content: isEn ? doneEn : `${label}完成`,
+              action,
+              taskId: renderResult.taskId,
+              canvasNodeId: renderResult.canvasNodeId,
+              projectId: renderResult.projectId,
+            });
+          }
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(cleanResult) });
+
+          const needsContextRefresh = ['control_3d_camera', 'open_project', 'switch_view', 'import_local_model', 'bind_3d_material', 'annotate_viewport', 'dcc_modeling'].includes(name);
+          if (needsContextRefresh || activeLocalVisionImages.length > 0) {
+            if (needsContextRefresh) await new Promise((r) => window.setTimeout(r, 150));
             try {
-              const refreshed = await current.current.context(current.current.acceptsImages !== false);
+              const refreshed = needsContextRefresh
+                ? await current.current.context(current.current.acceptsImages !== false)
+                : baseContext;
               const nextImages: Record<string, string> = { ...(refreshed.images ?? {}) };
               chatImageVisionUrls.forEach((dataUrl, idx) => { nextImages[`chatImage${idx + 1}`] = dataUrl; });
+              activeLocalVisionImages.forEach((dataUrl, idx) => { nextImages[`localImage${idx + 1}`] = dataUrl; });
               context = {
                 context: {
                   ...(refreshed.context ?? {}),
-                  ...(chatImageDataUrls.length ? { chatImages: imageAttachments.slice(0, 4).map((item, idx) => ({ index: idx + 1, name: item.file.name })) } : {}),
+                  ...(chatImageDataUrls.length ? { chatImages: imageAttachments.slice(0, 6).map((item, idx) => ({ index: idx + 1, name: item.file.name })) } : {}),
                 },
                 images: nextImages,
               };
@@ -623,6 +873,9 @@ export function AgentPanel(props: Props) {
       controller.current = null;
       setBusy(false);
       current.current.setBusy(false);
+      setStreamingReply('');
+      setLiveSteps([]);
+      setPendingShellApproval(null);
       setStatus('');
     }
   }
@@ -671,7 +924,39 @@ export function AgentPanel(props: Props) {
 
         {!configured && <button type="button" onClick={props.onSettings} className="primary-button mt-4">{t('配置助手', 'Configure Agent')}</button>}
         {props.entries.map((entry, index) => {
-          if (entry.role !== 'action') return <div key={index} className={`desktop-agent-message desktop-agent-${entry.role} text-sm`}>{entry.content}</div>;
+          if (entry.role !== 'action') {
+            const hasSteps = Boolean(entry.steps?.length);
+            const stepsOpen = Boolean(expandedStepEntries[index]);
+            return (
+              <div key={index} className="mb-2">
+                {hasSteps && (
+                  <div className="mb-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedStepEntries((prev) => ({ ...prev, [index]: !prev[index] }))}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-xs text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-200"
+                    >
+                      {stepsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>{t(`已执行 ${entry.steps!.length} 个步骤`, `Completed ${entry.steps!.length} step(s)`)}</span>
+                    </button>
+                    {stepsOpen && (
+                      <div className="mt-1.5 grid gap-1 rounded-lg border border-white/10 bg-black/25 px-3 py-2 text-xs text-zinc-400">
+                        {entry.steps!.map((st) => (
+                          <div key={st.id} className="flex items-center gap-2">
+                            <Check size={12} className={st.status === 'error' ? 'shrink-0 text-red-400' : 'shrink-0 text-emerald-400'} />
+                            <span className="min-w-0 truncate">{st.title}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className={`desktop-agent-message desktop-agent-${entry.role} text-sm`}>
+                  {entry.role === 'assistant' ? renderAgentMarkdown(entry.content) : entry.content}
+                </div>
+              </div>
+            );
+          }
           const Icon = entry.action ? actionIcons[entry.action] : FileText;
           const taskId = entry.taskId;
           const projectId = entry.projectId;
@@ -697,6 +982,48 @@ export function AgentPanel(props: Props) {
             </div>
           );
         })}
+        {busy && liveSteps.length > 0 && (
+          <div className="mb-2 rounded-xl border border-white/10 bg-white/[0.03] p-2.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setLiveStepsExpanded((v) => !v)}
+              className="flex w-full items-center justify-between text-zinc-300"
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                <Loader2 size={13} className="animate-spin text-emerald-400" />
+                {t(`正在执行（${liveSteps.length} 步）`, `Running (${liveSteps.length} steps)`)}
+              </span>
+              {liveStepsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+            {liveStepsExpanded && (
+              <div className="mt-2 grid gap-1 border-t border-white/10 pt-2 text-zinc-400">
+                {liveSteps.map((st) => (
+                  <div key={st.id} className="flex items-center gap-2">
+                    {st.status === 'running'
+                      ? <Loader2 size={12} className="shrink-0 animate-spin text-emerald-400" />
+                      : <Check size={12} className={st.status === 'error' ? 'shrink-0 text-red-400' : 'shrink-0 text-emerald-400'} />}
+                    <span className="min-w-0 truncate">{st.title}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {pendingShellApproval && (
+          <div className="mb-3 rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs text-zinc-100">
+            <div className="mb-1.5 font-semibold text-amber-200">{t('请求在本机执行脚本 / 命令', 'Allow running local script / command?')}</div>
+            {pendingShellApproval.cwd && <div className="mb-1 truncate text-[11px] text-zinc-400">{t('目录：', 'Dir: ')}{pendingShellApproval.cwd}</div>}
+            <pre className="mb-2.5 max-h-28 overflow-auto rounded-lg bg-black/45 p-2 font-mono text-[11px] text-zinc-200 whitespace-pre-wrap break-all">{pendingShellApproval.command}</pre>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="primary-button !py-1 text-xs" onClick={() => pendingShellApproval.resolve('once')}>{t('允许本次', 'Allow Once')}</button>
+              <button type="button" className="secondary-button !py-1 text-xs" onClick={() => pendingShellApproval.resolve('trust')}>{t('信任当前项目目录', 'Trust Project Folder')}</button>
+              <button type="button" className="secondary-button !py-1 text-xs text-red-300" onClick={() => pendingShellApproval.resolve('deny')}>{t('拒绝', 'Deny')}</button>
+            </div>
+          </div>
+        )}
+        {streamingReply && (
+          <div className="desktop-agent-message desktop-agent-assistant mb-2 text-sm">{renderAgentMarkdown(streamingReply)}</div>
+        )}
         {busy && <p className="desktop-status-good flex items-center gap-2 text-xs"><Loader2 size={14} className="animate-spin" />{status}</p>}
         <div ref={endRef} />
       </div>
@@ -979,49 +1306,64 @@ export function AgentPanel(props: Props) {
                   <div className="my-2 border-t border-[var(--desktop-border)]" />
 
                   {/* Model row (OpenFilm-style) */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (props.provider === 'cloud' && props.cloudAgentModels && props.cloudAgentModels.length > 0) {
-                        setModelMenuOpen((open) => !open);
-                      } else {
-                        setSwitcherOpen(false);
-                        props.onSettings();
-                      }
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition hover:bg-white/5"
-                  >
-                    <span className="flex items-center gap-1.5 shrink-0 text-zinc-400">
-                      <Cpu size={14} /> {t('模型', 'Model')}
-                    </span>
-                    <span className="flex min-w-0 items-center gap-1 text-xs text-zinc-100">
-                      <span className="truncate">{currentModelDisplay}</span>
-                      <ChevronRight size={14} className="shrink-0 opacity-60" />
-                    </span>
-                  </button>
-
-                  {modelMenuOpen && props.provider === 'cloud' && props.cloudAgentModels && props.cloudAgentModels.length > 0 && (
-                    <div className="mt-1 grid max-h-44 gap-0.5 overflow-y-auto overflow-x-hidden rounded-lg border border-white/10 bg-black/30 p-1">
-                      {props.cloudAgentModels.map((model) => {
-                        const selected = model.id === activeCloudModel?.id;
-                        return (
-                          <button
-                            key={model.id}
-                            type="button"
-                            onClick={() => {
-                              props.onCloudAgentModelChange?.(model.id);
-                              setModelMenuOpen(false);
+                  {(() => {
+                    const cloudItems = props.provider === 'cloud' && props.cloudAgentModels?.length
+                      ? props.cloudAgentModels.map((m) => ({ id: m.id, name: tr(m.name) }))
+                      : null;
+                    const localItems = props.provider !== 'cloud' && props.localAgentModels?.length
+                      ? props.localAgentModels
+                      : null;
+                    const pickerItems = cloudItems ?? localItems;
+                    const activeId = cloudItems ? activeCloudModel?.id : props.localAgentModel;
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (pickerItems && pickerItems.length > 0) {
+                              setModelMenuOpen((open) => !open);
+                            } else {
                               setSwitcherOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[13px] ${selected ? 'bg-white/10 font-medium text-white' : 'text-zinc-300 hover:bg-white/5'}`}
-                          >
-                            <span className="truncate">{tr(model.name)}</span>
-                            {selected && <Check size={14} className="shrink-0 text-emerald-400" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                              props.onSettings();
+                            }
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-200 transition hover:bg-white/5"
+                        >
+                          <span className="flex items-center gap-1.5 shrink-0 text-zinc-400">
+                            <Cpu size={14} /> {t('模型', 'Model')}
+                          </span>
+                          <span className="flex min-w-0 items-center gap-1 text-xs text-zinc-100">
+                            <span className="truncate">{currentModelDisplay}</span>
+                            <ChevronRight size={14} className="shrink-0 opacity-60" />
+                          </span>
+                        </button>
+
+                        {modelMenuOpen && pickerItems && pickerItems.length > 0 && (
+                          <div className="mt-1 grid max-h-44 gap-0.5 overflow-y-auto overflow-x-hidden rounded-lg border border-white/10 bg-black/30 p-1">
+                            {pickerItems.map((model) => {
+                              const selected = model.id === activeId;
+                              return (
+                                <button
+                                  key={model.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (cloudItems) props.onCloudAgentModelChange?.(model.id);
+                                    else props.onLocalAgentModelChange?.(model.id);
+                                    setModelMenuOpen(false);
+                                    setSwitcherOpen(false);
+                                  }}
+                                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[13px] ${selected ? 'bg-white/10 font-medium text-white' : 'text-zinc-300 hover:bg-white/5'}`}
+                                >
+                                  <span className="truncate">{model.name}</span>
+                                  {selected && <Check size={14} className="shrink-0 text-emerald-400" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>

@@ -4,7 +4,7 @@ const { mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/p
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const { openProjectLibrary } = require('./project-library.cjs');
 const { agentCompletion, tools: agentTools, instructions: agentInstructions } = require('./agent.cjs');
@@ -26,6 +26,221 @@ const trialActions = new Set([
   'POST /api/3d/style-reference-analysis', 'POST /api/3d/dcc/auto-annotate', 'POST /api/3d/canvas/images', 'POST /api/3d/canvas/videos/create',
   'POST /api/3d/canvas/polish',
 ]);
+
+async function queryRegistryPaths(regKey, valueName) {
+  if (process.platform !== 'win32') return [];
+  return new Promise((resolve) => {
+    execFile('reg', ['query', regKey, '/s', '/v', valueName], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
+      if (err || !stdout) { resolve([]); return; }
+      const hits = [];
+      for (const line of stdout.split(/\r?\n/)) {
+        const m = /\bREG_(?:SZ|EXPAND_SZ)\s+(.+)$/i.exec(line.trim());
+        if (m && m[1]) hits.push(m[1].trim().replace(/^["']|["']$/g, ''));
+      }
+      resolve(hits);
+    });
+  });
+}
+
+async function queryFileAssocExecutables(ext, exeMatchRegex) {
+  if (process.platform !== 'win32') return [];
+  const runReg = (args) => new Promise((resolve) => {
+    execFile('reg', args, { windowsHide: true, timeout: 3000 }, (err, stdout) => resolve(err || !stdout ? '' : stdout));
+  });
+  const progIds = new Set();
+  const collectProgIds = (out) => {
+    for (const line of out.split(/\r?\n/)) {
+      const m = /\bREG_(?:SZ|EXPAND_SZ)\s+(.+)$/i.exec(line.trim());
+      if (m && m[1] && !m[1].includes('\\')) progIds.add(m[1].trim());
+      const sub = new RegExp(`HKEY_CLASSES_ROOT\\\\${ext.replace('.', '\\.')}\\\\([^\\\\\\s]+)`, 'i').exec(line.trim());
+      if (sub && sub[1] && !/^(OpenWithProgids|OpenWithList|ShellNew|PersistentHandler)$/i.test(sub[1])) {
+        progIds.add(sub[1].trim());
+      }
+    }
+  };
+  collectProgIds(await runReg(['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\${ext}\\UserChoice`, '/v', 'ProgId']));
+  collectProgIds(await runReg(['query', `HKCR\\${ext}`]));
+  const openWith = await runReg(['query', `HKCR\\${ext}\\OpenWithProgids`]);
+  for (const line of openWith.split(/\r?\n/)) {
+    const m = /^\s*([^\s]+)\s+REG_(?:NONE|SZ)/i.exec(line);
+    if (m && m[1]) progIds.add(m[1].trim());
+  }
+  const exes = [];
+  for (const pid of progIds) {
+    const cmdOut = await runReg(['query', `HKCR\\${pid}\\shell\\open\\command`, '/ve']);
+    for (const line of cmdOut.split(/\r?\n/)) {
+      const m = /\bREG_(?:SZ|EXPAND_SZ)\s+(.+)$/i.exec(line.trim());
+      if (!m || !m[1]) continue;
+      const rawCmd = m[1].trim();
+      const quoted = /^"([^"]+\.exe)"/i.exec(rawCmd);
+      const bare = /^([^\s"]+\.exe)/i.exec(rawCmd);
+      const exePath = (quoted?.[1] || bare?.[1] || '').trim();
+      if (exePath && exeMatchRegex.test(path.basename(exePath))) {
+        exes.push(exePath);
+      }
+    }
+  }
+  return exes;
+}
+
+async function findDccExecutable(provider) {
+  const drives = ['C:', 'D:', 'E:', 'F:'];
+  const candidates = [];
+  const pushIfFile = async (p) => {
+    if (!p) return;
+    const s = await stat(p).catch(() => null);
+    if (s?.isFile() && !candidates.includes(p)) candidates.push(p);
+  };
+  const scanDirPattern = async (baseDir, prefixRegex, exeName) => {
+    const entries = await readdir(baseDir, { withFileTypes: true }).catch(() => []);
+    const matched = entries
+      .filter((e) => e.isDirectory() && prefixRegex.test(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const dirName of matched) {
+      await pushIfFile(path.join(baseDir, dirName, exeName));
+    }
+  };
+
+  if (provider === '3ds-max') {
+    for (const p of await queryFileAssocExecutables('.max', /^3dsmax\.exe$/i)) await pushIfFile(p);
+    const regDirs = [
+      ...(await queryRegistryPaths('HKLM\\SOFTWARE\\Autodesk\\3dsMax', 'Installdir')),
+      ...(await queryRegistryPaths('HKLM\\SOFTWARE\\Autodesk\\3dsMax', 'Location')),
+    ].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const dir of regDirs) await pushIfFile(path.join(dir, '3dsmax.exe'));
+    const appPaths = await queryRegistryPaths('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\3dsmax.exe', '');
+    for (const p of appPaths) await pushIfFile(p);
+    for (const d of drives) {
+      await scanDirPattern(`${d}\\Program Files\\Autodesk`, /^3ds Max/i, '3dsmax.exe');
+      await scanDirPattern(`${d}\\Autodesk`, /^3ds Max/i, '3dsmax.exe');
+    }
+  } else if (provider === 'sketchup') {
+    for (const p of await queryFileAssocExecutables('.skp', /^sketchup\.exe$/i)) await pushIfFile(p);
+    const appPaths = await queryRegistryPaths('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\SketchUp.exe', '');
+    for (const p of appPaths) await pushIfFile(p);
+    for (const d of drives) {
+      await scanDirPattern(`${d}\\Program Files\\SketchUp`, /^SketchUp/i, 'SketchUp.exe');
+      await scanDirPattern(`${d}\\SketchUp`, /^SketchUp/i, 'SketchUp.exe');
+      const entries = await readdir(`${d}\\Program Files\\SketchUp`, { withFileTypes: true }).catch(() => []);
+      for (const e of entries.filter((x) => x.isDirectory() && /^SketchUp/i.test(x.name)).sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))) {
+        await pushIfFile(path.join(`${d}\\Program Files\\SketchUp`, e.name, 'SketchUp', 'SketchUp.exe'));
+      }
+    }
+  } else if (provider === 'blender') {
+    for (const p of await queryFileAssocExecutables('.blend', /^blender(?:-launcher)?\.exe$/i)) {
+      const sibling = path.join(path.dirname(p), 'blender.exe');
+      await pushIfFile(sibling);
+      await pushIfFile(p);
+    }
+    const appPaths = await queryRegistryPaths('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\blender.exe', '');
+    for (const p of appPaths) await pushIfFile(p);
+    for (const d of drives) {
+      await scanDirPattern(`${d}\\Program Files\\Blender Foundation`, /^Blender/i, 'blender.exe');
+      await scanDirPattern(`${d}\\Blender Foundation`, /^Blender/i, 'blender.exe');
+    }
+  }
+  return candidates[0] || null;
+}
+
+function isPrivateOrBlockedHost(hostname) {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h === '0:0:0:0:0:0:0:1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return true;
+  }
+  return false;
+}
+
+async function fetchPublicWebpageLocal(rawUrl, fetchImpl = fetch, signal) {
+  let parsed;
+  try { parsed = new URL(String(rawUrl || '').trim()); } catch { throw httpError(400, '网址格式无效。'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || isPrivateOrBlockedHost(parsed.hostname)) {
+    throw httpError(400, '仅允许访问公开的 http/https 网页地址。');
+  }
+  const resp = await fetchImpl(parsed.toString(), {
+    method: 'GET',
+    redirect: 'follow',
+    signal,
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    },
+  });
+  if (!resp.ok) throw httpError(502, `网页请求失败（HTTP ${resp.status}）。`);
+  const html = (await resp.text()).slice(0, 600_000);
+  const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '').replace(/\s+/g, ' ').trim();
+  const imgUrls = [];
+  const seenImg = new Set();
+  const pushImg = (u) => {
+    if (!u || imgUrls.length >= 4) return;
+    try {
+      const abs = new URL(u, parsed.toString()).toString();
+      if (!/^https?:\/\//i.test(abs) || isPrivateOrBlockedHost(new URL(abs).hostname)) return;
+      if (/\.(svg|ico|gif)(\?|$)/i.test(abs) || /logo|icon|avatar|sprite|pixel|tracking/i.test(abs)) return;
+      if (seenImg.has(abs)) return;
+      seenImg.add(abs);
+      imgUrls.push(abs);
+    } catch {}
+  };
+  for (const m of html.matchAll(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/gi)) pushImg(m[1]);
+  for (const m of html.matchAll(/<img[^>]+(?:src|data-src)=["']([^"']+)["']/gi)) pushImg(m[1]);
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 12000);
+  const images = [];
+  for (const imgUrl of imgUrls) {
+    try {
+      const ir = await fetchImpl(imgUrl, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (!ir.ok) continue;
+      const ct = (ir.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(ct)) continue;
+      const buf = Buffer.from(await ir.arrayBuffer());
+      if (buf.length < 4096 || buf.length > 4 * 1024 * 1024) continue;
+      images.push({ url: imgUrl, dataUrl: `data:${ct};base64,${buf.toString('base64')}` });
+    } catch {}
+  }
+  return { ok: true, url: parsed.toString(), title, text, images };
+}
+
+async function searchWebLocal(query, fetchImpl = fetch, signal) {
+  const q = String(query || '').trim();
+  if (!q) throw httpError(400, '请输入搜索关键词。');
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+  const resp = await fetchImpl(url, {
+    method: 'GET',
+    signal,
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+  });
+  if (!resp.ok) throw httpError(502, `搜索服务返回 HTTP ${resp.status}`);
+  const html = await resp.text();
+  const results = [];
+  const blocks = html.split(/class="result__body"/i).slice(1, 10);
+  for (const block of blocks) {
+    const linkMatch = /class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    if (!linkMatch) continue;
+    let href = linkMatch[1].replace(/&amp;/g, '&');
+    const uddg = /[?&]uddg=([^&]+)/.exec(href);
+    if (uddg) { try { href = decodeURIComponent(uddg[1]); } catch {} }
+    const title = linkMatch[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    const snipMatch = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>|class="result__snippet"[^>]*>([\s\S]*?)<\/div>/i.exec(block);
+    const snippet = (snipMatch?.[1] || snipMatch?.[2] || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (title && href) results.push({ title, url: href, snippet });
+  }
+  return { ok: true, query: q, results };
+}
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -69,6 +284,22 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
   const sketchUpImports = new Set();
   let pathImportActive = false;
   const shutdown = new AbortController();
+  const mcpEventClients = new Set();
+  const mcpPendingCalls = new Map();
+  let mcpHeartbeatTimer = null;
+  const ensureMcpHeartbeat = () => {
+    if (mcpHeartbeatTimer) return;
+    mcpHeartbeatTimer = setInterval(() => {
+      for (const client of mcpEventClients) {
+        if (client.writableEnded || client.destroyed) { mcpEventClients.delete(client); continue; }
+        try { client.write(': ping\n\n'); } catch { mcpEventClients.delete(client); }
+      }
+      if (!mcpEventClients.size && mcpHeartbeatTimer) {
+        clearInterval(mcpHeartbeatTimer);
+        mcpHeartbeatTimer = null;
+      }
+    }, 25_000);
+  };
 
   async function saveSketchUpImport(db, user, ticket, initialWorkspace, signal, parent) {
     const hash = createHash('sha256').update(ticket.bytes).digest('hex');
@@ -705,8 +936,200 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           if (!Object.hasOwn(localAgents, provider)) throw httpError(400, '未知的助手。');
           const agent = localAgents[provider]();
           if (!agent) throw httpError(409, `请先在 3SI Agent 中启用本机 ${names[provider]}。`);
+          if (body.stream === true) {
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              'Connection': 'keep-alive',
+              'X-Content-Type-Options': 'nosniff',
+            });
+            const emit = (eventName, payload) => {
+              if (res.writableEnded || res.destroyed) return;
+              try { res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`); } catch {}
+            };
+            try {
+              const answer = await agent.completion(body, signal, {
+                onDelta: (text) => emit('delta', { text }),
+                onStep: (step) => emit('step', step),
+              });
+              emit('done', { message: answer });
+            } catch (err) {
+              emit('error', { error: err?.message || '智能体执行失败。' });
+            } finally {
+              if (!res.writableEnded) res.end();
+            }
+            return;
+          }
           const answer = await agent.completion(body, signal);
           return json(res, answer);
+        } finally {
+          res.off('close', onClose);
+        }
+      }
+      case 'GET /api/mcp/tools': {
+        const tools = agentTools
+          .filter((item) => item?.type === 'function' && item.function?.name)
+          .map((item) => ({
+            name: item.function.name,
+            description: item.function.description || '',
+            inputSchema: item.function.parameters || { type: 'object', properties: {} },
+          }));
+        return json(res, { tools });
+      }
+      case 'GET /api/mcp/events': {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'Connection': 'keep-alive',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.write('event: ready\ndata: {"ok":true}\n\n');
+        mcpEventClients.add(res);
+        ensureMcpHeartbeat();
+        req.on('close', () => { mcpEventClients.delete(res); });
+        return;
+      }
+      case 'POST /api/mcp/call': {
+        const body = await readJson(req, 4 * 1024 * 1024);
+        const toolName = String(body.name || '').trim();
+        const toolArgs = body.arguments && typeof body.arguments === 'object' ? body.arguments : {};
+        if (!toolName) throw httpError(400, '缺少 MCP 工具名称。');
+        if (!mcpEventClients.size) {
+          throw httpError(503, '3SI Studio 工作台界面尚未就绪，请保持 3SI 窗口打开后重试。');
+        }
+        const callId = randomUUID();
+        const result = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            mcpPendingCalls.delete(callId);
+            reject(httpError(504, `3SI 工具 ${toolName} 执行超时。`));
+          }, 180_000);
+          mcpPendingCalls.set(callId, {
+            resolve: (val) => { clearTimeout(timer); resolve(val); },
+            reject: (err) => { clearTimeout(timer); reject(err); },
+          });
+          const payload = `event: tool_call\ndata: ${JSON.stringify({ id: callId, name: toolName, arguments: toolArgs })}\n\n`;
+          for (const client of mcpEventClients) {
+            if (!client.writableEnded && !client.destroyed) {
+              try { client.write(payload); } catch {}
+            }
+          }
+        });
+        return json(res, result);
+      }
+      case 'POST /api/mcp/result': {
+        const body = await readJson(req, 16 * 1024 * 1024);
+        const callId = String(body.id || '').trim();
+        const pending = mcpPendingCalls.get(callId);
+        if (!pending) return json(res, { ok: false, ignored: true });
+        mcpPendingCalls.delete(callId);
+        if (body.ok === false) pending.reject(httpError(400, String(body.error || '工具执行失败。')));
+        else pending.resolve({ ok: true, result: body.result, ...(body.imageDataUrl ? { imageDataUrl: body.imageDataUrl } : {}) });
+        return json(res, { ok: true });
+      }
+      case 'POST /api/agent/workspace-fs': {
+        const body = await readJson(req, 512 * 1024);
+        const op = String(body.action || 'list_dir').trim().toLowerCase();
+        const rawPath = String(body.path || body.directory || '').trim().replace(/^["']|["']$/g, '');
+        if (!rawPath) throw httpError(400, '请提供有效的本地路径。');
+        const resolved = path.resolve(rawPath);
+        const lowerResolved = resolved.toLowerCase();
+        if (op === 'write_file') {
+          if (/^c:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/i.test(lowerResolved)) {
+            throw httpError(403, '安全保护：禁止向系统目录写入文件。');
+          }
+          const content = typeof body.content === 'string' ? body.content : '';
+          if (content.length > 512 * 1024) throw httpError(400, '写入内容超过 512 KB 上限。');
+          await mkdir(path.dirname(resolved), { recursive: true });
+          await writeFile(resolved, content, 'utf8');
+          return json(res, { ok: true, path: resolved, bytes: Buffer.byteLength(content, 'utf8') });
+        }
+        if (op === 'read_file') {
+          const fstat = await stat(resolved).catch(() => null);
+          if (!fstat?.isFile()) throw httpError(404, `找不到文件：${resolved}`);
+          if (fstat.size > 512 * 1024) throw httpError(400, '文本文件超过 512 KB，请分段或用脚本读取。');
+          const content = await readFile(resolved, 'utf8');
+          return json(res, { ok: true, path: resolved, size: fstat.size, content: content.slice(0, 128 * 1024) });
+        }
+        if (op === 'list_images') {
+          const dstat = await stat(resolved).catch(() => null);
+          if (!dstat?.isDirectory()) throw httpError(404, `找不到文件夹：${resolved}`);
+          const imgExts = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+          const skipDirs = new Set(['node_modules', '.git', '$recycle.bin']);
+          const images = [];
+          const queue = [{ dir: resolved, depth: 0 }];
+          let scanned = 0;
+          while (queue.length && scanned < 3000 && images.length < 200) {
+            const cur = queue.shift();
+            let entries;
+            try { entries = await readdir(cur.dir, { withFileTypes: true }); } catch { continue; }
+            entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+            for (const entry of entries) {
+              scanned += 1;
+              if (scanned > 3000 || images.length >= 200) break;
+              const full = path.join(cur.dir, entry.name);
+              if (entry.isDirectory()) {
+                if (cur.depth < 3 && !skipDirs.has(entry.name.toLowerCase())) queue.push({ dir: full, depth: cur.depth + 1 });
+              } else if (entry.isFile() && imgExts.has(path.extname(entry.name).toLowerCase())) {
+                const st = await stat(full).catch(() => null);
+                images.push({ name: entry.name, path: full, size: st?.size || 0 });
+              }
+            }
+          }
+          return json(res, { ok: true, directory: resolved, total: images.length, images });
+        }
+        const dstat = await stat(resolved).catch(() => null);
+        if (!dstat?.isDirectory()) throw httpError(404, `找不到文件夹：${resolved}`);
+        const entries = await readdir(resolved, { withFileTypes: true });
+        const items = entries.slice(0, 120).map((e) => ({
+          name: e.name,
+          type: e.isDirectory() ? 'dir' : 'file',
+          path: path.join(resolved, e.name),
+        }));
+        return json(res, { ok: true, directory: resolved, count: items.length, items });
+      }
+      case 'POST /api/agent/run-command': {
+        const body = await readJson(req, 64 * 1024);
+        const command = String(body.command || '').trim();
+        if (!command || command.length > 8000) throw httpError(400, '请提供有效的命令内容。');
+        const cwd = body.cwd ? path.resolve(String(body.cwd).trim()) : os.homedir();
+        const cwdStat = await stat(cwd).catch(() => null);
+        const effectiveCwd = cwdStat?.isDirectory() ? cwd : os.homedir();
+        const timeoutMs = Math.min(120_000, Math.max(5000, Number(body.timeoutMs) || 45_000));
+        const shellExe = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
+        const shellArgs = process.platform === 'win32'
+          ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]
+          : ['-c', command];
+        const result = await new Promise((resolve) => {
+          const child = spawn(shellExe, shellArgs, { cwd: effectiveCwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+          let stdout = '';
+          let stderr = '';
+          let done = false;
+          const finish = (exitCode, timedOut = false) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve({ ok: exitCode === 0 && !timedOut, exitCode, timedOut, cwd: effectiveCwd, stdout: stdout.slice(0, 24000), stderr: stderr.slice(0, 12000) });
+          };
+          const timer = setTimeout(() => { try { child.kill(); } catch {} finish(-1, true); }, timeoutMs);
+          child.stdout.on('data', (d) => { if (stdout.length < 32000) stdout += d.toString('utf8'); });
+          child.stderr.on('data', (d) => { if (stderr.length < 16000) stderr += d.toString('utf8'); });
+          child.on('error', (err) => { stderr += String(err?.message || err); finish(-1); });
+          child.on('close', (code) => finish(code ?? -1));
+        });
+        return json(res, result);
+      }
+      case 'POST /api/agent/web-research': {
+        const body = await readJson(req, 32 * 1024);
+        const op = String(body.action || 'search').trim().toLowerCase();
+        const abort = new AbortController();
+        const onClose = () => { if (!res.writableEnded) abort.abort(); };
+        res.once('close', onClose);
+        try {
+          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]);
+          if (op === 'fetch_url') {
+            return json(res, await fetchPublicWebpageLocal(body.url, fetchImpl, signal));
+          }
+          return json(res, await searchWebLocal(body.query, fetchImpl, signal));
         } finally {
           res.off('close', onClose);
         }
@@ -727,7 +1150,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const keyword = String(body.keyword || '').trim().toLowerCase();
         const rawExts = Array.isArray(body.extensions) && body.extensions.length
           ? body.extensions
-          : ['.skp', '.glb', '.png', '.jpg', '.jpeg', '.webp'];
+          : ['.max', '.skp', '.blend', '.glb', '.gltf', '.fbx', '.obj', '.dwg', '.dxf', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.mp4'];
         const exts = new Set(rawExts.map((e) => {
           const s = String(e || '').trim().toLowerCase();
           return s.startsWith('.') ? s : `.${s}`;
@@ -881,6 +1304,63 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       }
       case 'POST /api/dcc/viewport/clear':
         return json(res, dccBridge ? dccBridge.clearViewport() : { ok: true });
+      case 'POST /api/dcc/launch': {
+        if (!dccBridge) throw httpError(503, 'DCC 实时桥接服务未启动。');
+        const body = await readJson(req, 16_384);
+        const provider = String(body.provider || '').trim().toLowerCase();
+        if (!['sketchup', 'blender', '3ds-max'].includes(provider)) {
+          throw httpError(400, '请指定要启动的软件：3ds-max、sketchup 或 blender。');
+        }
+        const rawFile = typeof body.filePath === 'string' ? body.filePath.trim().replace(/^["']|["']$/g, '') : '';
+        const resolvedFile = rawFile ? path.resolve(rawFile) : '';
+        if (resolvedFile) {
+          const fstat = await stat(resolvedFile).catch(() => null);
+          if (!fstat?.isFile()) throw httpError(404, `找不到要打开的文件：${resolvedFile}`);
+        }
+        const isOnlineNow = () => {
+          const st = dccBridge.status();
+          return Boolean(st.providers?.some((p) => p.provider === provider && p.online));
+        };
+        if (isOnlineNow() && !resolvedFile) {
+          return json(res, { ok: true, alreadyOnline: true, online: true, provider });
+        }
+        const exe = await findDccExecutable(provider);
+        if (!exe) {
+          throw httpError(404, `未在电脑上检测到已安装的 ${provider} 程序，请确认已安装该软件。`);
+        }
+        const launchArgs = resolvedFile ? [resolvedFile] : [];
+        const child = spawn(exe, launchArgs, { detached: true, stdio: 'ignore', windowsHide: false });
+        child.unref();
+        const waitForOnline = body.waitForOnline !== false;
+        const maxWaitMs = Math.min(120_000, Math.max(5000, Number(body.timeoutMs) || 75_000));
+        let online = isOnlineNow();
+        if (waitForOnline && !online) {
+          let aborted = false;
+          const onClose = () => { aborted = true; };
+          res.on('close', onClose);
+          try {
+            const deadline = Date.now() + maxWaitMs;
+            while (!aborted && Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 1200));
+              if (isOnlineNow()) {
+                online = true;
+                break;
+              }
+            }
+          } finally {
+            res.off('close', onClose);
+          }
+        }
+        return json(res, {
+          ok: true,
+          launched: true,
+          online,
+          provider,
+          executable: exe,
+          ...(resolvedFile ? { filePath: resolvedFile } : {}),
+          ...(online ? {} : { hint: `${provider} 已启动，但尚未在 ${Math.round(maxWaitMs / 1000)} 秒内连上 3SI 插件（如首次使用，请在 3SI 设置 → 通用 → 建模软件插件点一次「一键安装插件」）。` }),
+        });
+      }
       case 'POST /api/dcc/commands': {
         if (!dccBridge) throw httpError(503, 'DCC 实时桥接服务未启动。');
         const body = await readJson(req, 1024 * 1024);

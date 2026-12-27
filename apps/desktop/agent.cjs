@@ -381,15 +381,72 @@ const tools = [
   } },
   { type: 'function', function: {
     name: 'dcc_modeling',
-    description: '操控电脑上已连接的外部三维建模软件（SketchUp / Blender / 3ds Max）进行 AI 建模：查在线软件(status)、读当前场景物体与尺寸(scene_info)、执行建模脚本(run_script，SketchUp 用 Ruby 长度如 3000.mm，Blender 用 bpy Python 单位米如 3.0，3ds Max 用 MAXScript；自动包在原生 Ctrl+Z 撤销事务内)、抓取建模软件最新视口图回来核对(capture_viewport)。',
+    description: '操控电脑上的外部三维建模软件（SketchUp / Blender / 3ds Max）进行 AI 建模：查在线软件(status)、自动启动对应软件并等待连线(launch，可选传 filePath 直接打开指定模型文件，无需用户先打开软件或文件)、读当前场景物体与尺寸(scene_info)、执行建模脚本(run_script，SketchUp 用 Ruby 长度如 3000.mm，Blender 用 bpy Python 单位米如 3.0，3ds Max 用 MAXScript；自动包在原生 Ctrl+Z 撤销事务内)、抓取建模软件最新视口图回来核对(capture_viewport)。',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['status', 'scene_info', 'run_script', 'capture_viewport'] },
+        action: { type: 'string', enum: ['status', 'launch', 'scene_info', 'run_script', 'capture_viewport'] },
         provider: { type: 'string', enum: ['sketchup', 'blender', '3ds-max'] },
+        filePath: { type: 'string', maxLength: 500 },
         script: { type: 'string', maxLength: 30000 },
         description: { type: 'string', maxLength: 80 },
         autoCapture: { type: 'boolean' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  } },
+  { type: 'function', function: {
+    name: 'local_read',
+    description: '读取本机文件与多模态看照片能力：① action="list_dir" 列出目录内容；② action="read_file" 读取本地文本/脚本/配置；③ action="contact_sheet" 自动将文件夹内几十至上百张现场/家具照片生成 5×5 带 001..025 编号的缩略图拼版送入你的视觉（支持 page 分页，一次看 25 张）；④ action="inspect_images" 传入 1~6 张本地图片完整路径(paths)直接调取高清原图仔细观察细节。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list_dir', 'read_file', 'contact_sheet', 'inspect_images'] },
+        path: { type: 'string', maxLength: 500 },
+        paths: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 500 } },
+        page: { type: 'integer', minimum: 1, maximum: 20 },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  } },
+  { type: 'function', function: {
+    name: 'local_write',
+    description: '在本机项目工作目录创建或修改文本文件、脚本、Markdown 说明或配置（禁止写入系统盘受保护目录）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', maxLength: 500 },
+        content: { type: 'string', maxLength: 200000 },
+      },
+      required: ['path', 'content'],
+      additionalProperties: false,
+    },
+  } },
+  { type: 'function', function: {
+    name: 'local_shell',
+    description: '在本机项目目录下运行 PowerShell / Python / 命令行脚本以批量处理图纸、分析文件或执行自动化任务（首次在未信任目录执行时会请求用户一键确认）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', maxLength: 6000 },
+        cwd: { type: 'string', maxLength: 500 },
+        timeoutMs: { type: 'integer', minimum: 5000, maximum: 120000 },
+      },
+      required: ['command'],
+      additionalProperties: false,
+    },
+  } },
+  { type: 'function', function: {
+    name: 'web_research',
+    description: '在本机直接联网搜索设计资料/规范/家具尺寸(action="search", query=...)，或读取指定公开网页的正文尺寸与商品参考图(action="fetch_url", url=...)并自动送入视觉识别。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['search', 'fetch_url'] },
+        query: { type: 'string', maxLength: 300 },
+        url: { type: 'string', maxLength: 1000 },
       },
       required: ['action'],
       additionalProperties: false,
@@ -417,11 +474,13 @@ const instructions = `你是 3SI Studio 软件内的全能智能设计助手，�
    - 其他任意画布节点创建、连线、修改、运行均可用 canvas_manage，简单单张生图/改图可用 generate_canvas_image / edit_canvas_image。
 6. 【操控本机三维软件 AI 建模（SketchUp / Blender / 3ds Max）】：
    - 当用户要求你在电脑上的 SketchUp、Blender 或 3ds Max 中建模、改尺寸、建墙/门窗/柜体/家具、调整镜头时，使用 dcc_modeling：
-     ① 先调用 dcc_modeling(action="status") 确认哪个软件已在线连接（若未连接，引导用户在「公社 → 连接器」一键安装/更新插件并打开软件）；
+     ① 先调用 dcc_modeling(action="status") 确认目标软件是否已在线；如果还没打开，**直接调用 dcc_modeling(action="launch", provider="3ds-max" | "sketchup" | "blender", filePath=可选)** 自动帮用户启动软件并等待连线（无需用户提前打开软件或文件；如启动后仍未连上，再提示用户在「设置 → 通用 → 建模软件插件」点一次「一键安装插件」）；
      ② 调用 dcc_modeling(action="scene_info", provider=...) 读取当前场景物体与尺寸（统一按室内建筑毫米 mm 思维核对尺寸）；
-     ③ 调用 dcc_modeling(action="run_script", provider=..., script=..., description=..., autoCapture=true) 执行建模脚本（SketchUp 用 Ruby，长度写 .mm 如 3000.mm；Blender 用 bpy Python，单位米如 3.0；3ds Max 用 MAXScript）。脚本要尽量简洁模块化（用通用函数+数组坐标批量建墙/开洞，避免写上千行冗长重复代码；整套复杂户型可分 2~3 步先建地面外墙再建内墙门窗）。脚本会自动包在原生 Ctrl+Z 撤销事务中，且禁止系统文件删除命令；
+     ③ 调用 dcc_modeling(action="run_script", provider=..., script=..., description=..., autoCapture=true) 执行建模脚本（SketchUp 用 Ruby，长度写 .mm 如 3000.mm；Blender 用 bpy Python，单位米如 3.0；3ds Max 用 MAXScript）。脚本要尽量简洁模块化（用通用函数+数组坐标批量建墙/开洞，避免写上千行冗长重复代码；整套复杂户型可分 2~3 步先建地面外墙再建内墙门窗）。写 3ds Max MAXScript 时严禁把保留字 off / on / in / to / at / by / of / as / do 当变量名（偏移量一律用 ofs / dx / dy / idx），数组下标从 1 开始，优先用稳定的 Box / ChamferBox / Cylinder / Extrude / Lathe / Edit_Poly 组合建模。若 run_script 返回语法或运行报错，不要停下来让用户提醒，直接根据报错修正脚本并立刻重试。脚本会自动包在原生 Ctrl+Z 撤销事务中，且禁止系统文件删除命令；
      ④ 执行完后会自动抓一张建模软件最新视口图，请你观察画面确认比例、穿模与位置是否正确，有问题继续微调。
-7. 【本机文件与通用界面兜底】：
+7. 【本机完全体能力（看文件夹百张图 / 读写文件 / 跑脚本 / 联网） & 通用界面兜底】：
+   - 看文件夹海量照片：先调用 local_read(action="contact_sheet", path=文件夹路径, page=1) 生成 5×5 带 001..025 编号的缩略图拼版一眼总览全局，再对需要看清细节的照片调用 local_read(action="inspect_images", paths=[...]) 调取高清大图仔细核对；
+   - 读写本机文本/脚本用 local_read(action="read_file" | "list_dir") 与 local_write；运行 PowerShell/Python 脚本用 local_shell；联网搜索或打开用户发的网页链接抓图文用 web_research(action="search" | "fetch_url")；
    - 查找本机文件或打开资源管理器用 find_local_files（打开文件夹设 openInExplorer=true），导入 .skp/.glb 用 import_local_model。
    - 若遇到某个界面小开关没有专属工具，可用 ui_interact(inspect -> click/set_value) 直接操作界面。
 8. 【安全准则】：只有工具返回成功才声称已完成；计费生成操作（render_image / generate_canvas_image / edit_canvas_image / canvas_generate_floorplan / 视频生成）仅在用户明确要求或确认时执行。`;
@@ -506,6 +565,7 @@ function cleanTool(call, attachments = []) {
     'list_projects', 'open_project', 'manage_project', 'switch_view', 'create_project',
     'control_3d_camera', 'bind_3d_material', 'annotate_viewport', 'record_3d_camera_motion',
     'find_local_files', 'import_local_model', 'dcc_modeling', 'ui_interact',
+    'local_read', 'local_write', 'local_shell', 'web_research',
   ].includes(name)) {
     // Allow structured arguments validated at execution time
     args = { ...args };
@@ -557,9 +617,15 @@ function prepareAgentInput(body) {
       + JSON.stringify(attachments.map(({ id, name, kind }) => ({ id, name, kind }))) });
   }
   for (const [name, data] of Object.entries(body.images ?? {})) {
-    if (!/^(viewport|styleReference|chatImage[1-4])$/.test(name) || typeof data !== 'string'
+    if (!/^(viewport|styleReference|chatImage[1-6]|localImage[1-6])$/.test(name) || typeof data !== 'string'
       || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data) || data.length > 8_000_000) continue;
-    const label = name === 'viewport' ? '当前视口' : name === 'styleReference' ? '空间风格参考图' : `用户发送的图片 ${name.replace('chatImage', '')}`;
+    const label = name === 'viewport'
+      ? '当前视口'
+      : name === 'styleReference'
+        ? '空间风格参考图'
+        : name.startsWith('localImage')
+          ? `智能体调取的本地/网页图片 ${name.replace('localImage', '')}`
+          : `用户发送的图片 ${name.replace('chatImage', '')}`;
     visual.push({ type: 'text', text: label });
     visual.push({ type: 'image_url', image_url: { url: data } });
   }

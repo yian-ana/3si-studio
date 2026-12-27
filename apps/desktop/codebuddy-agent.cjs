@@ -33,6 +33,7 @@ function codeBuddyBridge(folder, { locate = findCodeBuddy, ...options } = {}) {
     },
     args: ['--acp', '--tools', '', '--no-session-persistence', '--setting-sources', 'project,local',
       '--settings', '{"disableAllHooks":true}', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'],
+    fullPowerArgs: ['--acp'],
     ...options,
   });
 }

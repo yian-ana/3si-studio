@@ -12,6 +12,7 @@ export type ClaudeState = 'unchecked' | 'missing' | 'unavailable' | 'signed-out'
 type Theme = 'system' | 'light' | 'dark';
 type LocalAgent = Exclude<AgentProvider, 'custom' | 'cloud'>;
 type AcpAgent = 'codebuddy' | 'antigravity';
+type ModelSelectableAgent = AcpAgent | 'codex';
 
 interface ServiceSettings {
   baseUrl: string;
@@ -82,13 +83,21 @@ export interface DesktopPreferences {
   theme: Theme;
   isDefaultFolder: boolean;
   sketchUpExecutable?: string | null;
-  codex: { enabled: boolean; connected: boolean; email: string | null; plan: string | null; usage: AgentUsageWindow[] };
+  codex: {
+    enabled: boolean;
+    connected: boolean;
+    email: string | null;
+    plan: string | null;
+    usage: AgentUsageWindow[];
+    models?: { id: string; name: string; isDefault?: boolean }[];
+    currentModel?: string | null;
+  };
   claude?: ClaudeStatus;
   codebuddy?: AcpStatus;
   antigravity?: AcpStatus;
   agentPrograms?: Partial<Record<LocalAgent, string>>;
   agentInstallCommands?: Partial<Record<LocalAgent, string>>;
-  agentModels?: Partial<Record<AcpAgent, string>>;
+  agentModels?: Partial<Record<ModelSelectableAgent, string>>;
   services: Record<ServiceKind, ServiceSettings>;
   imageServices?: ImageServiceProfile[];
   serviceAssignments?: Partial<Record<ServicePurpose, ServiceModelChoice | null>>;
@@ -117,7 +126,7 @@ interface DesktopBridge {
   runAgentInstall(id: LocalAgent): Promise<void>;
   openAgentLogin(id: LocalAgent): Promise<void>;
   chooseAgentProgram(id: LocalAgent, reset?: boolean): Promise<DesktopPreferences>;
-  setAgentModel(id: AcpAgent, model: string): Promise<DesktopPreferences>;
+  setAgentModel(id: ModelSelectableAgent, model: string): Promise<DesktopPreferences>;
   openOfficialApiKeys(kind: 'openai' | 'google' | 'magi'): Promise<void>;
   onClaudeStatus(callback: (status: ClaudeStatus) => void): () => void;
   onAntigravityStatus?(callback: (status: AcpStatus) => void): () => void;
@@ -715,6 +724,32 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                     onClick={() => void run(async () => onSaved(await desktop!.connectCodex()), t('已连接本机 Codex。', 'Connected to local Codex.'))}>{t('连接 Codex', 'Connect Codex')}</button>}
                 </div>
                 {preferences.codex?.connected && <AgentQuota agent="Codex" usage={preferences.codex.usage} empty={t('当前额度暂不可用，可稍后刷新。', 'Quota info currently unavailable. Refresh later.')} />}
+                {preferences.codex?.connected && Boolean(preferences.codex.models?.length) && (
+                  <label className="field-label mt-3">
+                    <span>{t('使用模型', 'Model')}</span>
+                    <select
+                      className="field-control"
+                      disabled={busy}
+                      value={preferences.agentModels?.codex ?? ''}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        void run(
+                          async () => onSaved(await desktop!.setAgentModel('codex', value)),
+                          t('已更新 Codex 模型。', 'Updated Codex model.'),
+                        );
+                      }}
+                    >
+                      <option value="">
+                        {preferences.codex.currentModel && !preferences.agentModels?.codex
+                          ? t(`跟随默认（${preferences.codex.models?.find((m) => m.id === preferences.codex.currentModel)?.name || preferences.codex.currentModel}）`, `Follow default (${preferences.codex.models?.find((m) => m.id === preferences.codex.currentModel)?.name || preferences.codex.currentModel})`)
+                          : t('跟随 Codex 默认模型', 'Follow Codex default')}
+                      </option>
+                      {preferences.codex.models?.map((item) => (
+                        <option key={item.id} value={item.id}>{item.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {agentSetup('codex', 'Codex')}
               </section>}
               {page === 'agent' && !commercialMode && <section className="desktop-service-card p-4" id="settings-claude" tabIndex={-1}>
