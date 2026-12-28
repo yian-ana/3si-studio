@@ -1,0 +1,4 @@
+/* Both workbench documents use the same system UI stack. Load a custom face only on request. */
+:root {
+  --app-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+}

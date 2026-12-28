@@ -622,8 +622,9 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
 
   async function serveFile(pathname, res) {
     const canvasFile = pathname.startsWith('/desktop-canvas/') && canvasFiles.get(pathname.slice('/desktop-canvas/'.length));
-    const canvasFont = /^\/fonts\/BaiWuchangKeke-(Thin|Regular|Bold)\.ttf$/.test(pathname);
-    const root = canvasFile || canvasFont ? path.resolve(__dirname, '../../public') : staticDir;
+    // Older 3D views may still request /3d/fonts/. Both paths resolve to public/fonts.
+    const sharedFont = pathname === '/studio-fonts.css' || /^\/(?:3d\/)?fonts\/BaiWuchangKeke-(Thin|Regular|Bold)\.ttf$/.test(pathname);
+    const root = canvasFile || sharedFont ? path.resolve(__dirname, '../../public') : staticDir;
     const relative = canvasFile || (pathname === '/3d' || pathname === '/3d/' ? 'index.html'
       : decodeURIComponent(pathname.replace(/^\/(?:3d\/)?/, '')));
     const file = path.resolve(root, relative);
@@ -633,6 +634,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
     res.writeHead(200, {
       'Content-Type': contentTypes[path.extname(file).toLowerCase()] || 'application/octet-stream',
       'Content-Length': info.size,
+      ...(sharedFont ? { 'Cache-Control': 'private, max-age=3600' } : {}),
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': canvasFile === 'canvas.html'
         ? contentSecurity.replace("frame-ancestors 'none'", "frame-ancestors 'self'").replace("object-src 'none'", "frame-src 'none'; object-src 'none'")

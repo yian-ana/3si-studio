@@ -337,7 +337,6 @@ body.desktop-app.magic-theme-white .three-app-screen :is(.text-amber-200\/70, .t
 
 :root {
   color-scheme: dark;
-  --app-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   --three-paper: #000;
   --three-grid: rgba(248, 248, 244, 0.07);
   --three-page-bg:
@@ -370,7 +369,7 @@ body.desktop-app.magic-theme-white .three-app-screen :is(.text-amber-200\/70, .t
     linear-gradient(90deg, var(--three-grid) 1px, transparent 1px),
     radial-gradient(circle at 78% 16%, rgba(255, 255, 255, 0.04), transparent 36%),
     var(--three-paper);
-  font-family: var(--app-font-family);
+  font-family: var(--app-font-family, system-ui, sans-serif);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;

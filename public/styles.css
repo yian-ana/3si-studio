@@ -1,6 +1,5 @@
 :root {
   color-scheme: dark;
-  --app-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
   --bg-primary: #111318;
   --bg-secondary: #181b22;
   --bg-tertiary: #232834;
@@ -33,7 +32,7 @@
     linear-gradient(90deg, var(--canvas-grid) 1px, transparent 1px),
     radial-gradient(circle at 80% 10%, rgba(118, 137, 72, 0.16), transparent 34%),
     var(--canvas-paper);
-  font-family: var(--app-font-family);
+  font-family: var(--app-font-family, system-ui, sans-serif);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }

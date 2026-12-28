@@ -780,6 +780,8 @@ function drawAnnotationsOnCanvas(
     context.stroke();
   }
 
+  // Keep captured labels on the same system stack as the UI, even on a cold font cache.
+  const labelFont = annotations.texts.length ? getComputedStyle(document.documentElement).fontFamily : '';
   for (const item of annotations.texts) {
     const text = item.text.trim();
     if (!text) continue;
@@ -787,7 +789,7 @@ function drawAnnotationsOnCanvas(
     const position = pointToOutput(item);
     const scale = (scaleX + scaleY) / 2;
     const fontSize = Math.max(12, item.fontSize * scale);
-    context.font = `700 ${fontSize}px "BaiWuchangKeke", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif`;
+    context.font = `700 ${fontSize}px ${labelFont}`;
     const lines = text.split('\n');
     const padX = Math.round(fontSize * 0.65);
     const padY = Math.round(fontSize * 0.42);
