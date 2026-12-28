@@ -1,6 +1,7 @@
 const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { schema, structuredInstructions, structuredInput, structuredOutput } = require('./structured-agent.cjs');
+const { agentPrompt } = require('../../server/agent-discipline.cjs');
 const { findClaudeExecutables } = require('./claude-installation.cjs');
 
 function invoke(executable, args, cwd, signal, input = '') {
@@ -86,9 +87,7 @@ function claudeBridge(folder, { locate = findClaudeExecutables, run = invoke, on
     if (account.state !== 'connected') {
       throw Object.assign(new Error('请在官方 Claude Code 登录，再到 3SI 设置重新检测。'), { status: 409 });
     }
-    const sysPrompt = body?.locale === 'en'
-      ? structuredInstructions + '\nAlways write the "content" reply and any pin labels/instructions in clear, natural English.' + (typeof body?.skillPrompt === 'string' && body.skillPrompt.trim() ? `\n\n${body.skillPrompt.trim()}` : '')
-      : structuredInstructions + (typeof body?.skillPrompt === 'string' && body.skillPrompt.trim() ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}` : '');
+    const sysPrompt = agentPrompt(structuredInstructions, body);
     const args = [
       '-p', '--safe-mode', '--no-chrome', '--no-session-persistence', '--tools', '',
       '--settings', '{"disableAllHooks":true}', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',

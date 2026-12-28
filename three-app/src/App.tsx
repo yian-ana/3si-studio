@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { AgentPanel } from './components/AgentPanel';
+import type { NativeTurn } from './lib/agentBatch';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { DesktopCanvas, mergeDesktopCanvas, type DesktopCanvasApi, type DesktopCanvasDocument } from './components/DesktopCanvas';
 import { choiceKey, formatImageTaskTime, modelOptions } from './lib/imageServices';
@@ -4386,35 +4387,86 @@ export default function App() {
 
   const projectForAgent = () => {
     const { projectFolder, projectParentFolder } = resolveCurrentProjectFolders();
+    if (!currentProjectId) {
+      return {
+        inProject: false,
+        activeView: workspaceModal || 'home',
+        ...(desktopPreferences?.folder ? { defaultWorkspaceFolder: desktopPreferences.folder } : {}),
+        projects: projects.slice(0, 40).map((p) => ({
+          id: p.id,
+          name: p.name,
+          ...(p.storageFolder ? { projectFolder: p.storageFolder } : {}),
+        })),
+      };
+    }
+    const canvasSummary = (activePage === 'output' || canvasOpened)
+      ? (canvasApiRef.current?.getCanvasStateSummary?.() ?? null)
+      : null;
+    const hasCanvasNodes = Boolean(
+      canvasSummary && (
+        (Array.isArray(canvasSummary.nodes) && canvasSummary.nodes.length > 0)
+        || (Array.isArray(canvasSummary.floorplanPanels) && canvasSummary.floorplanPanels.length > 0)
+      ),
+    );
     return {
-    inProject: Boolean(currentProjectId),
-    activeView: currentProjectId ? activePage : 'home',
-    name: currentProjectName,
-    ...(projectFolder ? { projectFolder } : {}),
-    ...(projectParentFolder ? { projectParentFolder } : {}),
-    projects: projects.slice(0, 40).map((p) => ({ id: p.id, name: p.name, ...(p.storageFolder ? { projectFolder: p.storageFolder } : {}) })),
-    hasModel: Boolean(modelBlob || sketchUpLink?.nativeAssetId),
-    objects: sceneObjects.length,
-    camera: viewedCamera ? { id: viewedCamera.id, name: viewedCamera.name, focalLength: viewedCamera.focalLength, twoPoint: viewedCamera.projectionMode === 'two-point', frame: viewedCamera.frame } : null,
-    cameras: cameras.map((c) => ({ id: c.id, name: c.name, focalLength: c.focalLength, twoPoint: c.projectionMode === 'two-point', active: c.id === viewedCameraId })),
-    surfaceCount: viewportRef.current?.getSceneInspector?.().surfaces.length ?? 0,
-    prompt,
-    promptMode,
-    generationMode: promptSelections.generationMode,
-    structureGuides,
-    finalImageSize,
-    displayMode,
-    showModelEdges,
-    materialGroups: materialBindings.map((binding) => ({ id: binding.id, objectName: binding.objectName, category: binding.category, hidden: Boolean(binding.hidden), mirrorTone: binding.mirrorTone, instruction: binding.instruction })),
-    viewportCallouts: currentCameraAnnotations.texts.map((item) => ({ id: item.id, text: item.text, targetX: item.targetX ?? item.x, targetY: item.targetY ?? item.y, hidden: Boolean(item.hidden) })),
-    hasStyleReference: Boolean(styleReference),
-    resultCount: history.length,
-    canvasSelection: selectedCanvasImage ? { title: selectedCanvasImage.title } : null,
-    canvas: canvasApiRef.current?.getCanvasStateSummary?.() ?? null,
-    canvasModels: {
-      generate: desktopPreferences?.serviceAssignments?.generate?.model,
-      edit: desktopPreferences?.serviceAssignments?.edit?.model,
-    },
+      inProject: true,
+      activeView: workspaceModal || (activePage === 'output' ? 'canvas' : '3d'),
+      name: currentProjectName,
+      ...(projectFolder ? { projectFolder } : {}),
+      ...(projectParentFolder && projectParentFolder !== projectFolder ? { projectParentFolder } : {}),
+      hasModel: Boolean(modelBlob || sketchUpLink?.nativeAssetId),
+      ...(sceneObjects.length > 0 ? { objects: sceneObjects.length } : {}),
+      camera: viewedCamera
+        ? {
+            id: viewedCamera.id,
+            name: viewedCamera.name,
+            focalLength: viewedCamera.focalLength,
+            twoPoint: viewedCamera.projectionMode === 'two-point',
+            framePreset: viewedCamera.frame?.preset || '16:9',
+          }
+        : null,
+      ...(cameras.length > 0
+        ? {
+            cameras: cameras.map((c) => ({
+              id: c.id,
+              name: c.name,
+              focalLength: c.focalLength,
+              twoPoint: c.projectionMode === 'two-point',
+              active: c.id === viewedCameraId,
+            })),
+          }
+        : {}),
+      ...(prompt.trim() ? { prompt } : {}),
+      promptMode,
+      generationMode: promptSelections.generationMode,
+      finalImageSize,
+      ...(materialBindings.length > 0
+        ? {
+            materialGroups: materialBindings.map((binding) => ({
+              id: binding.id,
+              objectName: binding.objectName,
+              category: binding.category,
+              ...(binding.hidden ? { hidden: true } : {}),
+              ...(binding.mirrorTone ? { mirrorTone: binding.mirrorTone } : {}),
+              ...(binding.instruction ? { instruction: binding.instruction } : {}),
+            })),
+          }
+        : {}),
+      ...(currentCameraAnnotations.texts.length > 0
+        ? {
+            viewportCallouts: currentCameraAnnotations.texts.map((item) => ({
+              id: item.id,
+              text: item.text,
+              targetX: Number((item.targetX ?? item.x).toFixed(3)),
+              targetY: Number((item.targetY ?? item.y).toFixed(3)),
+              ...(item.hidden ? { hidden: true } : {}),
+            })),
+          }
+        : {}),
+      ...(styleReference ? { hasStyleReference: true } : {}),
+      ...(history.length > 0 ? { resultCount: history.length } : {}),
+      ...(selectedCanvasImage ? { canvasSelection: { title: selectedCanvasImage.title } } : {}),
+      ...(hasCanvasNodes ? { canvas: canvasSummary } : {}),
     };
   };
 
@@ -5031,13 +5083,21 @@ export default function App() {
           setShowModelEdges(args.showModelEdges);
         }
       });
+      const updatedFields: string[] = [];
+      if (typeof args.prompt === 'string' && args.prompt.trim()) updatedFields.push('prompt');
+      if (args.promptMode === 'auto' || args.promptMode === 'manual') updatedFields.push('promptMode');
+      if (args.generationMode) updatedFields.push('generationMode');
+      if (args.structureGuides) updatedFields.push('structureGuides');
+      if (nextStyleRef !== undefined || args.styleReferenceWeight !== undefined) updatedFields.push('styleReference');
+      if (args.finalImageSize) updatedFields.push('finalImageSize');
+      if (args.displayMode) updatedFields.push('displayMode');
+      if (typeof args.showModelEdges === 'boolean') updatedFields.push('showModelEdges');
       return {
         ok: true,
-        prompt: typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt : prompt,
+        updated: updatedFields.length ? updatedFields : ['settings'],
         promptMode: args.promptMode || promptMode,
         generationMode: args.generationMode || promptSelections.generationMode,
         finalImageSize: args.finalImageSize || finalImageSize,
-        displayMode: args.displayMode || displayMode,
       };
     }
     if (name === 'render_image') {
@@ -5060,10 +5120,6 @@ export default function App() {
       }
       if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw new Error(t('提示词格式无效。', 'Invalid prompt format.'));
       const ratio = source?.imageAspectRatio ?? 1;
-      setAgentEntries(items => [...items, { role: 'action' as const, action: 'canvas' as const,
-        content: source
-          ? t(`正在修改「${source.title}」 · ${serviceChoice.model}`, `Editing "${source.title}" · ${serviceChoice.model}`)
-          : t(`正在生成画布图片 · ${serviceChoice.model}`, `Generating canvas image · ${serviceChoice.model}`) }].slice(-100));
       return runCanvasImageJob({ operation, prompt: args.prompt, aspectRatio: ratio > 1.25 ? '16:9' : ratio < 0.8 ? '9:16' : '1:1',
         serviceChoice, sourceNodeId: source?.id }, signal);
     }
@@ -5074,9 +5130,8 @@ export default function App() {
         projects: projects.slice(0, 50).map((p) => ({
           id: p.id,
           name: p.name,
-          updatedAt: p.updatedAt,
-          current: p.id === currentProjectId,
-          ...(p.storageFolder ? { projectFolder: p.storageFolder, projectParentFolder: parentFolderOf(p.storageFolder) || undefined } : {}),
+          ...(p.id === currentProjectId ? { current: true } : {}),
+          ...(p.storageFolder ? { projectFolder: p.storageFolder } : {}),
         })),
       };
     }
@@ -5093,7 +5148,22 @@ export default function App() {
         const names = projects.slice(0, 12).map((p) => p.name).join('、') || t('暂无项目', 'None');
         throw new Error(t(`未找到名为「${targetName || targetId}」的项目。当前已有项目：${names}`, `Project "${targetName || targetId}" not found. Existing projects: ${names}`));
       }
+      const wasHomeTurn = projectScreen === 'home' || !currentProjectIdRef.current;
+      let migratedUserEntry: AgentEntry | null = null;
+      if (wasHomeTurn && agentPending.current) {
+        setLibraryAgentEntries((prev) => {
+          if (prev.length > 0 && prev[prev.length - 1].role === 'user') {
+            migratedUserEntry = prev[prev.length - 1];
+            return prev.slice(0, -1);
+          }
+          return prev;
+        });
+      }
       await openProject(found.id, { updateUrl: true });
+      if (migratedUserEntry) {
+        const moved = migratedUserEntry;
+        setAgentEntries((prev) => [...prev, moved].slice(-100));
+      }
       currentProjectIdRef.current = found.id;
       setWorkspaceModal(null);
       if (targetView === 'canvas') {
@@ -5185,19 +5255,19 @@ export default function App() {
         }
         provider = firstOnline.provider;
       }
-      const refreshLiveFrame = async () => {
+      const refreshLiveFrame = async (seq?: number) => {
         try {
           const vpRes = await fetch('/api/dcc/viewport/latest', { signal });
           if (vpRes.ok) {
             const vpData = await vpRes.json() as { frame?: DccLiveFrame | null };
-            if (vpData.frame?.image) {
+            if (vpData.frame?.image && vpData.frame.provider === provider && (seq === undefined || seq === vpData.frame.seq)) {
               dccLiveFrameRef.current = vpData.frame;
               setDccLiveFrame(vpData.frame);
-              return true;
+              return vpData.frame.image;
             }
           }
         } catch {}
-        return false;
+        return '';
       };
       const sendDccCommand = async (cmdAction: string, cmdParams: Record<string, unknown> = {}, timeoutMs = 25000) => {
         const r = await fetch('/api/dcc/commands', {
@@ -5216,30 +5286,45 @@ export default function App() {
       }
       if (action === 'capture_viewport') {
         const res = await sendDccCommand('capture_viewport', {}, 20000);
-        const refreshed = await refreshLiveFrame();
-        return { ok: true, provider, captured: refreshed, result: res.data ?? res };
+        const image = await refreshLiveFrame(res.data?.seq);
+        return { ok: true, provider, captured: Boolean(image), result: res.data ?? res, _visionImages: image ? [image] : [] };
       }
       if (action === 'run_script') {
         const script = typeof args.script === 'string' ? args.script : '';
         if (!script.trim()) throw new Error(t('请提供要执行的建模脚本。', 'Please provide modeling script.'));
         const description = typeof args.description === 'string' ? args.description.trim() : '3SI Agent 建模';
         const res = await sendDccCommand('run_script', { script, description }, 180000);
-        let captured = false;
+        let image = '';
         if (args.autoCapture !== false) {
           try {
-            await sendDccCommand('capture_viewport', {}, 15000);
-            captured = await refreshLiveFrame();
+            const capture = await sendDccCommand('capture_viewport', {}, 15000);
+            image = await refreshLiveFrame(capture.data?.seq);
           } catch {}
         }
-        return { ok: true, provider, description, result: res.data ?? res, viewportCaptured: captured };
+        return { ok: true, provider, description, result: res.data ?? res, viewportCaptured: Boolean(image), _visionImages: image ? [image] : [] };
       }
       throw new Error(t('不支持的建模软件操作。', 'Unsupported dcc_modeling action.'));
     }
     if (name === 'create_project') {
       const rawName = args.name ?? args.projectName ?? args.title;
       const projectName = typeof rawName === 'string' && rawName.trim() ? rawName.trim().slice(0, 80) : t('未命名项目', 'Untitled Project');
+      const wasHomeTurn = projectScreen === 'home' || !currentProjectIdRef.current;
+      let migratedUserEntry: AgentEntry | null = null;
+      if (wasHomeTurn && agentPending.current) {
+        setLibraryAgentEntries((prev) => {
+          if (prev.length > 0 && prev[prev.length - 1].role === 'user') {
+            migratedUserEntry = prev[prev.length - 1];
+            return prev.slice(0, -1);
+          }
+          return prev;
+        });
+      }
       const createdId = await createProjectCardFromParent(projectName, { openAfterCreate: true });
       if (!createdId) throw new Error(t('创建项目失败，请检查权限或重试。', 'Failed to create project.'));
+      if (migratedUserEntry) {
+        const moved = migratedUserEntry;
+        setAgentEntries((prev) => [...prev, moved].slice(-100));
+      }
       currentProjectIdRef.current = createdId;
       setAgentOpen(true);
       return { ok: true, projectId: createdId, name: projectName };
@@ -5331,7 +5416,7 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal,
-          body: JSON.stringify({ action: 'list_images', path: rawPath }),
+          body: JSON.stringify({ action: 'list_images', path: rawPath, baseDir: defaultDir }),
         });
         const d = await r.json().catch(() => ({})) as { directory?: string; total?: number; images?: Array<{ name: string; path: string; size: number }>; error?: string };
         if (!r.ok) throw new Error(d.error || t('读取文件夹照片失败。', 'Failed to list folder images.'));
@@ -5416,6 +5501,8 @@ export default function App() {
         body: JSON.stringify({
           action: op,
           path: rawPath,
+          baseDir: defaultDir,
+          countLines: args.countLines === true,
           startLine: args.startLine,
           endLine: args.endLine,
           offset: args.offset,
@@ -5427,6 +5514,9 @@ export default function App() {
       return data;
     }
     if (name === 'local_write') {
+      const { projectFolder, projectParentFolder } = resolveCurrentProjectFolders();
+      const baseDir = projectParentFolder || projectFolder || desktopPreferences?.folder;
+      if (typeof args.content !== 'string') throw new Error(t('需要提供写入内容。', 'Missing content.'));
       const targetPath = typeof args.path === 'string' ? args.path.trim() : '';
       const content = typeof args.content === 'string' ? args.content : '';
       if (!targetPath) throw new Error(t('请提供写入文件路径。', 'Please provide target file path.'));
@@ -5434,7 +5524,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
-        body: JSON.stringify({ action: 'write_file', path: targetPath, content, append: Boolean(args.append) }),
+        body: JSON.stringify({ action: 'write_file', path: targetPath, baseDir, content, expectedText: args.expectedText, append: Boolean(args.append) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || t('写入本地文件失败。', 'Failed to write local file.'));
@@ -6191,6 +6281,7 @@ export default function App() {
           for (const el of nodes) {
             if (found.length >= 90) break;
             if (el.closest('.desktop-agent-panel')) continue;
+            if (el.matches('input[type="password"],input[type="hidden"],[autocomplete="one-time-code"]')) continue;
             const rect = el.getBoundingClientRect();
             if (rect.width < 4 || rect.height < 4) continue;
             const style = doc.defaultView?.getComputedStyle(el);
@@ -6217,6 +6308,9 @@ export default function App() {
         || (kw ? elements.find((item) => item.text.toLowerCase() === kw || item.text.toLowerCase().includes(kw)) : undefined);
       if (!target) throw new Error(t('未找到匹配的界面控件，请先调用 inspect 查看列表。', 'Target UI element not found. Call inspect first.'));
       if (action === 'click') {
+        if (/生成|出图|录制|扣费|充值|删除|generate|render|record|charge|delete/i.test(target.text)) {
+          throw new Error(t('请使用对应专用工具执行该操作。', 'Use the dedicated tool for this action.'));
+        }
         target.el.click();
         return { ok: true, clicked: target.text || target.tag, scope: target.scope };
       }
@@ -6240,28 +6334,46 @@ export default function App() {
     throw new Error(t('暂不支持此操作。', 'Unsupported tool action.'));
   };
 
-  const executeAgentToolRef = useRef(executeAgentTool);
-  executeAgentToolRef.current = executeAgentTool;
+  const pendingMcpActionLinksRef = useRef<{ taskId?: string; canvasNodeId?: string } | null>(null);
+  const nativeTurn = useRef<NativeTurn | null>(null);
   useEffect(() => {
     if (!desktop) return;
     const es = new EventSource('/api/mcp/events');
     const onToolCall = async (ev: MessageEvent) => {
-      let payload: { id?: string; name?: string; arguments?: Record<string, unknown> } | null = null;
+      let payload: { id?: string; turnId?: string; name?: string; arguments?: Record<string, unknown> } | null = null;
       try { payload = JSON.parse(ev.data); } catch { return; }
       if (!payload?.id || !payload.name) return;
       try {
-        const rawRes = await executeAgentToolRef.current(payload.name, payload.arguments ?? {}, AbortSignal.timeout(175_000));
+        const toolArgs = payload.arguments ?? {};
+        const turn = nativeTurn.current;
+        if (!turn || turn.id !== payload.turnId) throw new Error('当前操作所属的对话已结束。');
+        const rawRes = await turn.execute(payload.name, toolArgs);
+        if (turn !== nativeTurn.current) throw new Error('当前操作所属的对话已结束。');
         let imageDataUrl: string | undefined;
         let cleanResult: unknown = rawRes;
         if (rawRes && typeof rawRes === 'object' && '_visionImages' in (rawRes as Record<string, unknown>)) {
           const { _visionImages, ...rest } = rawRes as Record<string, unknown> & { _visionImages?: string[] };
           cleanResult = rest;
           if (Array.isArray(_visionImages) && _visionImages[0]) imageDataUrl = _visionImages[0];
-        } else if (['read_project', 'control_3d_camera', 'dcc_modeling', 'annotate_live_viewport', 'annotate_viewport'].includes(payload.name)) {
-          try {
-            const snap = await agentContext(true);
-            imageDataUrl = snap.images?.viewport;
-          } catch {}
+        } else {
+          const act = String(toolArgs.action || '').trim().toLowerCase();
+          const shouldAttachViewport = (payload.name === 'control_3d_camera' && ['create', 'switch', 'adjust', 'reset'].includes(act))
+            || payload.name === 'annotate_live_viewport'
+            || (payload.name === 'annotate_viewport' && act !== 'list');
+          if (shouldAttachViewport) {
+            try {
+              const snap = await agentContext(true);
+              imageDataUrl = snap.images?.viewport;
+            } catch {}
+          }
+        }
+        const linkObj = cleanResult as { taskId?: string; canvasNodeId?: string } | null;
+        if (linkObj && (linkObj.taskId || linkObj.canvasNodeId)) {
+          pendingMcpActionLinksRef.current = {
+            ...(pendingMcpActionLinksRef.current ?? {}),
+            ...(linkObj.taskId ? { taskId: linkObj.taskId } : {}),
+            ...(linkObj.canvasNodeId ? { canvasNodeId: linkObj.canvasNodeId } : {}),
+          };
         }
         await fetch('/api/mcp/result', {
           method: 'POST',
@@ -6349,6 +6461,7 @@ export default function App() {
               ? (localModelDisplayName || t('Antigravity 默认模型', 'Antigravity Default'))
               : undefined;
     return desktop && <div hidden={!agentOpen}><AgentPanel key="global-3si-agent"
+    nativeTurn={nativeTurn}
     projectId={projectId} workingDir={agentWorkingDir} commercialMode={commercialMode} provider={provider} available={availableAgents}
     cloudAgentModels={cloudAgentModels}
     cloudAgentModel={cloudAgentModel || cloudAgentModels[0]?.id}
@@ -6372,8 +6485,15 @@ export default function App() {
     onProviderChange={projectId ? setAgentProvider : setLibraryAgentProvider}
     entries={projectId ? agentEntries : libraryAgentEntries}
      canvasSelection={projectId ? selectedCanvasImage?.title : undefined}
-    append={(entry) => flushSync(() => (projectId ? setAgentEntries : setLibraryAgentEntries)((items) => [...items, entry].slice(-100)))}
-    setBusy={(value) => { agentPending.current = value; setAgentBusy(value); }}
+    append={(entry) => flushSync(() => {
+      let nextEntry = entry;
+      if (entry.role === 'assistant' && pendingMcpActionLinksRef.current) {
+        nextEntry = { ...pendingMcpActionLinksRef.current, ...entry };
+        pendingMcpActionLinksRef.current = null;
+      }
+      (projectId ? setAgentEntries : setLibraryAgentEntries)((items) => [...items, nextEntry].slice(-100));
+    })}
+    setBusy={(value) => { if (value) pendingMcpActionLinksRef.current = null; agentPending.current = value; setAgentBusy(value); }}
     context={agentContext} execute={executeAgentTool} importAttachments={importAgentAttachments} importSketchUpPath={importAgentSketchUpPath}
     onSettings={() => setDesktopSettingsSection(provider === 'claude' ? 'claude' : 'agent')}
     canViewResult={(taskId) => imageHistory.some((item) => item.id === taskId)}

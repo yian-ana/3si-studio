@@ -155,6 +155,9 @@ function createTrialClient({ cloudOrigin, allowLoopback, profile, protect, unpro
 
   return {
     status,
+    imageCapabilities(modelId) {
+      return models.find(model => model.id === modelId)?.capabilities;
+    },
     async sendEmailCode(email) {
       const normalized = String(email ?? '').trim().toLowerCase();
       if (!normalized || normalized.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized)) {

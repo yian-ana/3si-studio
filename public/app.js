@@ -3675,9 +3675,9 @@ function generateGradient(seed = "") {
 }
 
 async function generateImage(configId) {
-  if (!guardPaidAction("image_generation")) return;
+  if (!guardPaidAction("image_generation")) return { ok: false, error: "未获得图片生成权限。" };
   const config = getNode(configId);
-  if (!config) return;
+  if (!config) return { ok: false, error: "未找到图片配置节点。" };
   let prompt = getNodePrompt(configId) || (window.__3siCanvasI18n?.getLocale?.() === "en" ? "High-quality photorealistic AI image" : "高质量 AI 生成图片");
   if (config.data.floorplanMode) {
     prompt = `图一为原始平面布局图（严格锁定墙体、门窗、房间边界、家具位置、尺寸线、数字和中文文字，禁止改变户型结构），图二为风格参考图（仅提取视觉风格、色彩比例、材质与光影表现，禁止复制图二户型与家具）。请严格按照以下 JSON 参数生成高清俯视 2D 彩色平面图：\n\n${prompt}`;
@@ -3700,6 +3700,7 @@ async function generateImage(configId) {
     const genResult = await requestImageGeneration(config, prompt, refImages);
     const isMulti = genResult && typeof genResult === "object" && Array.isArray(genResult.images);
     const url = isMulti ? genResult.url : genResult;
+    if (!url) throw new Error("图片接口未返回有效结果。");
     const extraImages = isMulti ? genResult.images.slice(1) : [];
     updateNode(imageId, {
       loading: false,
@@ -3728,10 +3729,12 @@ async function generateImage(configId) {
     }
     updateNode(configId, { executed: true });
     hideProcessing(extraImages.length ? `已拆出 ${extraImages.length + 1} 张透明 PNG 图层` : "图片生成成功");
+    return { ok: true, nodeId: configId, outputNodeId: imageId };
   } catch (error) {
     updateNode(imageId, { loading: false, url: false, error: error.message });
     processing.hidden = true;
     showToast(`图片生成失败：${error.message}`);
+    return { ok: false, error: error.message };
   }
 }
 
@@ -3949,13 +3952,13 @@ async function refreshNode(id) {
 }
 
 async function runLlmNode(id) {
-  if (!guardPaidAction("text_polish")) return;
+  if (!guardPaidAction("text_polish")) return { ok: false, error: "未获得文本生成权限。" };
   const node = getNode(id);
   const mode = node?.data?.mode || "polish";
   const imageNodes = incomingNodes(id, ["image"]).filter((n) => n.data?.url);
   if (mode === "floorplan_analyze" && imageNodes.length < 2) {
     showToast("请先在左侧两张图片节点中分别放入「平面布局图」和「风格参考图」");
-    return;
+    return { ok: false, error: "缺少平面布局图或风格参考图。" };
   }
   const source = incomingNodes(id, ["text"]).map((n) => n.data.content).filter(Boolean).join("\n")
     || (mode === "floorplan_analyze" ? "" : (chatInput.value || "创意提示词"));
@@ -3966,12 +3969,15 @@ async function runLlmNode(id) {
       ? (await Promise.all(imageNodes.slice(0, 2).map((n) => resolveImageForApi(n.data.url)))).filter(Boolean)
       : [];
     const result = await polishResultWithApi(source, node?.data.model, { mode, images });
+    if (!result?.text?.trim()) throw new Error("文本接口未返回有效结果。");
     updateNode(id, { output: result.text, reasoning: result.reasoning, thinking: false });
     hideProcessing(mode === "floorplan_analyze" ? "彩平 JSON 参数已生成，可检查微调后出图" : "文本生成完成");
+    return { ok: true, nodeId: id };
   } catch (error) {
     updateNode(id, { thinking: false });
     processing.hidden = true;
     showToast(`文本生成失败：${error.message}`);
+    return { ok: false, error: error.message };
   }
 }
 
@@ -4003,10 +4009,12 @@ function updateConnectionPreview(clientX, clientY) {
 }
 
 async function generateVideo(configId) {
-  if (!guardPaidAction("video_generation")) return;
+  if (!guardPaidAction("video_generation")) return { ok: false, error: "未获得视频生成权限。" };
   const config = getNode(configId);
-  if (!config) return;
-  if (desktopCanvas && state.edges.some(edge => edge.source === configId && getNode(edge.target)?.type === "video" && getNode(edge.target).data.loading)) return;
+  if (!config) return { ok: false, error: "未找到视频配置节点。" };
+  if (desktopCanvas && state.edges.some(edge => edge.source === configId && getNode(edge.target)?.type === "video" && getNode(edge.target).data.loading)) {
+    return { ok: false, error: "已有视频生成任务进行中。" };
+  }
   const videoId = addNode("video", { x: config.position.x + 370, y: config.position.y }, { label: "视频生成中...", loading: true, model: config.data.model, taskId: `task_${Date.now()}` });
   addEdge(configId, videoId, "output", { label: "输出" });
   const videoMode = getVideoNodeMode(config);
@@ -4042,13 +4050,18 @@ async function generateVideo(configId) {
       submitting = false;
     }
     await pollVideoTask(videoId, taskId);
-    if (desktopCanvas && !getNode(videoId)?.data.url) { processing.hidden = true; return; }
+    if (desktopCanvas && !getNode(videoId)?.data.url) {
+      processing.hidden = true;
+      return { ok: false, error: getNode(videoId)?.data.error || "未能确认视频结果，请先核对已提交的任务。", taskId };
+    }
     updateNode(configId, { executed: true });
     hideProcessing("视频任务已完成");
+    return { ok: true, nodeId: configId, outputNodeId: videoId, taskId };
   } catch (error) {
     updateNode(videoId, { label: "生成失败", loading: false, error: error.message });
     processing.hidden = true;
     showToast(`视频生成失败：${error.message}`);
+    return { ok: false, error: error.message };
   } finally {
     if (submitting) desktopContext.submitting(false);
   }
@@ -6701,9 +6714,9 @@ if (desktopCanvas) {
       if (op === "run_node") {
         const node = resolveCanvasNode(payload.nodeId ?? payload.id);
         if (!node) return { ok: false, error: "未找到要执行的画布节点。", availableNodes: listAvailableNodes() };
-        if (node.type === "imageConfig") { await generateImage(node.id); return { ok: true, nodeId: node.id }; }
-        if (node.type === "videoConfig") { await generateVideo(node.id); return { ok: true, nodeId: node.id }; }
-        if (node.type === "llmConfig") { await runLlmNode(node.id); return { ok: true, nodeId: node.id }; }
+        if (node.type === "imageConfig") return generateImage(node.id);
+        if (node.type === "videoConfig") return generateVideo(node.id);
+        if (node.type === "llmConfig") return runLlmNode(node.id);
         if (node.type === "floorplanPanel") return generateFloorplanPanel(node.id);
         return { ok: false, error: `节点类型 ${node.type} 不支持直接执行生成。` };
       }
@@ -6747,7 +6760,8 @@ if (desktopCanvas) {
         setSelectedNodes([cfgId]);
         render();
         if (payload.autoGenerate) {
-          await generateVideo(cfgId);
+          const result = await generateVideo(cfgId);
+          if (!result.ok) return { ...result, videoConfigNodeId: cfgId };
         }
         return {
           ok: true,

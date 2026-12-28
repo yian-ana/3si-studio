@@ -7,13 +7,6 @@ async function invoke(channel, ...args) {
 }
 
 contextBridge.exposeInMainWorld('threesiDesktop', {
-  ...(process.argv.includes('--local-survey') ? {
-    survey: {
-      list: () => invoke('survey:list'),
-      load: () => invoke('survey:load'),
-      save: note => invoke('survey:note', note),
-    },
-  } : {}),
   getSettings: () => invoke('desktop:settings'),
   getTrialStatus: () => invoke('desktop:trial-status'),
   getTrialUsage: () => invoke('desktop:trial-usage'),

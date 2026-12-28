@@ -3,7 +3,9 @@ const { randomUUID } = require('node:crypto');
 const { mkdir } = require('node:fs/promises');
 const { createInterface } = require('node:readline');
 const { promisify } = require('node:util');
-const { prepareAgentInput } = require('./agent.cjs');
+const { instructions, prepareAgentInput } = require('./agent.cjs');
+const { nativeGuide, turnHints, buildIncrementalContextBlock, filterSessionVisualImages, compactCommentaryStepTitle } = require('./agent-context.cjs');
+const { agentPrompt } = require('../../server/agent-discipline.cjs');
 const { structuredInstructions, structuredOutput } = require('./structured-agent.cjs');
 
 const execute = promisify(execFile);
@@ -138,14 +140,14 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
 } }) {
   const fullPowerSessions = new Map();
 
-  function buildAcpMcpServers() {
+  function buildAcpMcpServers(mcpId) {
     const cfg = typeof getMcpServerConfig === 'function' ? getMcpServerConfig() : null;
     if (!cfg?.command) return [];
     return [{
       name: cfg.name || '3si-studio',
       command: cfg.command,
       args: cfg.args || [],
-      env: Object.entries(cfg.env || {}).map(([k, v]) => ({ name: k, value: String(v) })),
+      env: Object.entries({ ...cfg.env, THREE_SI_MCP_SESSION: mcpId }).map(([k, v]) => ({ name: k, value: String(v) })),
     }];
   }
 
@@ -155,7 +157,10 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
     const workingDir = rawDir || folder;
     await mkdir(workingDir, { recursive: true }).catch(() => {});
     const model = selectedModel?.() || '';
-    const sessionKey = `${workingDir.toLowerCase()}::${model}`;
+    const projectScope = typeof body?.projectId === 'string' && body.projectId.trim()
+      ? body.projectId.trim().toLowerCase()
+      : 'home';
+    const sessionKey = `${projectScope}::${workingDir.toLowerCase()}::${model}`;
     if (body?.resetSession) {
       const old = fullPowerSessions.get(sessionKey);
       if (old) { try { old.peer.stop(); } catch {} fullPowerSessions.delete(sessionKey); }
@@ -169,7 +174,8 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
           protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: '3si-studio', title: '3SI Studio', version },
         });
         if (hello?.protocolVersion !== 1) throw new Error('连接组件未返回支持的 ACP 版本。');
-        const session = await peer.request('session/new', { cwd: workingDir, mcpServers: buildAcpMcpServers() });
+        const mcpId = randomUUID();
+        const session = await peer.request('session/new', { cwd: workingDir, mcpServers: buildAcpMcpServers(mcpId) });
         if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('连接组件未返回会话编号。');
         const { models, configId, currentModel } = sessionModels(session);
         if (model && model !== currentModel && models.some(item => item.id === model)) {
@@ -177,7 +183,7 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
             ? peer.request('session/set_config_option', { sessionId: session.sessionId, configId, value: model })
             : peer.request('session/set_model', { sessionId: session.sessionId, modelId: model }));
         }
-        entry = { peer, hello, sessionId: session.sessionId, keepAlive };
+        entry = { peer, mcpId, hello, sessionId: session.sessionId, keepAlive, lastContext: null, imagesState: {} };
         fullPowerSessions.set(sessionKey, entry);
       } catch (err) {
         try { peer.stop(); } catch {}
@@ -185,27 +191,35 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
       }
     }
     const { peer, hello, sessionId } = entry;
+    callbacks?.onMcpSession?.(entry.mcpId);
     const onAbort = () => {
+      if (fullPowerSessions.get(sessionKey) === entry) fullPowerSessions.delete(sessionKey);
       try { peer.request('session/cancel', { sessionId }).catch(() => {}); } catch {}
+      peer.stop();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
-    const contextText = visual.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
-    const skillNote = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
-      ? `\n\n[当前启用技能]\n${body.skillPrompt.trim()}`
+    const hints = turnHints(entry, body);
+    const { snapshot: nextCtxSnapshot, contextBlock, isInitial } = buildIncrementalContextBlock(entry.lastContext, body?.context, workingDir);
+    const { images: sessionImages, imagesState: nextImagesState } = filterSessionVisualImages(visual, entry.imagesState);
+    const initialGuide = isInitial
+      ? instructions + '\n' + nativeGuide + '\n操作 3SI 时优先使用内置 3si-studio MCP 工具。'
       : '';
+    const textSegments = [initialGuide, hints.text, (lastUserMsg?.content || '').trim()];
+    if (contextBlock) textSegments.push(contextBlock);
     const prompt = [{
       type: 'text',
-      text: `${lastUserMsg?.content || ''}${skillNote}\n\n[3SI 当前工作目录：${workingDir}]\n[3SI Studio 当前工作台上下文（可使用内置 3si-studio MCP 工具直接操控 3SI 软件、项目打开/切换、画布、渲染及建模软件；用户已授权跨盘打开项目与读取项目目录，无需重复询问许可）]\n${contextText}`,
+      text: textSegments.filter(Boolean).join('\n\n'),
     }];
     const acceptsImages = hello.agentCapabilities?.promptCapabilities?.image === true;
-    for (const block of visual) {
-      if (block.type === 'image_url' && acceptsImages) {
-        const match = /^data:(image\/[\w.+-]+);base64,(.*)$/.exec(block.image_url.url);
+    for (const img of sessionImages) {
+      if (acceptsImages) {
+        const match = /^data:(image\/[\w.+-]+);base64,(.*)$/.exec(img.url);
         if (match) prompt.push({ type: 'image', mimeType: match[1], data: match[2] });
       }
     }
     let answer = '';
+    let lastCommentary = '';
     peer.listen(sessionId, (update) => {
       if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
         const chunk = String(update.content.text ?? '');
@@ -214,6 +228,15 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
           callbacks?.onDelta?.(chunk);
         }
       } else if (update?.sessionUpdate === 'tool_call') {
+        if (answer.trim()) {
+          lastCommentary = answer.trim();
+          const note = compactCommentaryStepTitle(lastCommentary);
+          if (note) callbacks?.onStep?.({ id: `note_${randomUUID()}`, title: note, status: 'done' });
+        }
+        if (answer) {
+          answer = '';
+          callbacks?.onResetDelta?.();
+        }
         const title = String(update.title || update.name || update.toolCallId || '执行工具');
         callbacks?.onStep?.({ id: String(update.toolCallId || randomUUID()), title, status: 'running' });
       } else if (update?.sessionUpdate === 'tool_call_update') {
@@ -224,14 +247,18 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
     try {
       const result = await peer.request('session/prompt', { sessionId, prompt });
       if (result?.stopReason === 'cancelled') throw new Error('智能体已停止。');
+      entry.lastContext = nextCtxSnapshot;
+      entry.locale = hints.locale;
+      entry.skill = hints.skill;
+      entry.imagesState = nextImagesState;
       if (readUsage && onUsage) {
         void readUsage(command, folder, AbortSignal.timeout(8000))
           .then(usage => { if (Array.isArray(usage) && usage.length) onUsage(usage); })
           .catch(() => {});
       }
-      return { role: 'assistant', content: answer || '已完成。', fullPower: true };
+      return { role: 'assistant', content: answer.trim() || lastCommentary || (body.locale === 'en' ? 'No final result received.' : '未收到最终结果。'), fullPower: true };
     } catch (err) {
-      fullPowerSessions.delete(sessionKey);
+      if (fullPowerSessions.get(sessionKey) === entry) fullPowerSessions.delete(sessionKey);
       try { peer.stop(); } catch {}
       throw err;
     } finally {
@@ -298,20 +325,14 @@ function acpAgentBridge(folder, { name, locate, args, fullPowerArgs, prepare, se
             ? peer.request('session/set_config_option', { sessionId, configId, value: model })
             : peer.request('session/set_model', { sessionId, modelId: model }));
         }
-        const isEn = body?.locale === 'en';
-        const skillNote = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
-          ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}`
-          : '';
-        const prompt = [{ type: 'text', text: structuredInstructions + [
-          isEn
-            ? '\nReply MUST be a pure JSON object (no extra commentary) in format: {"content":"brief English reply","actions":[...]}. Always write "content" and any pin objectName/instruction in English.'
-            : '\n回复必须为纯 JSON 对象（不要加多余解释），格式：{"content":"简短中文回复","actions":[...]}。',
+        const prompt = [{ type: 'text', text: agentPrompt(structuredInstructions, body) + [
+          '\n回复必须为纯 JSON 对象（不要加多余解释），格式：{"content":"简短回复","actions":[...]}。',
           '可用 action 格式（参数直接平铺在 action 对象内，不要嵌套在 arguments 里）：',
           '- 查本地资源库：{"name":"search_library","query":"关键词(可选)","category":"texture"}',
           '- 实时画面打点：{"name":"annotate_live_viewport","pins":[{"objectName":"木柜","category":"hard","x":0.32,"y":0.48,"instruction":"材质描述(可选)","solidColor":"#E6DDD1(可选)","libraryItemId":"资源ID(可选)"}]}',
           '- 改提示词/出图：{"name":"set_prompt","prompt":"..."} 或 {"name":"render_image"}',
           '- 纯文字回答时 actions 为空数组 []。',
-        ].join('\n') + skillNote }];
+        ].join('\n') }];
         const acceptsImages = hello.agentCapabilities?.promptCapabilities?.image === true;
         for (const block of visual) {
           if (block.type === 'text') prompt.push(block);

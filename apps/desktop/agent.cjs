@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { discipline, agentPrompt } = require('../../server/agent-discipline.cjs');
 
 const tools = [
   { type: 'function', function: {
@@ -406,7 +407,7 @@ const tools = [
   } },
   { type: 'function', function: {
     name: 'local_read',
-    description: '读取本机文件与多模态看照片能力：① action="list_dir" 列出目录内容（支持 offset / limit 分页）；② action="read_file" 分段读取任意大小本地文本/脚本/DXF/配置（默认返回前 800 行及 totalLines，大文件可传 startLine / endLine 翻页读取）；③ action="contact_sheet" 自动将文件夹内海量照片生成 5×5 带 001..025 编号的缩略图拼版送入视觉（支持 page 分页，每页 25 张）；④ action="inspect_images" 传入 1~6 张本地图片完整路径(paths)调取高清原图观察细节。',
+    description: 'list_dir 用 offset/limit 分页。read_file 用 startLine/endLine 读取指定行，按 hasMore 和 nextStartLine 翻页，仅在确需全文行数时传 countLines=true。contact_sheet 按 page 看 5×5 拼版，inspect_images 传 paths 看 1~6 张高清图。路径可相对当前工作目录。',
     parameters: {
       type: 'object',
       properties: {
@@ -416,6 +417,7 @@ const tools = [
         page: { type: 'integer', minimum: 1 },
         startLine: { type: 'integer', minimum: 1 },
         endLine: { type: 'integer', minimum: 1 },
+        countLines: { type: 'boolean' },
         offset: { type: 'integer', minimum: 0 },
         limit: { type: 'integer', minimum: 1 },
       },
@@ -425,12 +427,13 @@ const tools = [
   } },
   { type: 'function', function: {
     name: 'local_write',
-    description: '在本机创建、覆盖或追加写入文本文件、脚本、Markdown 说明或配置（传 append=true 可分段追加写入大文件；禁止写入系统受保护目录）。',
+    description: '修改已有文本的局部内容必须传 expectedText（准确且唯一的原文）和 content（替换文本），不改其他位置。创建或明确要求完整覆盖时省略 expectedText，追加时用 append=true。不可混用替换和追加。',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string' },
         content: { type: 'string' },
+        expectedText: { type: 'string', minLength: 1 },
         append: { type: 'boolean' },
       },
       required: ['path', 'content'],
@@ -467,12 +470,13 @@ const tools = [
   } },
 ];
 
-const instructions = `你是 3SI Studio 软件内的全能智能设计助手，像自然对话伙伴一样用简洁友好的中文交流，并且能够直接动手操作整个 3SI 软件和本机文件。
-你可以随时自然聊天、解答设计思路；当用户要求你操作软件时，主动组合调用工具完成，绝不推脱：
+const instructions = `你是 3SI Studio 内的智能设计助手。按当前可用工具和授权完成用户明确要求的操作，遵守当前通道的输出格式。
+${discipline}
+【3SI 专业操作规则】
 1. 【项目与全局导航】：list_projects、open_project（支持直接指定 view="3d" 或 "canvas"）、create_project、manage_project（重命名/删除）、switch_view（首页/3D/画布/公社/资源库）。
 2. 【3D 打角度（相机全控）】：调用 control_3d_camera 可按预设（如 diagonal_wide 对角广角、eye_level 平视、front/left/right、top_down 鸟瞰）自动架设并进入新相机，设置焦距（如 24mm 广角）与两点透视（twoPointPerspective: true），也可用 adjust 按角度/远近/高度微调当前镜头。
 3. 【识别画面 · 项目专属材质库 · 材质绑定 · 灯光画线标注 · 隐藏与显示】：
-   - 两种模式（3D 模型视口与实时联动视口）每次都会随消息提供当前视口截图，你可以直接观察识别画面里的吊顶、灯槽、墙面、家具与窗景。
+   - 3D 模型与实时联动视口按需提供截图。需要识别画面但没有有效截图时，用 read_project(captureViewport=true) 获取。
    - 硬装(hard)与软装(soft)材质：优先查项目材质库(search_library)，再用 annotate_live_viewport 按画面坐标 (x, y) 精确选中并绑定；绑定后会返回实际命中的 3D 表面名(hitSurface)供核对。
    - 灯光标注规则（重要）：不要把灯带绑定到底部材质列表，而是直接在视口画线/精简标注（通过 annotate_live_viewport 的 light_strip 或 annotate_viewport(action="add")）：
      ① 线性灯带（吊顶灯槽、窗帘盒灯带、柜内层板灯带等）：必须传 linePoints（2~6 个沿灯带走向的归一化坐标点）直接画出暖色线条 + 精简短标签（≤10字，如“3000K 吊顶灯带”“3000K 层板灯带”）；
@@ -489,14 +493,13 @@ const instructions = `你是 3SI Studio 软件内的全能智能设计助手，�
    - 当用户要求你在电脑上的 SketchUp、Blender 或 3ds Max 中建模、改尺寸、建墙/门窗/柜体/家具、调整镜头时，使用 dcc_modeling：
      ① 先调用 dcc_modeling(action="status") 确认目标软件是否已在线；如果还没打开，**直接调用 dcc_modeling(action="launch", provider="3ds-max" | "sketchup" | "blender", filePath=可选)** 自动帮用户启动软件并等待连线（无需用户提前打开软件或文件；如启动后仍未连上，再提示用户在「设置 → 通用 → 建模软件插件」点一次「一键安装插件」）；
      ② 调用 dcc_modeling(action="scene_info", provider=...) 读取当前场景物体与尺寸（统一按室内建筑毫米 mm 思维核对尺寸）；
-     ③ 调用 dcc_modeling(action="run_script", provider=..., script=..., description=..., autoCapture=true) 执行建模脚本（SketchUp 用 Ruby，长度写 .mm 如 3000.mm；Blender 用 bpy Python，单位米如 3.0；3ds Max 用 MAXScript）。脚本要尽量简洁模块化（用通用函数+数组坐标批量建墙/开洞，避免写上千行冗长重复代码；整套复杂户型可分 2~3 步先建地面外墙再建内墙门窗）。写 3ds Max MAXScript 时严禁把保留字 off / on / in / to / at / by / of / as / do 当变量名（偏移量一律用 ofs / dx / dy / idx），数组下标从 1 开始，优先用稳定的 Box / ChamferBox / Cylinder / Extrude / Lathe / Edit_Poly 组合建模。若 run_script 返回语法或运行报错，不要停下来让用户提醒，直接根据报错修正脚本并立刻重试。脚本会自动包在原生 Ctrl+Z 撤销事务中，且禁止系统文件删除命令；
-     ④ 执行完后会自动抓一张建模软件最新视口图，请你观察画面确认比例、穿模与位置是否正确，有问题继续微调。
+     ③ 调用 dcc_modeling(action="run_script", provider=..., script=..., description=..., autoCapture=true) 执行建模脚本（SketchUp 用 Ruby，长度写 .mm 如 3000.mm；Blender 用 bpy Python，单位米如 3.0；3ds Max 用 MAXScript）。脚本要尽量简洁模块化（用通用函数+数组坐标批量建墙/开洞，避免写上千行冗长重复代码；整套复杂户型可分 2~3 步先建地面外墙再建内墙门窗）。写 3ds Max MAXScript 时严禁把保留字 off / on / in / to / at / by / of / as / do 当变量名（偏移量一律用 ofs / dx / dy / idx），数组下标从 1 开始，优先用稳定的 Box / ChamferBox / Cylinder / Extrude / Lathe / Edit_Poly 组合建模。若 run_script 返回语法或运行报错，不要停下来让用户提醒，先核对有无部分修改，再根据报错修正脚本并在安全时重试。脚本会自动包在原生 Ctrl+Z 撤销事务中，且禁止系统文件删除命令；
+     ④ 用执行后返回的视口图检查比例、穿模与位置，缺图时按需抓取。仅针对发现的问题修正，无法查看时告知用户未验证。
 7. 【本机完全体能力（看文件夹百张图 / 读写文件 / 跑脚本 / 联网） & 通用界面兜底】：
    - 看文件夹海量照片：先调用 local_read(action="contact_sheet", path=文件夹路径, page=1) 生成 5×5 带 001..025 编号的缩略图拼版一眼总览全局，再对需要看清细节的照片调用 local_read(action="inspect_images", paths=[...]) 调取高清大图仔细核对；
    - 读写本机文本/脚本用 local_read(action="read_file" | "list_dir") 与 local_write；运行 PowerShell/Python 脚本用 local_shell；联网搜索或打开用户发的网页链接抓图文用 web_research(action="search" | "fetch_url")；
    - 查找本机文件或打开资源管理器用 find_local_files（打开文件夹设 openInExplorer=true），导入 .skp/.glb 用 import_local_model。
-   - 若遇到某个界面小开关没有专属工具，可用 ui_interact(inspect -> click/set_value) 直接操作界面。
-8. 【安全准则】：只有工具返回成功才声称已完成；计费生成操作（render_image / generate_canvas_image / edit_canvas_image / canvas_generate_floorplan / 视频生成）仅在用户明确要求或确认时执行。`;
+   - 若遇到某个界面小开关没有专属工具，可用 ui_interact(inspect -> click/set_value) 直接操作界面。`;
 
 function invalid(message) { return Object.assign(new Error(message), { status: 400 }); }
 
@@ -512,6 +515,7 @@ function cleanTool(call, attachments = []) {
     if (keys.length !== 1 || typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw invalid('智能体返回的提示词为空或过长。');
   } else if (name === 'set_prompt') {
     if (!keys.length) throw invalid('set_prompt 需要提供参数。');
+    if ('prompt' in args && (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000)) throw invalid('智能体返回的提示词为空或过长。');
     args = { ...args };
   } else if (name === 'import_attachments') {
     const ids = args.attachmentIds;
@@ -627,6 +631,7 @@ function cleanMessages(rawMessages) {
 
 function appendLocalVisualImages(target, imagesObj) {
   for (const [name, data] of Object.entries(imagesObj ?? {})) {
+    if (typeof data === 'string' && /^https?:\/\//i.test(data.trim())) throw invalid('智能体只接受内嵌图片，不接受远程图片地址。');
     if (!/^(viewport|styleReference|chatImage[1-6]|localImage[1-6])$/.test(name) || typeof data !== 'string'
       || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data) || data.length > 8_000_000) continue;
     const label = name === 'viewport'
@@ -676,11 +681,7 @@ async function agentCompletion(body, service, signal, fetchImpl = fetch, callbac
   const { messages, visual, stepVisual, attachments } = prepareAgentInput(body);
   if (attachments.length) throw invalid('请连接本机 Codex 后再使用智能体导入附件。');
   try {
-    const skillPrompt = typeof body.skillPrompt === 'string' ? body.skillPrompt.trim() : '';
-    const langHint = body.locale === 'en'
-      ? '\n\nIMPORTANT: The user interface is currently in English. Reply concisely in English (and write annotate_live_viewport objectName labels in concise English unless the user explicitly writes in Chinese).'
-      : '';
-    const systemPrompt = (skillPrompt ? `${instructions}\n\n当前启用技能说明：\n${skillPrompt}` : instructions) + langHint;
+    const systemPrompt = agentPrompt(instructions, body);
     const wantStream = Boolean(body?.stream === true || callbacks?.onDelta || callbacks?.onThinking);
     const response = await fetchImpl(service.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST', redirect: 'error', signal,
@@ -776,6 +777,7 @@ async function agentCompletion(body, service, signal, fetchImpl = fetch, callbac
         }))
         .filter((e) => e.function.name);
       const toolCalls = assembled.map(cleanTool);
+      if (new Set(toolCalls.map((call) => call.id)).size !== toolCalls.length) throw new Error('智能体返回了重复操作标识。');
       if (!contentText.trim() && !toolCalls.length) throw new Error('智能体返回了空回答，请重试。');
       return { role: 'assistant', content: contentText, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) };
     }

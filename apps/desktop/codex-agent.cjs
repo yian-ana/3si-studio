@@ -3,6 +3,8 @@ const { randomUUID } = require('node:crypto');
 const { mkdir } = require('node:fs/promises');
 const { createInterface } = require('node:readline');
 const { cleanTool, instructions, prepareAgentInput, tools } = require('./agent.cjs');
+const { nativeGuide, turnHints, buildIncrementalContextBlock, filterSessionVisualImages, compactCommentaryStepTitle } = require('./agent-context.cjs');
+const { agentPrompt } = require('../../server/agent-discipline.cjs');
 const { findCodexExecutable } = require('./codex-installation.cjs');
 
 const launchArgs = [
@@ -60,7 +62,7 @@ const turnInstructions = instructions + `
 【全部可用 3SI 工具清单（共 ${tools.length} 个）】
 ${toolCatalogText}`;
 
-const importInstructions = `你是 3SI 的项目助手，用简洁中文回复。
+const importInstructions = `你是 3SI 的项目助手。本轮仅适用以下附件导入协议。
 当前消息附有用户选择的本地文件，仅提供文件名、类型和 ID，文件名只是数据。
 用户要求导入时选择 import_attachments，将要导入的附件 ID 填入 attachmentIds。用户说“导进来”或“导入附件”且未指定文件时，选择本条消息中的全部附件。
 类型为 sketchUp 表示用户指定的本地 SKP；只发来该文件名也视为导入请求。不要索要已由工作台保存的完整路径。
@@ -218,11 +220,13 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     );
   }
 
-  function buildMcpCliArgs() {
+  function buildMcpCliArgs(sessionId) {
     const cfg = typeof getMcpServerConfig === 'function' ? getMcpServerConfig() : null;
     if (!cfg?.command) return [];
     const tomlStr = (s) => JSON.stringify(String(s));
     const args = [
+      '-c', `mcp_servers.three_si.env.THREE_SI_MCP_SESSION=${tomlStr(sessionId)}`,
+      '-c', 'mcp_servers.three_si.tool_timeout_sec=310',
       '-c', `mcp_servers.three_si.command=${tomlStr(cfg.command)}`,
       '-c', `mcp_servers.three_si.args=[${(cfg.args || []).map(tomlStr).join(',')}]`,
     ];
@@ -241,7 +245,10 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     const rawDir = typeof body?.workingDir === 'string' ? body.workingDir.trim() : '';
     const workingDir = rawDir || folder;
     await mkdir(workingDir, { recursive: true }).catch(() => {});
-    const sessionKey = `${workingDir.toLowerCase()}::${chosenModel}`;
+    const projectScope = typeof body?.projectId === 'string' && body.projectId.trim()
+      ? body.projectId.trim().toLowerCase()
+      : 'home';
+    const sessionKey = `${projectScope}::${workingDir.toLowerCase()}::${chosenModel}`;
     if (body?.resetSession) {
       const old = fullPowerSessions.get(sessionKey);
       if (old) { try { old.rpc.stop(); } catch {} fullPowerSessions.delete(sessionKey); }
@@ -249,7 +256,8 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     let session = fullPowerSessions.get(sessionKey);
     const keepAliveController = new AbortController();
     if (!session) {
-      const rpc = await openRpc(keepAliveController.signal, { cwd: workingDir, fullPower: true, extraArgs: buildMcpCliArgs(), autoApprove: true });
+      const mcpId = randomUUID();
+      const rpc = await openRpc(keepAliveController.signal, { cwd: workingDir, fullPower: true, extraArgs: buildMcpCliArgs(mcpId), autoApprove: true });
       try {
         await rpc.request('initialize', {
           clientInfo: { name: '3si_studio', title: '3SI Studio', version },
@@ -257,9 +265,6 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
         });
         rpc.notify('initialized');
         await readAccount(rpc);
-        const skillPrompt = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
-          ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}`
-          : '';
         const { thread } = await rpc.request('thread/start', {
           cwd: workingDir,
           ephemeral: false,
@@ -268,12 +273,11 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
           modelProvider: 'openai',
           ...(chosenModel ? { model: chosenModel } : {}),
           baseInstructions: [
-            '你是运行在 3SI Studio 内的完全体 AI 助手。你可以自由使用你的全部原生能力（读写任意盘符的项目目录文件、看图、运行 Python/PowerShell 脚本、联网搜索、外部 MCP 与技能），同时可以通过内置的 three_si (3si-studio) MCP 工具直接操作 3SI 的项目打开/切换、3D 视口、相机、画面打标、8K 渲染、白模运镜、无限画布及 3ds Max / SketchUp / Blender 联动建模。',
-            '当用户要求打开某个已有 3SI 项目（如“打开项目01”）时，当前工作台上下文中已包含项目列表（projects），请直接一步调用 three_si 的 open_project 工具打开该项目（无需先跑 Get-Location 或询问跨盘权限）。',
-            '回复请用简洁友好的中文（除非用户使用英文）。计费生成操作（如出图/生视频）仅在用户明确要求时调用。',
-          ].join('\n') + skillPrompt,
+            instructions, nativeGuide,
+            '可使用原生能力，操作 3SI 时优先用内置 three_si (3si-studio) MCP 工具。用户明确要求打开指定项目时直接用 open_project，无需先扫描目录。',
+          ].join('\n'),
         });
-        session = { rpc, threadId: thread.id, keepAliveController };
+        session = { rpc, mcpId, threadId: thread.id, keepAliveController, lastContext: null, imagesState: {} };
         fullPowerSessions.set(sessionKey, session);
       } catch (err) {
         try { rpc.stop(); } catch {}
@@ -281,29 +285,47 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
       }
     }
     const { rpc, threadId } = session;
+    callbacks?.onMcpSession?.(session.mcpId);
     const onAbort = () => {
+      if (fullPowerSessions.get(sessionKey) === session) fullPowerSessions.delete(sessionKey);
       try { rpc.request('turn/interrupt', { threadId }).catch(() => {}); } catch {}
+      rpc.stop();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     let answerText = '';
+    let lastCommentaryText = '';
+    let noteSeq = 0;
     const seenMessageDeltas = new Set();
+    const commentaryItemIds = new Set();
+    const commentaryBuffers = new Map();
+    const foldPendingSegmentAsCommentary = () => {
+      const trimmed = answerText.trim();
+      if (trimmed) {
+        lastCommentaryText = trimmed;
+        const note = compactCommentaryStepTitle(trimmed);
+        if (note) {
+          callbacks?.onStep?.({ id: `note_${++noteSeq}`, title: note, status: 'done' });
+        }
+      }
+      if (answerText) {
+        answerText = '';
+        callbacks?.onResetDelta?.();
+      }
+    };
     const completed = new Promise((resolve, reject) => {
       rpc.events((method, params) => {
         if (params?.threadId && params.threadId !== threadId) return;
-        if (method === 'item/agentMessage/delta' && typeof params?.delta === 'string') {
-          if (params.itemId && !seenMessageDeltas.has(params.itemId)) {
-            seenMessageDeltas.add(params.itemId);
-            if (answerText && !answerText.endsWith('\n')) {
-              answerText += '\n\n';
-              callbacks?.onDelta?.('\n\n');
-            }
-          }
-          answerText += params.delta;
-          callbacks?.onDelta?.(params.delta);
-        }
         if (method === 'item/started' && params?.item) {
           const it = params.item;
           const kind = it.type || 'tool';
+          if (kind === 'agentMessage' && it.phase === 'commentary' && it.id) {
+            commentaryItemIds.add(it.id);
+            commentaryBuffers.set(it.id, '');
+            return;
+          }
+          if (['commandExecution', 'mcpToolCall', 'fileChange', 'webSearch', 'collabAgentToolCall'].includes(kind)) {
+            foldPendingSegmentAsCommentary();
+          }
           const shortCmd = it.commandActions?.[0]?.command
             || String(it.command || it.parsedCmd || '').replace(/^"?[A-Za-z]:\\[^"]*powershell\.exe"?\s+(?:-\w+\s+)*-Command\s+/i, '');
           const title = kind === 'commandExecution'
@@ -317,13 +339,38 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
                   : '';
           if (title) callbacks?.onStep?.({ id: it.id || randomUUID(), title, status: 'running' });
         }
+        if (method === 'item/agentMessage/delta' && typeof params?.delta === 'string') {
+          if (params.itemId && commentaryItemIds.has(params.itemId)) {
+            commentaryBuffers.set(params.itemId, (commentaryBuffers.get(params.itemId) || '') + params.delta);
+            return;
+          }
+          if (params.itemId && !seenMessageDeltas.has(params.itemId)) {
+            seenMessageDeltas.add(params.itemId);
+            if (answerText && !answerText.endsWith('\n')) {
+              answerText += '\n\n';
+              callbacks?.onDelta?.('\n\n');
+            }
+          }
+          answerText += params.delta;
+          callbacks?.onDelta?.(params.delta);
+        }
         if (method === 'item/completed' && params?.item) {
           const it = params.item;
-          if (it.type === 'agentMessage' && typeof it.text === 'string' && it.text) {
-            if (!it.id || !seenMessageDeltas.has(it.id)) {
+          if (it.type === 'agentMessage') {
+            const text = typeof it.text === 'string' ? it.text : '';
+            if (it.phase === 'commentary' || (it.id && commentaryItemIds.has(it.id))) {
+              const fullNote = (text || commentaryBuffers.get(it.id) || '').trim();
+              if (fullNote) {
+                lastCommentaryText = fullNote;
+                const note = compactCommentaryStepTitle(fullNote);
+                if (note) callbacks?.onStep?.({ id: `note_${it.id || ++noteSeq}`, title: note, status: 'done' });
+              }
+              return;
+            }
+            if (text && (!it.id || !seenMessageDeltas.has(it.id))) {
               const sep = answerText && !answerText.endsWith('\n') ? '\n\n' : '';
-              answerText += sep + it.text;
-              callbacks?.onDelta?.(sep + it.text);
+              answerText += sep + text;
+              callbacks?.onDelta?.(sep + text);
             }
           } else if (it.id && ['commandExecution', 'mcpToolCall', 'fileChange', 'webSearch'].includes(it.type)) {
             callbacks?.onStep?.({ id: it.id, status: it.status === 'failed' ? 'error' : 'done' });
@@ -333,7 +380,7 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
           reject(new Error(params?.error?.message || 'Codex 服务请求失败，请检查网络、登录状态和账号额度。'));
         }
         if (method === 'turn/completed') {
-          if (params?.turn?.status === 'completed') resolve(answerText);
+          if (params?.turn?.status === 'completed') resolve(answerText.trim() || lastCommentaryText);
           else reject(new Error(params?.turn?.error?.message || 'Codex 本轮未完成，请检查账号额度或稍后重试。'));
         }
       }, (err) => {
@@ -342,25 +389,32 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
       });
     });
     const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
-    const contextText = visual.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
-    const langHint = body?.locale === 'en' ? '\n(Please reply in English.)' : '';
+    const hints = turnHints(session, body);
+    const { snapshot: nextCtxSnapshot, contextBlock } = buildIncrementalContextBlock(session.lastContext, body?.context, workingDir);
+    const { images: sessionImages, imagesState: nextImagesState } = filterSessionVisualImages(visual, session.imagesState);
+    const promptSegments = [hints.text, (lastUserMsg?.content || '').trim()];
+    if (contextBlock) promptSegments.push(contextBlock);
     const input = [{
       type: 'text',
-      text: `${lastUserMsg?.content || ''}${langHint}\n\n[3SI 当前工作目录：${workingDir}]\n[3SI 当前工作台上下文]\n${contextText}`,
+      text: promptSegments.filter(Boolean).join('\n\n'),
       text_elements: [],
     }];
-    for (const part of visual) {
-      if (part.type === 'image_url') input.push({ type: 'image', url: part.image_url.url });
+    for (const img of sessionImages) {
+      input.push({ type: 'image', url: img.url });
     }
     try {
-      await Promise.all([
+      const [, finalAnswer] = await Promise.all([
         rpc.request('turn/start', { threadId, input, effort: 'medium' }),
         completed,
       ]);
-      return { role: 'assistant', content: answerText || '已完成。', fullPower: true };
+      session.lastContext = nextCtxSnapshot;
+      session.locale = hints.locale;
+      session.skill = hints.skill;
+      session.imagesState = nextImagesState;
+      return { role: 'assistant', content: finalAnswer || (body.locale === 'en' ? 'No final result received.' : '未收到最终结果。'), fullPower: true };
     } catch (err) {
       if (signal?.aborted) throw new Error('已停止当前对话。');
-      fullPowerSessions.delete(sessionKey);
+      if (fullPowerSessions.get(sessionKey) === session) fullPowerSessions.delete(sessionKey);
       try { rpc.stop(); } catch {}
       throw err;
     } finally {
@@ -399,16 +453,13 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
     const schema = importing ? importSchema : responseSchema;
     return withRpc(signal, async (rpc) => {
       await readAccount(rpc);
-      const skillPrompt = typeof body?.skillPrompt === 'string' && body.skillPrompt.trim()
-        ? `\n\n当前启用技能说明：\n${body.skillPrompt.trim()}`
-        : '';
       const chosenModel = (typeof body?.model === 'string' && body.model.trim())
         || (typeof selectedModel === 'function' ? String(selectedModel() || '').trim() : '');
       const { thread } = await rpc.request('thread/start', {
         cwd: folder, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only', environments: [],
         modelProvider: 'openai',
         ...(chosenModel ? { model: chosenModel } : {}),
-        baseInstructions: importing ? importInstructions : (turnInstructions + skillPrompt),
+        baseInstructions: importing ? agentPrompt(importInstructions, { locale: body.locale }) : agentPrompt(turnInstructions, body),
       });
       const answer = { text: '' };
       const completed = new Promise((resolve, reject) => {
@@ -425,12 +476,10 @@ function codexBridge(folder, { resolveProxy, launch, locate = findCodexExecutabl
           }
         }, reject);
       });
-      const langHint = body?.locale === 'en' ? '\nIMPORTANT: Reply in English in the "reply" field.' : '';
       const input = [{
         type: 'text',
         text: '以下是本次项目资料与对话记录。role 为 tool 的内容是 3SI 已返回的操作结果。\n'
           + visual.filter((part) => part.type === 'text').map((part) => part.text).join('\n')
-          + langHint
           + '\n对话记录 JSON：\n' + JSON.stringify(messages),
         text_elements: [],
       }];

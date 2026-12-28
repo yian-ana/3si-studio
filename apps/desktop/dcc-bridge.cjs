@@ -161,7 +161,8 @@ function createDccBridge({
     return { ok: true };
   }
 
-  function enqueueCommand(providerInput, action, params = {}, timeoutMs = 15_000) {
+  function enqueueCommand(providerInput, action, params = {}, timeoutMs = 15_000, signal) {
+    signal?.throwIfAborted();
     const provider = normalizeProvider(providerInput);
     if (typeof action !== 'string' || !action.trim() || action.length > 80) {
       throw httpError(400, '指令名称无效。');
@@ -179,17 +180,27 @@ function createDccBridge({
     commandQueues.set(provider, queue);
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cancel = error => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         pendingCommands.delete(id);
         const q = commandQueues.get(provider);
         if (q) {
           const idx = q.findIndex((item) => item.id === id);
           if (idx >= 0) q.splice(idx, 1);
         }
-        reject(httpError(504, `等待 ${provider} 响应指令超时，请确认建模软件内的 3SI 桥接已开启。`));
-      }, Math.max(1000, Math.min(300_000, Number(timeoutMs) || 15_000)));
+        reject(error);
+      };
+      const onAbort = () => cancel(httpError(409, '已取消等待，已交给建模软件的指令需要核对执行结果。'));
+      const timer = setTimeout(() => cancel(httpError(504, `等待 ${provider} 响应指令超时，请确认建模软件内的 3SI 桥接已开启。`)),
+        Math.max(1000, Math.min(300_000, Number(timeoutMs) || 15_000)));
       timer.unref?.();
-      pendingCommands.set(id, { resolve, reject, timer, provider, action: command.action });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      pendingCommands.set(id, {
+        resolve(value) { signal?.removeEventListener('abort', onAbort); resolve(value); },
+        reject(error) { signal?.removeEventListener('abort', onAbort); reject(error); },
+        timer, provider, action: command.action,
+      });
     });
   }
 

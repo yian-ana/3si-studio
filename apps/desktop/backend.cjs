@@ -1,7 +1,7 @@
 const { createServer } = require('node:http');
 const { createReadStream } = require('node:fs');
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises');
-const { createInterface } = require('node:readline');
+const { readWindow, replaceUnique } = require('./agent-files.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
@@ -9,6 +9,7 @@ const { execFile, spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const { openProjectLibrary } = require('./project-library.cjs');
 const { agentCompletion, tools: agentTools, instructions: agentInstructions } = require('./agent.cjs');
+const { nativeTurn } = require('./native-turn.cjs');
 const { importNativeSkp, validateModelEdges, cleanAbandonedImports } = require('./native-skp.cjs');
 const { generateCanvasImage, generateOpenAiImage, magiBaseUrl } = require('./image-services.cjs');
 const { getThreePromptUiCatalog } = require('./prompt-ui-catalog.cjs');
@@ -287,6 +288,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
   const shutdown = new AbortController();
   const mcpEventClients = new Set();
   const mcpPendingCalls = new Map();
+  const nativeTurns = new Map();
   let mcpHeartbeatTimer = null;
   const ensureMcpHeartbeat = () => {
     if (mcpHeartbeatTimer) return;
@@ -648,8 +650,19 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       ? `${kind}:${payload.projectId}:${payload.requestId}` : null;
     if (key && pending.has(key)) return pending.get(key);
     const previous = key && recent.get(key);
-    if (previous && Date.now() < previous.until) return previous.result;
+    if (previous && Date.now() < previous.until) {
+      if (!previous.result) throw httpError(409, '该请求已经完成，请在项目中核对结果，未重复提交。');
+      return previous.result;
+    }
     const call = (async () => {
+      if (payload.serviceChoice?.serviceId === '3si-cloud' && ['render', 'canvas'].includes(kind)) {
+        const caps = trial?.imageCapabilities?.(payload.serviceChoice.model);
+        const ratio = payload.aspectRatio;
+        if (ratio && ratio !== 'auto' && !caps?.isUpscale && !caps?.isLayerDecomposition &&
+            caps?.aspectRatios?.length && !caps.aspectRatios.includes(ratio)) {
+          throw httpError(400, `当前模型不支持 ${ratio} 画幅，未提交生成，请先选择支持的画幅。`);
+        }
+      }
       if (kind === 'render') {
         if (payload.serviceChoice?.serviceId === '3si-cloud') {
           if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
@@ -732,7 +745,11 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
     try {
       const result = await call;
       if (key) {
-        recent.clear();
+        // Keep only one large result, but remember other completed IDs through the retry window.
+        for (const [id, entry] of recent) {
+          if (entry.until <= Date.now()) recent.delete(id);
+          else delete entry.result;
+        }
         recent.set(key, { result, until: Date.now() + 300_000 });
       }
       return result;
@@ -985,16 +1002,27 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           if (!agent) throw httpError(409, `请先在 3SI Agent 中启用本机 ${names[provider]}。`);
           if (body.stream === true) {
             const emit = openSseStream();
+            let sessionId;
+            const turn = nativeTurn(signal, body.nativeTurnId);
             try {
               const answer = await agent.completion(body, signal, {
+                onMcpSession: id => {
+                  signal.throwIfAborted();
+                  if (nativeTurns.has(id)) throw httpError(409, '当前会话仍有任务执行中。');
+                  sessionId = id;
+                  nativeTurns.set(id, turn);
+                },
                 onThinking: (text) => emit('thinking', { text }),
                 onDelta: (text) => emit('delta', { text }),
+                onResetDelta: () => emit('reset_delta', {}),
                 onStep: (step) => emit('step', step),
               });
               emit('done', { message: answer });
             } catch (err) {
               emit('error', { error: err?.message || '智能体执行失败。' });
             } finally {
+              turn.close();
+              if (sessionId) nativeTurns.delete(sessionId);
               if (!res.writableEnded) res.end();
             }
             return;
@@ -1032,27 +1060,30 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const body = await readJson(req, 4 * 1024 * 1024);
         const toolName = String(body.name || '').trim();
         const toolArgs = body.arguments && typeof body.arguments === 'object' ? body.arguments : {};
-        if (!toolName) throw httpError(400, '缺少 MCP 工具名称。');
+        const turn = nativeTurns.get(body.sessionId);
+        if (!turn?.turnId) throw httpError(409, '没有匹配的活动工具会话。');
+        if (!agentTools.some(tool => tool.function.name === toolName)) throw httpError(400, '未知的 MCP 工具。');
         if (!mcpEventClients.size) {
           throw httpError(503, '3SI Studio 工作台界面尚未就绪，请保持 3SI 窗口打开后重试。');
         }
-        const callId = randomUUID();
-        const result = await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
-            mcpPendingCalls.delete(callId);
-            reject(httpError(504, `3SI 工具 ${toolName} 执行超时。`));
-          }, 180_000);
-          mcpPendingCalls.set(callId, {
-            resolve: (val) => { clearTimeout(timer); resolve(val); },
-            reject: (err) => { clearTimeout(timer); reject(err); },
-          });
-          const payload = `event: tool_call\ndata: ${JSON.stringify({ id: callId, name: toolName, arguments: toolArgs })}\n\n`;
-          for (const client of mcpEventClients) {
-            if (!client.writableEnded && !client.destroyed) {
-              try { client.write(payload); } catch {}
-            }
-          }
-        });
+        const result = await turn.run(toolName, toolArgs, signal => new Promise((resolve, reject) => {
+          const client = [...mcpEventClients].reverse().find(c => !c.destroyed && !c.writableEnded);
+          if (!client) return reject(httpError(503, '工作台已断开。'));
+          const id = randomUUID();
+          const finish = (fn, value) => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', abort);
+            mcpPendingCalls.delete(id);
+            fn(value);
+          };
+          const abort = () => finish(reject, httpError(409, '操作已取消。'));
+          const timer = setTimeout(() => finish(reject, httpError(504, `3SI 工具 ${toolName} 执行超时。`)), 300_000);
+          signal.addEventListener('abort', abort, { once: true });
+          mcpPendingCalls.set(id, { resolve: v => finish(resolve, v), reject: e => finish(reject, e) });
+          try {
+            client.write(`event: tool_call\ndata: ${JSON.stringify({ id, turnId: turn.turnId, name: toolName, arguments: toolArgs })}\n\n`);
+          } catch (e) { finish(reject, e); }
+        }));
         return json(res, result);
       }
       case 'POST /api/mcp/result': {
@@ -1070,13 +1101,22 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const op = String(body.action || 'list_dir').trim().toLowerCase();
         const rawPath = String(body.path || body.directory || '').trim().replace(/^["']|["']$/g, '');
         if (!rawPath) throw httpError(400, '请提供有效的本地路径。');
-        const resolved = path.resolve(rawPath);
+        const base = typeof body.baseDir === 'string' && path.isAbsolute(body.baseDir) ? body.baseDir : folder;
+        const resolved = path.resolve(base, rawPath);
+        const controller = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) controller.abort(); });
         const lowerResolved = resolved.toLowerCase();
         if (op === 'write_file') {
           if (/^c:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/i.test(lowerResolved)) {
             throw httpError(403, '安全保护：禁止向系统目录写入文件。');
           }
-          const content = typeof body.content === 'string' ? body.content : '';
+          if (typeof body.content !== 'string') throw httpError(400, '需要提供写入内容。');
+          const content = body.content;
+          if ('expectedText' in body) {
+            if (body.append) throw httpError(400, '不能同时替换和追加。');
+            await replaceUnique(resolved, body.expectedText, content, controller.signal);
+            return json(res, { ok: true, path: resolved, replaced: 1, bytes: Buffer.byteLength(content) });
+          }
           await mkdir(path.dirname(resolved), { recursive: true });
           if (body.append === true) await appendFile(resolved, content, 'utf8');
           else await writeFile(resolved, content, 'utf8');
@@ -1090,48 +1130,8 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           const endLine = Number.isFinite(requestedEnd) && requestedEnd >= startLine
             ? Math.min(startLine + 1999, Math.floor(requestedEnd))
             : startLine + 799;
-          const maxWindowBytes = 96 * 1024;
-          const pickedLines = [];
-          let lineNo = 0;
-          let pickedBytes = 0;
-          let hitByteCap = false;
-          let lastPickedLine = startLine - 1;
-          const stream = createReadStream(resolved, { encoding: 'utf8' });
-          const rl = createInterface({ input: stream, crlfDelay: Infinity });
-          try {
-            for await (const line of rl) {
-              lineNo += 1;
-              if (lineNo >= startLine && lineNo <= endLine && !hitByteCap) {
-                const lineText = line.length > 8192 ? `${line.slice(0, 8192)} …[单行过长已截断]` : line;
-                const b = Buffer.byteLength(lineText, 'utf8') + 1;
-                if (pickedLines.length > 0 && pickedBytes + b > maxWindowBytes) {
-                  hitByteCap = true;
-                } else {
-                  pickedLines.push(lineText);
-                  pickedBytes += b;
-                  lastPickedLine = lineNo;
-                }
-              }
-              if (lineNo > endLine && lineNo >= 200_000) {
-                break;
-              }
-            }
-          } finally {
-            rl.close();
-            stream.destroy();
-          }
-          const hasMore = lineNo > lastPickedLine;
-          return json(res, {
-            ok: true,
-            path: resolved,
-            size: fstat.size,
-            startLine,
-            endLine: Math.max(startLine - 1, lastPickedLine),
-            totalLines: lineNo,
-            hasMore,
-            ...(hasMore ? { nextStartLine: lastPickedLine + 1 } : {}),
-            content: pickedLines.join('\n'),
-          });
+          const page = await readWindow(resolved, startLine, endLine, body.countLines === true, controller.signal);
+          return json(res, { ok: true, path: resolved, size: fstat.size, ...page });
         }
         if (op === 'list_images') {
           const dstat = await stat(resolved).catch(() => null);
@@ -1484,7 +1484,9 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           params.scriptB64 = Buffer.from(script, 'utf8').toString('base64');
         }
         const defaultTimeout = action === 'run_script' ? 180_000 : 25_000;
-        const result = await dccBridge.enqueueCommand(body.provider, action, params, body.timeoutMs || defaultTimeout);
+        const controller = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+        const result = await dccBridge.enqueueCommand(body.provider, action, params, body.timeoutMs || defaultTimeout, controller.signal);
         return json(res, result);
       }
       case 'GET /api/3d/prompt-presets':

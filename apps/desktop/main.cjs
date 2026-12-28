@@ -21,7 +21,6 @@ const { purposes, serviceOptions, validChoice, seedanceBaseUrl, seedanceModels,
 
 const staticDir = path.join(__dirname, '../../three-app/dist');
 const commercialMode = process.env.THREE_SI_COMMERCIAL_MODE === '1';
-const surveyEnabled = !app.isPackaged && !commercialMode;
 const themeModes = ['system', 'light', 'dark'];
 const sketchUpInbox = process.env.THREE_SI_SKETCHUP_INBOX
   || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge', 'SketchUpBridge');
@@ -269,12 +268,6 @@ async function refreshAgent(id) {
 }
 
 function registerSettings() {
-  if (surveyEnabled) {
-    const survey = require('./survey/index.cjs').surveyService();
-    allowRenderer('survey:list', survey.list);
-    allowRenderer('survey:load', survey.load);
-    allowRenderer('survey:note', survey.save);
-  }
   const ensureTrialActive = async () => {
     if (commercialMode && trial) await trial.requireActive();
   };
@@ -991,7 +984,8 @@ async function launch() {
     ]);
   }
   dccBridge = createDccBridge({
-    discoveryDir: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge'),
+    discoveryDir: (!app.isPackaged && process.env.THREE_SI_DCC_BRIDGE_DIR)
+      || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge'),
   });
   await dccBridge.start();
   backend = desktopBackend({ folder: preferences.folder, getDefaultProjectParent: () => preferences.projectParent ?? preferences.folder,
@@ -1051,7 +1045,6 @@ async function launch() {
         session: appSession, preload: path.join(__dirname, 'preload.cjs'),
         contextIsolation: true, nodeIntegration: false, sandbox: true,
         devTools: !app.isPackaged,
-        additionalArguments: surveyEnabled ? ['--local-survey'] : [],
       },
     });
     window.setMenu(null);
