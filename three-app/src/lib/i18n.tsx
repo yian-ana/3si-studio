@@ -177,12 +177,12 @@ const EXACT_EN_DICT: Record<string, string> = {
   '操作失败，请重试。': 'Operation failed. Please try again.',
 
   // Built-in Skills & Tags
-  '实时画面自动标点': 'Auto-Pin Live Viewport',
-  '自动识别当前实时视口的主要硬装与软装，直接在画面上落好红色半透明编号点位，具体材质由设计师自行指定。':
-    'Automatically detects key architectural & furnishing surfaces in the live viewport and drops numbered translucent pins for custom material assignment.',
+  '视口画面自动标点': 'Auto-Pin Synced Viewport',
+  '自动识别当前同步视口的主要硬装与软装，直接在画面上落好红色半透明编号点位，具体材质由设计师自行指定。':
+    'Automatically detects key architectural & furnishing surfaces in the synced viewport and drops numbered translucent pins for custom material assignment.',
   '自动工作流': 'Auto Workflows',
   '自动标点': 'auto-pin',
-  '实时联动': 'live-sync',
+  '视口同步': 'viewport-sync',
   '材质定位': 'material-pins',
 
   // Common Electron / Backend IPC messages
@@ -257,7 +257,7 @@ const EXACT_EN_DICT: Record<string, string> = {
   '已有 SketchUp 导入任务正在处理。': 'Another SketchUp import task is already in progress.',
   '无法读取 SketchUp 导入数据，请重试。': 'Unable to read SketchUp import data — please retry.',
   'SketchUp 导入失败。': 'SketchUp import failed.',
-  'DCC 实时桥接服务未启动。': 'DCC live bridge service is not running.',
+  'DCC 桥接服务未启动。': 'DCC live bridge service is not running.',
   '正式版已启用云端提示词引擎，不支持导出底层出图请求。': 'Cloud prompt engine is active; raw request export is disabled.',
   '请先在「设置 → AI 服务」中配置对话/分析视觉 API（如 GPT-4o 或 Gemini）后再使用 AI 自动标点。': 'Please configure a Vision/Chat API (e.g. GPT-4o or Gemini) in Settings → AI Services before using Auto-Pin.',
   '请输入有效的提示词。': 'Please enter a valid prompt.',
@@ -291,7 +291,7 @@ const EXACT_EN_DICT: Record<string, string> = {
   '智能体资源库查询参数无效。': 'Invalid library search parameters from agent.',
   '查询关键词无效。': 'Invalid search keyword.',
   '资源库分类无效。': 'Invalid library category.',
-  '智能体未识别到可标注的点位，请确认当前已同步实时视口画面后重试。': 'No pinnable surfaces detected — please sync the live viewport first and retry.',
+  '智能体未识别到可标注的点位，请确认当前已同步视口画面后重试。': 'No pinnable surfaces detected — please sync the synced viewport first and retry.',
   '智能体返回的标注点位缺少名称或坐标，请重试。': 'Agent returned pins with missing labels or coordinates — please retry.',
   '智能体返回了无效参数。': 'Agent returned invalid parameters.',
   '对话长度超出限制，请开始新一轮对话。': 'Conversation length limit reached — please start a new chat.',
@@ -447,7 +447,7 @@ const PATTERN_EN_RULES: Array<[RegExp, (...args: string[]) => string]> = [
   [/^(.+?)未返回可用的视频或任务状态。$/, (_, name) => `${name} did not return a valid video or task status.`],
   [/^(.+?)\s*同步未启用。$/, (_, label) => `${label} sync is not enabled.`],
   [/^(.+?)\s*同步正在处理。$/, (_, label) => `${label} sync is already in progress.`],
-  [/^(.+?)\s*场景缓存无效或超过\s*(\d+)\s*MiB.*$/, (_, label, mb) => `${label} scene cache is invalid or exceeds ${mb} MiB (use "Sync Live Viewport" for oversized scenes).`],
+  [/^(.+?)\s*场景缓存无效或超过\s*(\d+)\s*MiB.*$/, (_, label, mb) => `${label} scene cache is invalid or exceeds ${mb} MiB (use "Sync Synced Viewport" for oversized scenes).`],
   [/^(.+?)\s*场景信息无效。$/, (_, label) => `Invalid ${label} scene metadata.`],
   [/^(.+?)\s*导出的场景缓存损坏，请重试。$/, (_, label) => `Exported ${label} scene cache is corrupted — please retry.`],
   [/^(.+?)\s*同步编号无效。$/, (_, label) => `Invalid ${label} sync ID.`],

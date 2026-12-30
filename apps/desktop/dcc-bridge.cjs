@@ -1,12 +1,13 @@
 const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
+const { readFileSync, unlinkSync } = require('node:fs');
 const { createServer } = require('node:http');
 const path = require('node:path');
 
 const ALLOWED_PROVIDERS = new Set(['3ds-max', 'blender', 'sketchup']);
 const MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
 const DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
-const PROVIDER_ONLINE_MS = 20_000;
+const PROVIDER_ONLINE_MS = 5_000;
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -89,6 +90,8 @@ function sanitizeCamera(camera) {
 
 function createDccBridge({
   discoveryDir,
+  onViewport,
+  onModelingChange,
   preferredPort = Number(process.env.THREE_SI_DCC_BRIDGE_PORT) || 18351,
 } = {}) {
   const folder = discoveryDir || process.env.THREE_SI_DCC_BRIDGE_DIR
@@ -102,6 +105,7 @@ function createDccBridge({
   let latestFrame = null;
 
   const providers = new Map();
+  const modelingSessions = new Map();
   const commandQueues = new Map();
   const pendingCommands = new Map();
 
@@ -141,7 +145,7 @@ function createDccBridge({
     const now = Date.now();
     const list = Array.from(providers.values()).map(({ lastSeenMs, ...info }) => ({
       ...info,
-      online: now - lastSeenMs <= PROVIDER_ONLINE_MS,
+      online: now - (modelingSessions.get(info.provider)?.lastPoll ?? 0) < PROVIDER_ONLINE_MS,
     }));
     return {
       running: Boolean(server && port),
@@ -180,7 +184,11 @@ function createDccBridge({
     commandQueues.set(provider, queue);
 
     return new Promise((resolve, reject) => {
+      // A queued command must be picked up while this opt-in session is still online.
+      // Once delivered, long modeling jobs keep their separate execution timeout.
+      const session = modelingSessions.get(provider);
       const cancel = error => {
+        clearTimeout(deliveryTimer);
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         pendingCommands.delete(id);
@@ -195,11 +203,14 @@ function createDccBridge({
       const timer = setTimeout(() => cancel(httpError(504, `等待 ${provider} 响应指令超时，请确认建模软件内的 3SI 桥接已开启。`)),
         Math.max(1000, Math.min(300_000, Number(timeoutMs) || 15_000)));
       timer.unref?.();
+      const deliveryTimer = setTimeout(() => cancel(httpError(409, 'AI 建模连接已断开，未发送的指令已取消。')),
+        Math.max(1, (session?.lastPoll ?? Date.now()) + PROVIDER_ONLINE_MS - Date.now()));
+      deliveryTimer.unref?.();
       signal?.addEventListener('abort', onAbort, { once: true });
       pendingCommands.set(id, {
         resolve(value) { signal?.removeEventListener('abort', onAbort); resolve(value); },
         reject(error) { signal?.removeEventListener('abort', onAbort); reject(error); },
-        timer, provider, action: command.action,
+        timer, deliveryTimer, provider, session: session?.id,
       });
     });
   }
@@ -261,27 +272,41 @@ function createDccBridge({
         version: body.version,
         capabilities: body.capabilities,
       });
-      // A fresh viewport frame directly satisfies any pending capture_viewport command for this provider.
-      for (const [cmdId, pending] of pendingCommands.entries()) {
-        if (pending.provider === provider && pending.action === 'capture_viewport') {
-          clearTimeout(pending.timer);
-          pendingCommands.delete(cmdId);
-          const q = commandQueues.get(provider);
-          if (q) {
-            const idx = q.findIndex((item) => item.id === cmdId);
-            if (idx >= 0) q.splice(idx, 1);
-          }
-          pending.resolve({ ok: true, data: { seq, updatedAt } });
-        }
-      }
+      // A manual frame does not authorize modeling or complete any command.
+      onViewport?.(seq);
       return sendJson(res, { ok: true, seq, updatedAt });
     }
 
     if (req.method === 'GET' && (pathname === '/v1/dcc/commands/next' || pathname === '/v1/dcc/commands/poll')) {
       const provider = normalizeProvider(parsed.searchParams.get('provider'));
-      touchProvider(provider);
+      const session = parsed.searchParams.get('session');
+      if (!session || !/^[a-f0-9-]{32,36}$/i.test(session)) {
+        return sendJson(res, { ok: true, command: null });
+      }
+      const prev = modelingSessions.get(provider);
+      const now = Date.now();
+      const changed = prev?.id !== session || now - prev.lastPoll >= PROVIDER_ONLINE_MS;
+      clearTimeout(prev?.expires);
+      const expires = onModelingChange && setTimeout(onModelingChange, PROVIDER_ONLINE_MS + 20);
+      expires?.unref?.();
+      modelingSessions.set(provider, { id: session, lastPoll: now, expires });
+      touchProvider(provider, { capabilities: ['scene-info', 'run-script'] });
+      if (changed) onModelingChange?.();
       const queue = commandQueues.get(provider);
-      const nextCommand = queue && queue.length > 0 ? queue.shift() : null;
+      let nextCommand = null;
+      while (queue?.length) {
+        const candidate = queue.shift();
+        const pending = pendingCommands.get(candidate.id);
+        if (!pending) continue;
+        clearTimeout(pending.deliveryTimer);
+        if (pending.session === session) {
+          nextCommand = candidate;
+          break;
+        }
+        clearTimeout(pending.timer);
+        pendingCommands.delete(candidate.id);
+        pending.reject(httpError(409, 'AI 建模连接已更换，旧指令已取消。'));
+      }
       return sendJson(res, { ok: true, command: nextCommand });
     }
 
@@ -291,6 +316,7 @@ function createDccBridge({
       const id = resultMatch ? resultMatch[1] : String(body.id || '').trim();
       const pending = id ? pendingCommands.get(id) : null;
       if (!pending) return sendJson(res, { ok: true, alreadyCompleted: true });
+      clearTimeout(pending.deliveryTimer);
       clearTimeout(pending.timer);
       pendingCommands.delete(id);
       touchProvider(pending.provider);
@@ -335,13 +361,12 @@ function createDccBridge({
     }
   }
 
-  async function removeDiscovery() {
+  // Electron's will-quit does not wait for promises. Only remove our own record,
+  // even if another bridge in the same process has taken over the directory.
+  function removeDiscovery() {
     try {
-      const raw = await fs.readFile(discoveryFile, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (parsed.pid === process.pid) {
-        await fs.unlink(discoveryFile).catch(() => {});
-      }
+      const parsed = JSON.parse(readFileSync(discoveryFile, 'utf8'));
+      if (parsed.pid === process.pid && parsed.token === token) unlinkSync(discoveryFile);
     } catch {}
   }
 
@@ -384,18 +409,21 @@ function createDccBridge({
     get discoveryFile() { return discoveryFile; },
     async close() {
       for (const [, pending] of pendingCommands) {
+        clearTimeout(pending.deliveryTimer);
         clearTimeout(pending.timer);
         pending.reject(httpError(503, '3SI 桥接服务已关闭。'));
       }
       pendingCommands.clear();
       commandQueues.clear();
+      for (const { expires } of modelingSessions.values()) clearTimeout(expires);
+      modelingSessions.clear();
       if (server) {
         server.close();
         server.closeAllConnections?.();
         server = null;
         port = null;
       }
-      await removeDiscovery();
+      removeDiscovery();
     },
   };
 }

@@ -98,7 +98,7 @@ export async function optimizeGlb(input, options = {}) {
 
   await document.transform(
     dedup({ propertyTypes: [PropertyType.ACCESSOR, PropertyType.TEXTURE] }),
-    prune(),
+    prune(options.preserveMaterials ? { keepSolidTextures: true, keepAttributes: true } : {}),
     draco({
       method: 'edgebreaker',
       encodeSpeed: 5,

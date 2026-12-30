@@ -17,7 +17,7 @@ export function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(tGlobal('无法解码实时视口图像。', 'Failed to decode live viewport image.')));
+    img.onerror = () => reject(new Error(tGlobal('无法解码同步视口图像。', 'Failed to decode synced viewport image.')));
     img.src = src;
   });
 }
@@ -514,7 +514,7 @@ export async function generateCleanLineartFromImage(
 }
 
 /**
- * Magic-wand RGB flood fill directly on the live viewport image.
+ * Magic-wand RGB flood fill directly on the synced viewport image.
  * Returns a transparent emerald highlight PNG (for preview) + a pure B&W mask PNG (for AI).
  */
 export async function magicWandMaskFromRgbImage(

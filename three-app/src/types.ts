@@ -275,6 +275,15 @@ export interface ModelCapabilities {
   supportsLastFrame?: boolean;
   maxReferences?: number;
   isUpscale?: boolean;
+  supportsReferenceVideo?: boolean;
+  supportsFirstFrame?: boolean;
+  quoteRequired?: boolean;
+  referenceMaxDuration?: number;
+  minReferenceSeconds?: number;
+  maxReferenceSeconds?: number;
+  videoEdit?: boolean;
+  previewRates?: { resolution?: string; reference?: string; points: number; duration?: number }[];
+  rateUnit?: string;
 }
 
 export interface ImageServiceProfile {
@@ -310,6 +319,7 @@ export interface CanvasWorkflow {
   aspectRatio: CanvasImageJob['aspectRatio'];
   serviceChoice?: ServiceModelChoice;
   duration?: number;
+  resolution?: string;
 }
 
 export interface CanvasWorkflowResult {
@@ -409,7 +419,20 @@ export interface AgentAttachment {
   localPath?: string;
 }
 
+export interface ViewportVisibility {
+  brushHidden?: boolean;
+  notesHidden?: boolean;
+  hidden?: string[];
+}
+
+export interface ViewportEdits {
+  views: Record<string, ViewportVisibility>;
+  offsets: Record<string, Vector3Tuple>;
+  removed: string[];
+}
+
 export interface ProjectWorkspace {
+  viewportEdits?: ViewportEdits;
   agentProvider?: AgentProvider | null;
   renderModel?: GeminiImageModel | 'gpt-image-2' | null;
   renderChoice?: ServiceModelChoice | null;

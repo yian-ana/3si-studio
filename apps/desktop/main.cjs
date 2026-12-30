@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, safeStorage, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { createWriteStream, mkdirSync } = require('node:fs');
@@ -9,6 +9,9 @@ const { desktopBackend } = require('./backend.cjs');
 const { createTrialClient } = require('./trial-client.cjs');
 const trialConfig = require('./trial-config.cjs');
 const { createSketchUpInbox, createSketchUpPathRunner, sketchUpTicket } = require('./sketchup.cjs');
+const { createMaxConverter } = require('./max-converter.cjs');
+const { startUltra } = require('./max-ultra.cjs');
+const { createConnectors } = require('./mcp-connectors.cjs');
 const { createDccBridge } = require('./dcc-bridge.cjs');
 const { codexBridge } = require('./codex-agent.cjs');
 const { claudeBridge } = require('./claude-agent.cjs');
@@ -52,6 +55,7 @@ if (testProfile) {
 let window;
 let backend;
 let dccBridge;
+let connectors;
 let origin;
 let preferences;
 let preferencesFile;
@@ -271,6 +275,23 @@ function registerSettings() {
   const ensureTrialActive = async () => {
     if (commercialMode && trial) await trial.requireActive();
   };
+  const calls = new Map();
+  allowRenderer('desktop:mcp-manage', async (operation, data) => {
+    if (operation !== 'disconnect') await ensureTrialActive();
+    if (operation === 'guide') return shell.openExternal('https://maxpkg.dev/catalog/max-ultra-mcp');
+    if (operation === 'save' || operation === 'remove') return serializeChange(() => connectors.manage(operation, data));
+    return connectors.manage(operation, data);
+  });
+  allowRenderer('desktop:mcp-execute', async (id, request) => {
+    if (typeof id !== 'string' || calls.has(id)) throw Error('无效的 MCP 请求。');
+    const ctrl = new AbortController();
+    calls.set(id, ctrl);
+    try {
+      await ensureTrialActive();
+      return await connectors.execute(request, ctrl.signal);
+    } finally { calls.delete(id); }
+  });
+  allowRenderer('desktop:mcp-cancel', id => { calls.get(id)?.abort(); });
   const assertNotCommercial = () => {
     if (commercialMode) throw new Error('正式版仅支持 3SI 官方云服务。');
   };
@@ -517,6 +538,8 @@ function registerSettings() {
     await fs.rm(target, { recursive, force: true }).catch(() => {});
     return true;
   };
+  const maxPluginMacros = /^3SI-ThreeSI_(?:SendToStudio|LiveViewport|AIModeling)\.mcr$/i;
+  const maxBundleDir = appData => path.join(appData, 'Autodesk', 'ApplicationPlugins', '3SIStudioMax.bundle');
   const removeMaxMacros = async (macrosDir, pattern) => {
     let removedAny = false;
     for (const name of await fs.readdir(macrosDir).catch(() => [])) {
@@ -598,6 +621,8 @@ function registerSettings() {
 
     // 3. 3ds Max (all installed versions, supporting ENU / CHS / CHT locales)
     let maxCount = 0;
+    let bundleInstalled = false;
+    const maxSource = path.join(pluginsDir, '3ds-max');
     const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
     const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
     for (const entry of maxDirs) {
@@ -605,13 +630,32 @@ function registerSettings() {
       for (const locale of ['ENU', 'CHS', 'CHT']) {
         const localeDir = path.join(maxRoot, entry.name, locale);
         if (!(await fs.stat(localeDir).catch(() => null))?.isDirectory()) continue;
-        const startupDir = path.join(localeDir, 'scripts', 'startup');
-        await fs.mkdir(startupDir, { recursive: true });
-        await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
-        const src = path.join(pluginsDir, '3ds-max', 'threesi_max.ms');
-        if ((await fs.stat(src).catch(() => null))?.isFile()) {
-          await fs.copyFile(src, path.join(startupDir, 'threesi_max.ms'));
+        const startupScript = path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms');
+        const src = path.join(maxSource, 'threesi_max.ms');
+        if (/^202[2-7](?:\D|$)/.test(entry.name)) {
+          await fs.mkdir(path.dirname(startupScript), { recursive: true });
+          for (const file of ['threesi_ultra.py', 'threesi_ultra.ms']) {
+            await fs.copyFile(path.join(maxSource, file), path.join(path.dirname(startupScript), file));
+          }
         }
+        // New CUI menus are registered before user startup scripts run.
+        // One Autodesk package covers all supported modern releases and locales.
+        if (/^202[5-7](?:\D|$)/.test(entry.name)) {
+          if (!bundleInstalled) {
+            const bundle = maxBundleDir(appData);
+            await fs.mkdir(bundle, { recursive: true });
+            await fs.copyFile(src, path.join(bundle, 'threesi_max.ms'));
+            await fs.copyFile(path.join(maxSource, 'PackageContents.xml'), path.join(bundle, 'PackageContents.xml'));
+            bundleInstalled = true;
+          }
+          await fs.rm(startupScript, { force: true });
+          // Pre-start scripts load before user macros. Old generated copies could override the new actions.
+          await removeMaxMacros(path.join(localeDir, 'usermacros'), maxPluginMacros);
+        } else {
+          await fs.mkdir(path.dirname(startupScript), { recursive: true });
+          await fs.copyFile(src, startupScript);
+        }
+        await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
         installed.push(`3ds Max ${entry.name} (${locale})`);
         maxCount += 1;
       }
@@ -658,16 +702,25 @@ function registerSettings() {
     }
 
     // 3. 3ds Max (ENU / CHS / CHT)
+    const bundle = maxBundleDir(appData);
+    const manifestRemoved = await removeIfExists(path.join(bundle, 'PackageContents.xml'));
+    const scriptRemoved = await removeIfExists(path.join(bundle, 'threesi_max.ms'));
+    if (manifestRemoved || scriptRemoved) {
+      await fs.rmdir(bundle).catch(() => {}); // leave any unrelated files intact
+      removed.push('3ds Max 2025–2027 (3SI Studio)');
+    }
     const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
     const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
     for (const entry of maxDirs) {
       if (!entry.isDirectory()) continue;
       for (const locale of ['ENU', 'CHS', 'CHT']) {
         const localeDir = path.join(maxRoot, entry.name, locale);
+        const u1 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_ultra.ms'));
+        const u2 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_ultra.py'));
         const m1 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms'));
-        const m2 = await removeMaxMacros(path.join(localeDir, 'usermacros'), /^3SI-ThreeSI_.+\.mcr$/i);
+        const m2 = await removeMaxMacros(path.join(localeDir, 'usermacros'), maxPluginMacros);
         const m3 = await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
-        if (m1 || m2 || m3) removed.push(`3ds Max ${entry.name} (${locale})`);
+        if (m1 || m2 || m3 || u1 || u2) removed.push(`3ds Max ${entry.name} (${locale})`);
       }
     }
 
@@ -983,7 +1036,49 @@ async function launch() {
       restoreStatus('claude', claude), restoreStatus('codebuddy', codeBuddy), restoreStatus('antigravity', antigravity),
     ]);
   }
+  const notifyTools = () => {
+    if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('desktop:mcp-changed');
+  };
+  connectors = createConnectors({
+    startUltra,
+    async choose(ids) {
+      const en = isEnUI();
+      const result = await dialog.showMessageBox(window, {
+        title:'3SI · Max Ultra MCP', noLink:true, cancelId:0, defaultId:0,
+        message: en ? 'Choose a 3ds Max process' : '选择要连接的 3ds Max 进程',
+        buttons:[en ? 'Cancel' : '取消', ...ids.map(pid => '3ds Max · PID ' + pid)],
+      });
+      return ids[result.response - 1];
+    },
+    read: () => preferences.mcpConnectors || [],
+    write: items => savePreferences({ ...preferences, mcpConnectors: items }),
+    async protect(text) {
+      if (!await safeStorage.isAsyncEncryptionAvailable()) throw Error('Windows 密钥保护不可用，配置没有保存。');
+      return (await safeStorage.encryptStringAsync(text)).toString('base64');
+    },
+    async unprotect(value) { return (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result; },
+    async confirm(action, name, data) {
+      const start = action === 'connect';
+      const en = isEnUI();
+      const detail = start
+        ? [data.command, JSON.stringify(data.args), 'env: ' + Object.keys(data.env).join(', ')].join('\n')
+        : data.tool + '\n' + JSON.stringify(data.params, null, 2);
+      const result = await dialog.showMessageBox(window, {
+        type: 'warning', title: '3SI · ' + name, noLink: true, defaultId: 0, cancelId: 0,
+        message: start ? (en ? 'Start this local MCP program? Only run trusted software.' : '是否启动此本机 MCP 程序？请仅运行可信来源的程序。')
+          : (en ? 'Allow this external tool call? It can modify your files or scene.' : '允许本次第三方工具调用？操作可能修改文件或场景。'),
+        detail: detail.length > 3500 ? detail.slice(0, 3500) + '\n…' : detail,
+        buttons: en ? ['Cancel', start ? 'Connect' : 'Allow once'] : ['取消', start ? '连接' : '仅允许本次'],
+      });
+      return result.response === 1;
+    },
+    changed: notifyTools,
+  });
   dccBridge = createDccBridge({
+    onModelingChange: notifyTools,
+    onViewport(seq) {
+      if (window && !window.isDestroyed()) window.webContents.send('desktop:dcc-viewport', seq);
+    },
     discoveryDir: (!app.isPackaged && process.env.THREE_SI_DCC_BRIDGE_DIR)
       || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), '3SI-Bridge'),
   });
@@ -998,6 +1093,186 @@ async function launch() {
     getAntigravity: () => !commercialMode && preferences.antigravity === true && antigravityStatus.state === 'connected' ? antigravity : null });
   origin = await backend.start();
   registerSettings();
+  const maxConverterFolder = app.isPackaged
+    ? path.join(app.getPath('userData'), 'components', 'max-converter')
+    : path.resolve(__dirname, '../../tools/max-converter');
+  async function ensureMaxConverterBootstrap() {
+    if (!app.isPackaged) return;
+    const bundledDir = path.join(process.resourcesPath, 'max-converter');
+    const bootstrapFiles = ['convert.py', 'mesh_repair.py', 'compat_zstd.py', 'install.ps1', 'COPYING', 'README.md', 'THIRD_PARTY_NOTICES.md'];
+    try {
+      const bundledStat = await fs.stat(bundledDir).catch(() => null);
+      if (!bundledStat?.isDirectory()) return;
+      await fs.mkdir(maxConverterFolder, { recursive: true });
+      for (const file of bootstrapFiles) {
+        const dst = path.join(maxConverterFolder, file);
+        const dstStat = await fs.stat(dst).catch(() => null);
+        if (!dstStat?.isFile()) {
+          const src = path.join(bundledDir, file);
+          const srcStat = await fs.stat(src).catch(() => null);
+          if (srcStat?.isFile()) await fs.copyFile(src, dst);
+        }
+      }
+    } catch {}
+  }
+  const maxConverter = createMaxConverter({
+    folder: maxConverterFolder,
+    cache: app.isPackaged ? path.join(app.getPath('temp'),'3si-max-jobs')
+      : path.resolve(__dirname,'../../.cache/max-converter'),
+    progress: stage => {
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('desktop:max-progress',stage);
+    },
+  });
+  let pendingMax;
+  function resetMax() {
+    pendingMax = undefined;
+    maxConverter.cancel();
+  }
+  app.on('will-quit',resetMax);
+  allowRenderer('desktop:max-status', async () => {
+    await ensureMaxConverterBootstrap();
+    return maxConverter.status();
+  });
+  allowRenderer('desktop:max-cancel',maxConverter.cancel);
+  allowRenderer('desktop:max-install',async()=>{
+    if (commercialMode && trial) await trial.requireActive();
+    await ensureMaxConverterBootstrap();
+    const state=await maxConverter.status();
+    if (!state.available || state.ready) return state;
+    const en=isEnUI();
+    const choice=await dialog.showMessageBox(window,{
+      title:'3SI MAX Converter',type:'question',noLink:true,defaultId:0,cancelId:0,
+      buttons:en?['Cancel','Download and install']:['取消','下载并安装'],
+      message:en?'Install the separate MAX converter?':'安装独立 MAX 转换组件？',
+      detail:en?'Download Blender 4.5.18, MaxDrop 1.4.0 and Zstandard (about 385 MB). Models stay on this device.':
+        '从 Blender、GitHub 和 PyPI 下载 Blender 4.5.18、MaxDrop 1.4.0 和 Zstandard，约 385 MB。仅本机转换，不上传场景。',
+    });
+    return choice.response===1 ? maxConverter.install() : state;
+  });
+  allowRenderer('desktop:max-import',async(file,chooseMaps)=>{
+    if (commercialMode && trial) await trial.requireActive();
+    await ensureMaxConverterBootstrap();
+    let maps;
+    if (chooseMaps) {
+      const result=await dialog.showOpenDialog(window,{title:isEnUI()?'Choose a texture folder':'选择补充贴图文件夹',properties:['openDirectory']});
+      if (result.canceled) return null;
+      maps=result.filePaths[0];
+    }
+    const {bytes,report} = await maxConverter.convert(file,maps);
+    const id = randomUUID();
+    pendingMax = {id, bytes, name:path.basename(file).replace(/\.max$/i,'').slice(0,100) || 'MAX'};
+    return {id,report};
+  });
+  allowRenderer('desktop:max-release',id=>{
+    if (pendingMax?.id === id) pendingMax = undefined;
+  });
+  allowRenderer('desktop:max-save',async(id,workspace,existingProject)=>{
+    if (commercialMode && trial) await trial.requireActive();
+    if (!pendingMax || id !== pendingMax.id) throw Error('转换结果已过期，请重新转换。');
+    const targetId = existingProject && typeof existingProject.id === 'string' && existingProject.id ? existingProject.id : id;
+    const targetName = existingProject && typeof existingProject.name === 'string' && existingProject.name ? existingProject.name : pendingMax.name;
+    const createdAt = existingProject && typeof existingProject.createdAt === 'string' ? existingProject.createdAt : undefined;
+    const summary = backend.saveMaxProject(targetId, targetName, workspace, pendingMax.bytes, createdAt);
+    pendingMax = undefined;
+    return summary;
+  });
+  function detectClipboardImageMime(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+      && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return 'image/png';
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+    return null;
+  }
+  function isSafeLocalImagePath(rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return false;
+    if (rawPath.startsWith('\\\\') || rawPath.startsWith('//')) return false;
+    const normalized = path.normalize(rawPath.trim());
+    if (normalized.startsWith('\\\\') || normalized.startsWith('//')) return false;
+    if (process.platform === 'win32') {
+      return /^[a-zA-Z]:\\[^<>:"|?*\0]+$/.test(normalized);
+    }
+    return path.isAbsolute(normalized) && !normalized.includes('\0');
+  }
+  allowRenderer('desktop:read-clipboard-image', async () => {
+    let img = clipboard.readImage();
+    if (img && !img.isEmpty()) {
+      const sz = img.getSize();
+      if (sz.width <= 0 || sz.height <= 0) return null;
+      if (sz.width * sz.height > 64_000_000) return null;
+      if (sz.width > 4096 || sz.height > 4096) {
+        img = sz.width >= sz.height
+          ? img.resize({ width: 4096, quality: 'good' })
+          : img.resize({ height: 4096, quality: 'good' });
+      }
+      return img.toDataURL();
+    }
+    let candidatePath = '';
+    try {
+      const fnBuf = clipboard.readBuffer('FileNameW');
+      if (fnBuf && fnBuf.length >= 4 && fnBuf.length <= 4096) {
+        const decoded = fnBuf.toString('utf16le');
+        const zeroIdx = decoded.indexOf('\0');
+        candidatePath = (zeroIdx >= 0 ? decoded.slice(0, zeroIdx) : decoded).trim();
+      }
+    } catch {}
+    if (!candidatePath) {
+      try {
+        const uriLine = (clipboard.read('text/uri-list') || '').split(/\r?\n/).find((l) => l.trim().startsWith('file://'));
+        if (uriLine) {
+          const fileUrl = new URL(uriLine.trim());
+          if (!fileUrl.host || fileUrl.host.toLowerCase() === 'localhost') {
+            let p = decodeURIComponent(fileUrl.pathname);
+            if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(p)) p = p.slice(1);
+            candidatePath = p;
+          }
+        }
+      } catch {}
+    }
+    if (candidatePath && isSafeLocalImagePath(candidatePath)) {
+      const normalizedPath = path.normalize(candidatePath);
+      const ext = path.extname(normalizedPath).toLowerCase();
+      if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+        try {
+          const st = await fs.lstat(normalizedPath);
+          if (st.isFile() && !st.isSymbolicLink() && st.size >= 12 && st.size <= 30 * 1024 * 1024) {
+            const buf = await fs.readFile(normalizedPath);
+            const detectedMime = detectClipboardImageMime(buf);
+            if (detectedMime && buf.length <= 30 * 1024 * 1024) {
+              return `data:${detectedMime};base64,${buf.toString('base64')}`;
+            }
+          }
+        } catch {}
+      }
+    }
+    return null;
+  });
+  allowRenderer('desktop:write-clipboard-image', async (dataUrl) => {
+    if (typeof dataUrl !== 'string' || !/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(dataUrl) || dataUrl.length > 45_000_000) {
+      return false;
+    }
+    let img = nativeImage.createFromDataURL(dataUrl);
+    if (!img || img.isEmpty()) return false;
+    const sz = img.getSize();
+    if (sz.width <= 0 || sz.height <= 0 || sz.width * sz.height > 64_000_000) return false;
+    if (sz.width > 4096 || sz.height > 4096) {
+      img = sz.width >= sz.height
+        ? img.resize({ width: 4096, quality: 'good' })
+        : img.resize({ height: 4096, quality: 'good' });
+    }
+    clipboard.writeImage(img);
+    return true;
+  });
+  allowRenderer('desktop:max-credits',id=>{
+    const links = {
+      ultra:'https://github.com/maxpkg-dev/max-ultra-mcp/tree/v1.7.1',
+      maxdrop:'https://github.com/jsiovn/maxdrop',
+      blender:'https://www.blender.org/about/license/',
+      zstandard:'https://github.com/indygreg/python-zstandard',
+      gpl:'https://www.gnu.org/licenses/gpl-3.0.html',
+    };
+    if (Object.hasOwn(links,id)) return shell.openExternal(links[id]);
+  });
   let isClosing = false;
   let closeApproved = false;
   let closeTimer = null;
@@ -1018,7 +1293,8 @@ async function launch() {
 
   const appSession = session.fromPartition('persist:yian-desktop');
   appSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-    if (permission === 'media') {
+    const studioAction = permission === 'fullscreen' || permission === 'clipboard-sanitized-write' || permission === 'clipboard-read';
+    if (permission === 'media' || (studioAction && contents === window?.webContents)) {
       const url = details?.requestingUrl || contents?.getURL?.() || '';
       try {
         if (origin && new URL(url).origin === origin) return callback(true);
@@ -1090,7 +1366,8 @@ async function launch() {
       }, 15_000);
       closeTimer.unref();
     });
-    window.on('closed', () => { window = null; });
+    window.webContents.on('render-process-gone', () => { resetMax(); connectors?.disconnectAll(); });
+    window.on('closed', () => { window = null; resetMax(); connectors?.disconnectAll(); });
     window.webContents.on('will-navigate', (event, url) => {
       if (new URL(url).origin !== origin) event.preventDefault();
     });
@@ -1117,6 +1394,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
+    connectors?.close();
     void dccBridge?.close();
     backend?.close();
   });

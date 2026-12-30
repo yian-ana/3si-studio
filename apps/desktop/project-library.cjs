@@ -255,6 +255,16 @@ function openProjectLibrary(folder, getDefaultParent) {
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     },
     loadProject: (_user, id) => load(id),
+    previousModel(_user, id) {
+      const entry = handle(id) || { db: legacy, user };
+      return entry.db.previousModel(entry.user, id);
+    },
+    async saveAssetStream(_user, stream, type, id) {
+      const entry = id ? writeHandle(id) : { db: legacy, user };
+      const asset = await entry.db.saveAssetStream(entry.user, stream, type, id);
+      if (id && entry.db !== legacy) assetOwners.set(asset.id, id);
+      return asset;
+    },
     saveProject: (_user, project, parent) => saveInProject(project, parent, entry => entry.db.saveProject(entry.user, project)),
     saveProjectModel: (_user, project, bytes, parent) => saveInProject(project, parent, entry => entry.db.saveProjectModel(entry.user, project, bytes)),
     saveProjectBundle: (_user, project, stage) => saveInProject(project, undefined, entry => entry.db.saveProjectBundle(entry.user, project, stage)),

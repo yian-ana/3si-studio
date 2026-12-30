@@ -12,6 +12,7 @@ import React, {
 import { OrbitControls, TransformControls, useGLTF } from '@react-three/drei';
 import { Canvas, createPointerEvents, createPortal, ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { encodeMotionGuide } from '../lib/motionVideo';
 import type { GLTFParser } from 'three-stdlib';
 import { dedupeMaterialRegions, groupSlotsByMesh, pairLegacySkpMaterials, regionKey } from '../lib/materialRegions';
 import { easeInOutCubic, sampleCameraMotionPose, type CameraMotionConfig } from '../lib/cameraMotion';
@@ -20,6 +21,8 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { CameraFrame, CameraState, MaterialRegion, MirrorTone, RenderCamera, RenderInputImages, SceneObject, StructureGuideOptions, Vector3Tuple, ViewportAnnotations, ViewportAnnotationMode, ViewportBrushStroke, ViewportTextAnnotation } from '../types';
 import type { VisibleLivePin } from './DccLiveWorkspace';
+import { ViewportObjects, pickObject, visibleInTree } from './ViewportObjects';
+import type { ViewportEditor } from './ViewportTools';
 import { ViewportPinOverlay } from './ViewportPinOverlay';
 
 export interface MirrorSurfaceSpec {
@@ -39,6 +42,7 @@ export type ViewportDisplay = 'textured' | 'shaded' | 'wireframe';
 type ViewCamera = THREE.PerspectiveCamera | THREE.OrthographicCamera;
 
 interface Props {
+  editor?: ViewportEditor;
   modelUrl: string | null;
   modelEdgesUrl: string | null;
   showModelEdges: boolean;
@@ -66,6 +70,7 @@ interface Props {
   onMergePins?: (sourceBindingId: string, targetBindingId: string) => void;
   onSplitPinGroup?: (bindingId: string) => void;
   onDeletePin?: (bindingId: string) => void;
+  onDropPinMaterial?: (bindingId: string, file: File) => void;
   selectedMaterialRegions: MaterialRegion[];
   mirrorSurfaces?: MirrorSurfaceSpec[];
   onMaterialRegionSelect: (region: MaterialRegion, additive: boolean) => void;
@@ -99,7 +104,7 @@ export interface ViewportHandle {
   stopCameraMotion: () => void;
   recordCameraMotionVideo: (
     config: CameraMotionConfig,
-    options: { style: MotionVideoStyle; durationSec: 3 | 5 },
+    options: { style: MotionVideoStyle; durationSec: number },
     onProgress?: (t: number) => void,
   ) => Promise<{ blob: Blob; aspectRatio: number }>;
   captureMaterialMask: (regions: MaterialRegion[]) => string;
@@ -339,7 +344,7 @@ function mountTemporaryMirrors(
     const slots = groupSlotsByMesh(spec.regions);
     const tint = MIRROR_REFLECTOR_TINT[spec.tone] ?? MIRROR_REFLECTOR_TINT.silver;
 
-    scene.traverse((object) => {
+    scene.traverseVisible((object) => {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh || !mesh.visible || mesh.userData.captureExcluded) return;
       const selectedSlots = slots.get(mesh.userData.materialRegionPath);
@@ -1021,6 +1026,7 @@ const viewportPointerEvents: typeof createPointerEvents = (store) => {
   const forward = new THREE.Vector3();
   return {
     ...events,
+    filter: hits => hits.filter(hit => visibleInTree(hit.object)),
     compute(event, state, previous) {
       events.compute!(event, state, previous);
       const { camera, raycaster } = state;
@@ -1032,10 +1038,22 @@ const viewportPointerEvents: typeof createPointerEvents = (store) => {
   };
 };
 
-function applyCameraProjection(camera: THREE.PerspectiveCamera, state: CameraState) {
+function applyCameraProjection(camera: THREE.PerspectiveCamera, state: CameraState & { target?: Vector3Tuple }) {
   camera.fov = focalLengthToFov(state.focalLength);
   camera.near = THREE.MathUtils.clamp(state.nearClip, 0.001, camera.far - 0.001);
   camera.updateProjectionMatrix();
+  // A level lens keeps verticals parallel. Shift the framing to the independent target elevation.
+  if (state.projectionMode === 'two-point' && state.target) {
+    const [x, y, z] = state.position;
+    const distance = Math.hypot(state.target[0] - x, state.target[2] - z);
+    if (distance > 0.001) {
+      const shift = (state.target[1] - y) / distance;
+      const angle = normalizeRollQuarterTurns(state.rollQuarterTurns) * Math.PI / 2;
+      const elements = camera.projectionMatrix.elements;
+      elements[8] += elements[0] * shift * Math.sin(angle);
+      elements[9] += elements[5] * shift * Math.cos(angle);
+    }
+  }
   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
 }
 
@@ -1082,7 +1100,7 @@ function targetFromCamera(camera: THREE.PerspectiveCamera, distance: number) {
 }
 
 function hasSameHeightLock(camera: RenderCamera) {
-  return camera.projectionMode === 'two-point' || camera.targetLocks.sameHeight;
+  return camera.targetLocks.sameHeight;
 }
 
 function applyTargetLocks(position: Vector3Tuple, target: Vector3Tuple, camera: RenderCamera) {
@@ -1170,7 +1188,9 @@ const Model = ({
   url,
   onBounds,
   onRegionSelect,
+  editor,
 }: {
+  editor?: ViewportEditor;
   url: string;
   onBounds: (fit: SceneFit) => void;
   onRegionSelect: (region: MaterialRegion, additive: boolean) => void;
@@ -1302,13 +1322,14 @@ const Model = ({
         const region = mesh.isMesh ? materialRegionForMesh(mesh, event.face?.materialIndex ?? 0) : null;
         if (!region) return;
         event.stopPropagation();
+        pickObject(event,editor);
         onRegionSelect(region, event.ctrlKey);
       }}
     />
   );
 };
 
-const PrimitiveObject = ({ type, position, id, onRegionSelect }: SceneObject & { onRegionSelect: (region: MaterialRegion, additive: boolean) => void }) => (
+const PrimitiveObject = ({ type, position, id, onRegionSelect, editor }: SceneObject & { editor?:ViewportEditor; onRegionSelect: (region: MaterialRegion, additive: boolean) => void }) => (
   <mesh
     position={position}
     name={type === 'Cube' ? '立方体' : type === 'Sphere' ? '球体' : '平面'}
@@ -1317,6 +1338,7 @@ const PrimitiveObject = ({ type, position, id, onRegionSelect }: SceneObject & {
       event.stopPropagation();
       const mesh = event.object as THREE.Mesh;
       const region = materialRegionForMesh(mesh, event.face?.materialIndex ?? 0);
+      pickObject(event,editor);
       if (region) onRegionSelect(region, event.ctrlKey);
     }}
   >
@@ -1412,7 +1434,11 @@ const ViewportNavigation = ({
     const camera = cameraRef.current;
     if (!camera || !activeCamera) return;
     const position = camera.position.toArray() as Vector3Tuple;
-    const target = applyTargetLocks(position, targetFromCamera(camera, activeTargetDistance.current), activeCamera);
+    const level = activeCamera.projectionMode === 'two-point';
+    const [x, y, z] = activeCamera.position;
+    const distance = level ? Math.max(0.01, Math.hypot(activeCamera.target[0] - x, activeCamera.target[2] - z)) : activeTargetDistance.current;
+    const target = applyTargetLocks(position, targetFromCamera(camera, distance), activeCamera);
+    if (level && !activeCamera.targetLocks.sameHeight) target[1] = position[1] + activeCamera.target[1] - y;
     camera.quaternion.fromArray(quaternionLookingAt(position, target, activeCamera.projectionMode, activeCamera.rollQuarterTurns));
     onCameraChange({
       ...activeCamera,
@@ -1510,7 +1536,6 @@ const ViewportNavigation = ({
       }
       if (event.button === 2) {
         event.preventDefault();
-        if (activeCamera?.projectionMode === 'two-point') return;
         rightMouseDown.current = true;
         lastPointer.current = { x: event.clientX, y: event.clientY };
         canvas.setPointerCapture?.(event.pointerId);
@@ -1538,7 +1563,29 @@ const ViewportNavigation = ({
         return;
       }
 
-      if (activeCamera?.projectionMode === 'two-point') return;
+
+      if (activeCamera && activeCamera.projectionMode === 'two-point') {
+        if (hasSameHeightLock(activeCamera)) return;
+        const angle = normalizeRollQuarterTurns(activeCamera.rollQuarterTurns) * Math.PI / 2;
+        const effectiveDeltaY = deltaY * Math.cos(angle) + deltaX * Math.sin(angle);
+        const horizDist = Math.max(
+          0.05,
+          Math.hypot(activeCamera.target[0] - activeCamera.position[0], activeCamera.target[2] - activeCamera.position[2]),
+        );
+        const maxOffset = horizDist * 1.5;
+        const nextOffsetY = THREE.MathUtils.clamp(
+          (activeCamera.target[1] - activeCamera.position[1]) - effectiveDeltaY * 0.003 * horizDist,
+          -maxOffset,
+          maxOffset,
+        );
+        const nextTarget: Vector3Tuple = [
+          activeCamera.target[0],
+          activeCamera.position[1] + nextOffsetY,
+          activeCamera.target[2],
+        ];
+        onCameraChange({ ...activeCamera, target: nextTarget });
+        return;
+      }
 
       const rotation = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
       rotation.y -= deltaX * 0.003;
@@ -1731,29 +1778,35 @@ const TargetCameraHelper = ({ camera, fitRadius, onCameraChange, editorView }: T
   useEffect(() => () => connectorGeometry.dispose(), [connectorGeometry]);
   useEffect(() => setActiveHandle('camera'), [camera.id]);
 
-  const isTwoPoint = camera.projectionMode === 'two-point';
-  const twoPointAlignZ = Math.abs(camera.target[2] - camera.position[2]) >= Math.abs(camera.target[0] - camera.position[0]);
 
   const handleObjectChange = useCallback(() => {
     const nextPosition = cameraAnchor.position.toArray() as Vector3Tuple;
     const nextTarget = targetAnchor.position.toArray() as Vector3Tuple;
     const sameHeight = hasSameHeightLock(camera);
-    const sameXOffset = camera.target[0] - camera.position[0];
+    const isTwoPoint = camera.projectionMode === 'two-point';
+    const baseDx = camera.target[0] - camera.position[0];
+    const baseDz = camera.target[2] - camera.position[2];
+    const sameXOffset = baseDx;
     if (activeHandle === 'camera') {
       if (isTwoPoint) {
-        nextTarget[1] = nextPosition[1];
-        if (twoPointAlignZ) nextTarget[0] = nextPosition[0];
-        else nextTarget[2] = nextPosition[2];
-      } else {
-        if (camera.targetLocks.sameX) nextTarget[0] = nextPosition[0] + sameXOffset;
-        if (sameHeight) nextTarget[1] = nextPosition[1];
+        nextTarget[0] = nextPosition[0] + baseDx;
+        nextTarget[2] = nextPosition[2] + baseDz;
+      } else if (camera.targetLocks.sameX) {
+        nextTarget[0] = nextPosition[0] + sameXOffset;
       }
+      if (sameHeight) nextTarget[1] = nextPosition[1];
       targetAnchor.position.fromArray(nextTarget);
     } else {
       if (isTwoPoint) {
-        nextTarget[1] = nextPosition[1];
-        if (twoPointAlignZ) nextTarget[0] = nextPosition[0];
-        else nextTarget[2] = nextPosition[2];
+        const horizLen = Math.hypot(baseDx, baseDz);
+        if (horizLen > 0.001) {
+          const ux = baseDx / horizLen;
+          const uz = baseDz / horizLen;
+          const proj = Math.max(0.05, (nextTarget[0] - nextPosition[0]) * ux + (nextTarget[2] - nextPosition[2]) * uz);
+          nextTarget[0] = nextPosition[0] + ux * proj;
+          nextTarget[2] = nextPosition[2] + uz * proj;
+        }
+        if (sameHeight) nextTarget[1] = nextPosition[1];
         targetAnchor.position.fromArray(nextTarget);
       } else {
         if (camera.targetLocks.sameX) nextPosition[0] = nextTarget[0] - sameXOffset;
@@ -1761,17 +1814,14 @@ const TargetCameraHelper = ({ camera, fitRadius, onCameraChange, editorView }: T
         cameraAnchor.position.fromArray(nextPosition);
       }
     }
-    if (new THREE.Vector3().fromArray(nextPosition).distanceToSquared(new THREE.Vector3().fromArray(nextTarget)) < 0.0001) {
-      if (isTwoPoint && !twoPointAlignZ) nextTarget[0] += 0.05;
-      else nextTarget[2] -= 0.05;
-    }
+    if (Math.hypot(nextPosition[0] - nextTarget[0], nextPosition[2] - nextTarget[2]) < 0.01) nextTarget[2] -= 0.05;
     onCameraChange({
       ...camera,
       position: nextPosition,
       target: nextTarget,
       quaternion: quaternionLookingAt(nextPosition, nextTarget, camera.projectionMode, camera.rollQuarterTurns),
     });
-  }, [activeHandle, camera, cameraAnchor, isTwoPoint, onCameraChange, targetAnchor, twoPointAlignZ]);
+  }, [activeHandle, camera, cameraAnchor, onCameraChange, targetAnchor]);
 
   return (
     <group userData={{ captureExcluded: true }}>
@@ -1817,13 +1867,13 @@ const TargetCameraHelper = ({ camera, fitRadius, onCameraChange, editorView }: T
         </mesh>
       </primitive>
       <TransformControls
-        key={`${camera.id}-${activeHandle}-${isTwoPoint ? (twoPointAlignZ ? 'z' : 'x') : 'free'}`}
+        key={`${camera.id}-${activeHandle}`}
         object={activeHandle === 'camera' ? cameraAnchor : targetAnchor}
         mode="translate"
         space="world"
-        showX={editorView !== 'left' && !(isTwoPoint && activeHandle === 'target' && twoPointAlignZ)}
-        showY={editorView !== 'top' && (activeHandle === 'camera' || !isTwoPoint)}
-        showZ={editorView !== 'front' && !(isTwoPoint && activeHandle === 'target' && !twoPointAlignZ)}
+        showX={editorView !== 'left'}
+        showY={editorView !== 'top'}
+        showZ={editorView !== 'front'}
         onObjectChange={handleObjectChange}
       />
     </group>
@@ -1920,6 +1970,12 @@ function renderModelEdgeOverlay(renderer: THREE.WebGLRenderer, overlay: THREE.Sc
   }
 }
 
+function createViewportOverrideMaterial(mode: ViewportDisplay): THREE.Material | null {
+  if (mode === 'wireframe') return new THREE.MeshBasicMaterial({ color: '#9eaeba', wireframe: true });
+  if (mode === 'shaded') return new THREE.MeshStandardMaterial({ color: '#c7c9ce', roughness: 0.95 });
+  return null;
+}
+
 function ViewportAppearance({ mode, nativeSkp, edgesUrl, overlay, showEdges }: {
   mode: ViewportDisplay;
   nativeSkp: boolean;
@@ -1928,10 +1984,8 @@ function ViewportAppearance({ mode, nativeSkp, edgesUrl, overlay, showEdges }: {
   showEdges: boolean;
 }) {
   const gl = useThree(state => state.gl);
-  const material = useMemo(() => mode === 'wireframe'
-    ? new THREE.MeshBasicMaterial({ color: '#9eaeba', wireframe: true })
-    : new THREE.MeshStandardMaterial({ color: '#c7c9ce', roughness: 0.95 }), [mode]);
-  useEffect(() => () => material.dispose(), [material]);
+  const material = useMemo(() => createViewportOverrideMaterial(mode), [mode]);
+  useEffect(() => () => { material?.dispose(); }, [material]);
   useEffect(() => () => { if (edgesUrl) useGLTF.clear(edgesUrl); }, [edgesUrl]);
   useLayoutEffect(() => {
     const previous = gl.toneMappingExposure;
@@ -1941,7 +1995,7 @@ function ViewportAppearance({ mode, nativeSkp, edgesUrl, overlay, showEdges }: {
   useFrame(({ gl, scene, camera }) => {
     const previous = scene.overrideMaterial;
     try {
-      if (mode !== 'textured') scene.overrideMaterial = material;
+      if (material) scene.overrideMaterial = material;
       gl.render(scene, camera);
       if (showEdges) renderModelEdgeOverlay(gl, overlay, camera);
     } finally {
@@ -1959,6 +2013,7 @@ function ViewportAppearance({ mode, nativeSkp, edgesUrl, overlay, showEdges }: {
 }
 
 interface SceneProps {
+  editor?: ViewportEditor;
   modelUrl: string | null;
   objects: SceneObject[];
   activeCamera: RenderCamera | null;
@@ -1982,6 +2037,7 @@ interface SceneProps {
   onMergePins?: (sourceBindingId: string, targetBindingId: string) => void;
   onSplitPinGroup?: (bindingId: string) => void;
   onDeletePin?: (bindingId: string) => void;
+  onDropPinMaterial?: (bindingId: string, file: File) => void;
   selectedMaterialRegions: MaterialRegion[];
   onBounds: (fit: SceneFit) => void;
   onCameraChange: (camera: RenderCamera) => void;
@@ -1990,6 +2046,7 @@ interface SceneProps {
 }
 
 const Scene = ({
+  editor,
   modelUrl,
   objects,
   activeCamera,
@@ -2015,19 +2072,20 @@ const Scene = ({
     {modelUrl && (
       <ModelLoadErrorBoundary key={modelUrl} onError={onModelLoadError}>
         <React.Suspense fallback={null}>
-          <Model url={modelUrl} onBounds={onBounds} onRegionSelect={isMaterialBindingMode ? onMaterialRegionSelect : () => {}} />
+          <Model editor={editor} url={modelUrl} onBounds={onBounds} onRegionSelect={isMaterialBindingMode ? onMaterialRegionSelect : () => {}} />
         </React.Suspense>
       </ModelLoadErrorBoundary>
     )}
-    {objects.map((object) => <PrimitiveObject key={object.id} {...object} onRegionSelect={isMaterialBindingMode ? onMaterialRegionSelect : () => {}} />)}
+    {objects.map((object) => <PrimitiveObject editor={editor} key={object.id} {...object} onRegionSelect={isMaterialBindingMode ? onMaterialRegionSelect : () => {}} />)}
     {!modelUrl && objects.length === 0 && (
       <mesh
         position={[0, 0, 0]}
         name="默认立方体"
         userData={{ materialRegionPath: 'primitive:default' }}
         onClick={(event: ThreeEvent<MouseEvent>) => {
-          if (!isMaterialBindingMode) return;
+          if (!isMaterialBindingMode && !editor?.pick) return;
           event.stopPropagation();
+          pickObject(event,editor);
           const region = materialRegionForMesh(event.object as THREE.Mesh, event.face?.materialIndex ?? 0);
           if (region) onMaterialRegionSelect(region, event.ctrlKey);
         }}
@@ -2036,8 +2094,9 @@ const Scene = ({
         <meshStandardMaterial color="#888888" roughness={0.6} metalness={0} />
       </mesh>
     )}
+    {editor && <ViewportObjects editor={editor} model={fit} objects={objects} view={editorView} />}
     {selectedMaterialRegions.length > 0 && <MaterialRegionHighlight regions={selectedMaterialRegions} />}
-    {!activeCamera && selectedCamera && (
+    {!editor?.target && !activeCamera && selectedCamera && (
       <TargetCameraHelper camera={selectedCamera} fitRadius={fit?.radius ?? 2} onCameraChange={onCameraChange} editorView={editorView} />
     )}
     {placementPoint && <mesh position={placementPoint} renderOrder={10} userData={{ captureExcluded: true }}>
@@ -2073,6 +2132,7 @@ const Scene = ({
 );
 
 export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
+  editor,
   modelUrl,
   modelEdgesUrl,
   showModelEdges,
@@ -2100,6 +2160,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   onMergePins,
   onSplitPinGroup,
   onDeletePin,
+  onDropPinMaterial,
   selectedMaterialRegions,
   mirrorSurfaces,
   onMaterialRegionSelect,
@@ -2357,9 +2418,16 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
     const previousSize = renderer.getSize(new THREE.Vector2());
     const previousRatio = renderer.getPixelRatio();
     const previousTarget = renderer.getRenderTarget();
-    const restoreVisibility = hideCaptureExcluded(scene);
-    const unmountMirrors = mountTemporaryMirrors(scene, captureCamera, mirrorSurfaces, width, height);
+    const previousOverride = scene.overrideMaterial;
+    const tempOverride = createViewportOverrideMaterial(displayMode);
+    let restoreVisibility = () => {};
+    let unmountMirrors = () => {};
     try {
+      restoreVisibility = hideCaptureExcluded(scene);
+      if (displayMode === 'textured') {
+        unmountMirrors = mountTemporaryMirrors(scene, captureCamera, mirrorSurfaces, width, height);
+      }
+      if (tempOverride) scene.overrideMaterial = tempOverride;
       // The screen framebuffer applies the same tone mapping and output color space as the viewport.
       renderer.setRenderTarget(null);
       renderer.setDrawingBufferSize(width, height, 1);
@@ -2371,16 +2439,22 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       if (includeModelEdges) renderModelEdgeOverlay(renderer, edgeOverlay, captureCamera);
       ctx.drawImage(glCanvas, 0, 0);
     } finally {
-      unmountMirrors();
-      restoreVisibility();
-      renderer.setDrawingBufferSize(previousSize.x, previousSize.y, previousRatio);
-      renderer.render(scene, camera);
-      if (includeModelEdges) renderModelEdgeOverlay(renderer, edgeOverlay, camera);
-      renderer.setRenderTarget(previousTarget);
+      try {
+        unmountMirrors();
+        restoreVisibility();
+        renderer.setDrawingBufferSize(previousSize.x, previousSize.y, previousRatio);
+        if (tempOverride) scene.overrideMaterial = tempOverride;
+        renderer.render(scene, camera);
+        if (includeModelEdges) renderModelEdgeOverlay(renderer, edgeOverlay, camera);
+      } finally {
+        scene.overrideMaterial = previousOverride;
+        tempOverride?.dispose();
+        renderer.setRenderTarget(previousTarget);
+      }
     }
     drawAnnotationsOnCanvas(tempCanvas, annotations, displayWidth, displayHeight, frameRect);
     return tempCanvas.toDataURL('image/jpeg', 0.92);
-  }, [activeCamera, annotations, edgeOverlay, includeModelEdges, mirrorSurfaces]);
+  }, [activeCamera, annotations, displayMode, edgeOverlay, includeModelEdges, mirrorSurfaces]);
 
   const captureStructureImages = useCallback((options: StructureGuideOptions) => {
     const runtime = captureRuntimeRef.current;
@@ -2497,7 +2571,9 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const state = readCameraState(camera, activeCamera ?? DEFAULT_CAMERA);
       const controls = controlsRef.current;
       let target: Vector3Tuple;
-      if (controls) {
+      if (activeCamera) {
+        target = [...activeCamera.target];
+      } else if (controls) {
         target = [controls.target.x, controls.target.y, controls.target.z];
       } else {
         const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
@@ -2531,9 +2607,9 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const baseCtrlTarget = controls ? controls.target.clone() : null;
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(baseQuat);
       const fallbackDist = Math.max(2, (fit?.radius ?? 5) * 0.6);
-      const baseTarget: Vector3Tuple = baseCtrlTarget
+      const baseTarget: Vector3Tuple = activeCamera?.target ?? (baseCtrlTarget
         ? [baseCtrlTarget.x, baseCtrlTarget.y, baseCtrlTarget.z]
-        : [basePos.x + fwd.x * fallbackDist, basePos.y + fwd.y * fallbackDist, basePos.z + fwd.z * fallbackDist];
+        : [basePos.x + fwd.x * fallbackDist, basePos.y + fwd.y * fallbackDist, basePos.z + fwd.z * fallbackDist]);
       const sceneRadius = fit?.radius ?? 5;
 
       motionRestoreRef.current = () => {
@@ -2551,7 +2627,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         }
       };
 
-      const durationMs = config.presetId === 'orbit' && (config.orbitAngle ?? 60) >= 180 ? 3800 : 2600;
+      const durationMs = (config.durationSec ?? 5) * 1000;
       const holdMs = 350;
       const startTime = performance.now();
       const tempFwd = new THREE.Vector3();
@@ -2598,16 +2674,11 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       motionRestoreRef.current?.();
       motionRestoreRef.current = null;
     },
-    recordCameraMotionVideo: (config, options, onProgress) => new Promise((resolve, reject) => {
+    recordCameraMotionVideo: async (config, options, onProgress) => {
       const camera = cameraRef.current;
       const runtime = captureRuntimeRef.current;
       if (!camera || !runtime) {
-        reject(new Error(tGlobal('3D 视口尚未就绪，无法录制运镜视频。', '3D viewport is not ready to record camera motion video.')));
-        return;
-      }
-      if (typeof MediaRecorder === 'undefined') {
-        reject(new Error(tGlobal('当前环境不支持本地视频录制。', 'Local video recording is not supported in this environment.')));
-        return;
+        throw new Error(tGlobal('3D 视口尚未就绪，无法录制运镜视频。', '3D viewport is not ready to record camera motion video.'));
       }
       if (motionRafRef.current !== null) {
         window.cancelAnimationFrame(motionRafRef.current);
@@ -2637,26 +2708,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       offCanvas.height = outH;
       const offCtx = offCanvas.getContext('2d');
       if (!offCtx) {
-        reject(new Error(tGlobal('无法创建离屏录制画布。', 'Unable to create offscreen recording canvas.')));
-        return;
-      }
-
-      const mimeCandidates = [
-        'video/webm;codecs=vp9',
-        'video/webm;codecs=vp8',
-        'video/webm',
-        'video/mp4',
-      ];
-      const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-      const stream = offCanvas.captureStream(30);
-      let recorder: MediaRecorder;
-      try {
-        recorder = chosenMime
-          ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 5_000_000 })
-          : new MediaRecorder(stream, { videoBitsPerSecond: 5_000_000 });
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(tGlobal('初始化视频录制器失败。', 'Failed to initialize video recorder.')));
-        return;
+        throw new Error(tGlobal('无法创建离屏录制画布。', 'Unable to create recording canvas.'));
       }
 
       const controls = controlsRef.current;
@@ -2670,9 +2722,9 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
       const baseCtrlTarget = controls ? controls.target.clone() : null;
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(baseQuat);
       const fallbackDist = Math.max(2, (fit?.radius ?? 5) * 0.6);
-      const baseTarget: Vector3Tuple = baseCtrlTarget
+      const baseTarget: Vector3Tuple = activeCamera?.target ?? (baseCtrlTarget
         ? [baseCtrlTarget.x, baseCtrlTarget.y, baseCtrlTarget.z]
-        : [basePos.x + fwd.x * fallbackDist, basePos.y + fwd.y * fallbackDist, basePos.z + fwd.z * fallbackDist];
+        : [basePos.x + fwd.x * fallbackDist, basePos.y + fwd.y * fallbackDist, basePos.z + fwd.z * fallbackDist]);
       const sceneRadius = fit?.radius ?? 5;
 
       // Temporarily hide captureExcluded helpers and apply clay/depth override if requested
@@ -2722,37 +2774,12 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
           controls.enabled = prevControlsEnabled;
         }
         runtime.renderer.render(runtime.scene, runtime.camera);
-        stream.getTracks().forEach((track) => track.stop());
       };
 
-      const chunks: Blob[] = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-      recorder.onerror = () => {
-        cleanup();
-        reject(new Error(tGlobal('录制运镜视频时发生错误。', 'An error occurred while recording camera motion video.')));
-      };
-      recorder.onstop = () => {
-        cleanup();
-        const blobType = chosenMime.startsWith('video/mp4') ? 'video/mp4' : 'video/webm';
-        const blob = new Blob(chunks, { type: blobType });
-        if (!blob.size) {
-          reject(new Error(tGlobal('录制的运镜视频为空，请重试。', 'Recorded camera motion video was empty. Please try again.')));
-          return;
-        }
-        resolve({ blob, aspectRatio });
-      };
-
-      const durationMs = options.durationSec * 1000;
-      const startTime = performance.now();
       const tempFwd = new THREE.Vector3();
       const tempDelta = new THREE.Vector3();
-      recorder.start(150);
-
-      const tick = (now: number) => {
-        const elapsed = now - startTime;
-        const rawT = Math.min(1, elapsed / durationMs);
+      const draw = (rawT: number) => {
+        if (captureRuntimeRef.current !== runtime) throw new Error(tGlobal('视口已关闭。', 'Viewport was closed.'));
         const eased = easeInOutCubic(rawT);
         const pose = sampleCameraMotionPose(baseState, baseTarget, sceneRadius, config, eased);
         camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
@@ -2772,15 +2799,14 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         offCtx.drawImage(srcDom, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
         onProgress?.(rawT);
 
-        if (elapsed < durationMs) {
-          motionRafRef.current = window.requestAnimationFrame(tick);
-        } else {
-          motionRafRef.current = null;
-          if (recorder.state !== 'inactive') recorder.stop();
-        }
       };
-      motionRafRef.current = window.requestAnimationFrame(tick);
-    }),
+      try {
+        const blob = await encodeMotionGuide(offCanvas, options.durationSec, draw);
+        return { blob, aspectRatio };
+      } finally {
+        cleanup();
+      }
+    },
     captureMaterialMask,
     resetCamera: () => {
       if (!cameraRef.current) return;
@@ -2951,7 +2977,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
   }), [activeCamera, captureMaterialMask, captureReferenceImage, captureStructureImages, fit, modelUrl]);
 
   return (
-    <div ref={containerRef} className={`three-viewport-host relative h-full w-full overflow-hidden ${cameraPlacement || isPickingOrbitCenter ? 'cursor-crosshair' : ''}`}
+    <div ref={containerRef} className={`three-viewport-host relative h-full w-full overflow-hidden ${editor?.moving ? 'cursor-move' : cameraPlacement || isPickingOrbitCenter ? 'cursor-crosshair' : ''}`}
       onPointerDownCapture={event => {
         if ((cameraPlacement || isPickingOrbitCenter) && event.button === 0 && event.target === canvasRef.current) {
           placementPress.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
@@ -2974,7 +3000,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
           const raycaster = new THREE.Raycaster();
           raycaster.setFromCamera(ndc, runtime.camera);
           const meshes: THREE.Object3D[] = [];
-          runtime.scene.traverse((obj) => {
+          runtime.scene.traverseVisible((obj) => {
             if ((obj as THREE.Mesh).isMesh && obj.visible && !obj.userData?.captureExcluded) {
               let excluded = false;
               let parent = obj.parent;
@@ -3011,11 +3037,12 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
         <div className="absolute inset-0 z-0 bg-cover bg-center transition-opacity duration-700" style={{ backgroundImage: `url(${backgroundUrl})` }} />
       )}
       <div className="absolute inset-0 z-10">
-        <Canvas ref={canvasRef} frameloop={paused ? 'never' : 'always'} dpr={[1, 1.5]} camera={viewportCamera} events={viewportPointerEvents} gl={{ preserveDrawingBuffer: true, antialias: true, alpha: true }}>
+        <Canvas onPointerMissed={(event)=>{if (event.button===0 && !event.ctrlKey && !event.metaKey && editor?.target && !editor.moving) editor.cancel();}} ref={canvasRef} frameloop={paused ? 'never' : 'always'} dpr={[1, 1.5]} camera={viewportCamera} events={viewportPointerEvents} gl={{ preserveDrawingBuffer: true, antialias: true, alpha: true }}>
           <CaptureRuntimeBridge onReady={handleCaptureRuntimeReady} />
           <ViewportAppearance mode={displayMode} nativeSkp={Boolean(modelUrl?.endsWith('/scene.gltf'))}
             edgesUrl={modelEdgesUrl} overlay={edgeOverlay} showEdges={includeModelEdges} />
           <Scene
+            editor={editor}
             modelUrl={modelUrl}
             objects={objects}
             activeCamera={activeCamera}
@@ -3027,7 +3054,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
             controlsRef={controlsRef}
             motionNearOverrideRef={motionNearOverrideRef}
             fit={fit}
-            isEnabled={!isGenerating && !isAnnotationMode && !isMaterialBindingMode}
+            isEnabled={!isGenerating && !isAnnotationMode && !isMaterialBindingMode && !editor?.moving}
             isMaterialBindingMode={false}
             selectedMaterialRegions={selectedMaterialRegions}
             onBounds={setFit}
@@ -3126,6 +3153,7 @@ export const ThreeViewport = memo(forwardRef<ViewportHandle, Props>(({
             onMergePins={onMergePins}
             onSplitPinGroup={onSplitPinGroup}
             onDeletePin={onDeletePin}
+            onDropPinMaterial={onDropPinMaterial}
           />
         );
       })()}

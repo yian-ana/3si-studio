@@ -14,8 +14,22 @@ contextBridge.exposeInMainWorld('threesiDesktop', {
   sendTrialCode: (email) => invoke('desktop:trial-send-code', email),
   connectTrial: (purpose, input) => invoke('desktop:trial-connect', purpose, input),
   disconnectTrial: () => invoke('desktop:trial-disconnect'),
+  maxStatus: () => invoke('desktop:max-status'),
+  maxInstall: () => invoke('desktop:max-install'),
+  maxConvert: (file, chooseMaps) => invoke('desktop:max-import', webUtils.getPathForFile(file), Boolean(chooseMaps)),
+  maxSave: (id, workspace, existingProject) => invoke('desktop:max-save', id, workspace, existingProject),
+  maxRelease: id => invoke('desktop:max-release',id),
+  maxCancel: () => invoke('desktop:max-cancel'),
+  maxCredits: id => invoke('desktop:max-credits',id),
+  onMaxProgress: callback => {
+    const listener = (_event, stage) => callback(stage);
+    ipcRenderer.on('desktop:max-progress', listener);
+    return () => ipcRenderer.removeListener('desktop:max-progress', listener);
+  },
   skpFilePath: (file) => webUtils.getPathForFile(file),
   resolveSkpParent: (file) => invoke('desktop:skp-parent', webUtils.getPathForFile(file)),
+  readClipboardImage: () => invoke('desktop:read-clipboard-image'),
+  writeClipboardImage: (dataUrl) => invoke('desktop:write-clipboard-image', dataUrl),
   connectCodex: () => invoke('desktop:connect-codex'),
   disconnectCodex: () => invoke('desktop:disconnect-codex'),
   detectClaude: () => invoke('desktop:detect-claude'),
@@ -31,6 +45,19 @@ contextBridge.exposeInMainWorld('threesiDesktop', {
   chooseAgentProgram: (id, reset) => invoke('desktop:agent-program', id, reset),
   setAgentModel: (id, model) => invoke('desktop:agent-model', id, model),
   openOfficialApiKeys: (kind) => invoke('desktop:official-api-keys', kind),
+  mcpManage: (operation, data) => invoke('desktop:mcp-manage', operation, data),
+  mcpExecute: (id, data) => invoke('desktop:mcp-execute', id, data),
+  mcpCancel: id => invoke('desktop:mcp-cancel', id),
+  onMcpChanged: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('desktop:mcp-changed', listener);
+    return () => ipcRenderer.removeListener('desktop:mcp-changed', listener);
+  },
+  onDccViewport: (callback) => {
+    const listener = (_event, seq) => callback(seq);
+    ipcRenderer.on('desktop:dcc-viewport', listener);
+    return () => ipcRenderer.removeListener('desktop:dcc-viewport', listener);
+  },
   onClaudeStatus: (callback) => {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on('desktop:claude-status', listener);

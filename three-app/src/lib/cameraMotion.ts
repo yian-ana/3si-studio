@@ -10,7 +10,7 @@ export type CameraMotionPresetId =
   | 'crane_up'
   | 'pan';
 
-export type CameraMotionIntensity = 'light' | 'medium' | 'strong';
+export type CameraMotionIntensity = 'light' | 'medium' | 'strong' | number;
 export type CameraMotionDirection = 'left' | 'right';
 export type CameraMotionOrbitAngle = 30 | 60 | 90 | 180 | 360;
 export type CameraMotionOrbitElevation = 'level' | 'rise' | 'descend';
@@ -117,11 +117,23 @@ export interface CameraMotionPose {
 export interface CameraMotionConfig {
   presetId: CameraMotionPresetId;
   intensity: CameraMotionIntensity;
+  durationSec?: number;
   direction: CameraMotionDirection;
   keyframeCount: CameraMotionKeyframeCount;
   orbitAngle?: CameraMotionOrbitAngle;
   orbitElevation?: CameraMotionOrbitElevation;
   orbitCenter?: Vector3Tuple | null;
+}
+
+// Motion guides are video inputs. Output durations can differ from accepted clip lengths.
+export function motionGuideDurations(caps?: import('../types').ModelCapabilities): number[] {
+  if (!caps) return [3, 4, 5];
+  const low = Math.max(1, Math.ceil(caps.minReferenceSeconds ?? 1));
+  const high = Math.floor(caps.maxReferenceSeconds ?? 0);
+  if (caps.videoEdit) return [4, 6, 8, 10].filter(s => s >= low && (!high || s <= high));
+  if (high) return Array.from({ length: Math.max(0, high - low + 1) }, (_, i) => low + i);
+  return [...new Set(caps.durations ?? [])].filter(s => Number.isInteger(s) && s >= low
+    && (!caps.referenceMaxDuration || s <= caps.referenceMaxDuration)).sort((a, b) => a - b);
 }
 
 export function easeInOutCubic(t: number): number {
@@ -130,6 +142,7 @@ export function easeInOutCubic(t: number): number {
 }
 
 function intensityFactor(intensity: CameraMotionIntensity): number {
+  if (typeof intensity === 'number') return THREE.MathUtils.clamp(intensity, 1, 100) / 100;
   if (intensity === 'light') return 0.6;
   if (intensity === 'strong') return 1.55;
   return 1.0;

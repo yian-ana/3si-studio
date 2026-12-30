@@ -1,3 +1,5 @@
+const { Worker } = require('node:worker_threads');
+const { receiveFile } = require('../../server/project-store.js');
 const { createServer } = require('node:http');
 const { createReadStream } = require('node:fs');
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises');
@@ -281,6 +283,7 @@ function openLibrary(folder, getDefaultProjectParent) {
 }
 
 function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, getService, resolveImageService = async () => null, fetchImpl = fetch, sketchup, maxInbox, blenderInbox, dccBridge, nativeWorker, runSketchUpPath, getCodex = () => null, getClaude = () => null, getCodeBuddy = () => null, getAntigravity = () => null, trial, commercialMode = false, requireLoginGate = false }) {
+  let optimizing = false;
   const library = openLibrary(folder, getDefaultProjectParent);
   const engine = () => import('../../server/three-render.mjs');
   const sketchUpImports = new Set();
@@ -325,7 +328,10 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
     }
     const workspace = { ...(previous?.workspace ?? initialWorkspace) };
     const needsRebind = Boolean(modelChanged && workspace.materialBindings?.length);
-    if (modelChanged) workspace.materialBindings = [];
+    if (modelChanged) {
+      workspace.materialBindings = [];
+      delete workspace.viewportEdits;
+    }
     workspace.sketchUpLink = { modelHash: hash, syncedAt: new Date().toISOString(), ...(ticket.provider ? { provider: ticket.provider } : {}) };
     const project = {
       ...previous, id: ticket.projectId, kind: '3d', name: previous?.name ?? ticket.name,
@@ -350,14 +356,14 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
   const BUILTIN_SKILLS = [
     {
       id: 'builtin-auto-annotate-live',
-      name: '实时画面自动标点',
-      description: '自动识别当前实时视口的主要硬装与软装，直接在画面上落好红色半透明编号点位，具体材质由设计师自行指定。',
+      name: '视口画面自动标点',
+      description: '自动识别当前同步视口的主要硬装与软装，直接在画面上落好红色半透明编号点位，具体材质由设计师自行指定。',
       category: '自动工作流',
       kind: 'workflow',
-      tags: ['自动标点', '实时联动', '材质定位'],
+      tags: ['自动标点', '视口同步', '材质定位'],
       builtin: true,
       source: 'builtin',
-      instructions: '执行实时画面自动标点工作流：直接观察随消息附带的实时视口画面，识别其中最多 10 个（建议 4~8 个）最核心的硬装（墙面、地面、柜体、立面）与软装（沙发、地毯、窗帘、桌椅），不要查询本地资源库，也不要绑定任何材质图（libraryItemId）或纯色（solidColor），仅调用 annotate_live_viewport 一次性落好纯编号点位（坐标瞄准各物体可见区域中心，硬装填 hard、软装填 soft），在底部生成最多 10 个待配材质卡片留给用户自行决定。完成后用简洁清单列出每个编号对应的物体。',
+      instructions: '执行视口画面自动标点工作流：直接观察随消息附带的同步视口画面，识别其中最多 10 个（建议 4~8 个）最核心的硬装（墙面、地面、柜体、立面）与软装（沙发、地毯、窗帘、桌椅），不要查询本地资源库，也不要绑定任何材质图（libraryItemId）或纯色（solidColor），仅调用 annotate_live_viewport 一次性落好纯编号点位（坐标瞄准各物体可见区域中心，硬装填 hard、软装填 soft），在底部生成最多 10 个待配材质卡片留给用户自行决定。完成后用简洁清单列出每个编号对应的物体。',
     },
   ];
 
@@ -767,6 +773,9 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       if (!trial) throw httpError(409, '当前版本尚未配置 3SI Cloud。');
       if (!query) {
         const { projectId, ...request } = body;
+        if (body.serviceChoice.model === 'd5db1e5b-cc6b-4aea-baff-6e642f326d98' && !body.quoteId && body.quoteOnly !== true) {
+          throw httpError(409, '视频超分需支持按源片报价的服务，请更换模型。');
+        }
         return trial.canvasVideoCreate({ ...request, model: body.serviceChoice.model });
       }
       const polled = await trial.canvasVideoQuery({ jobId: body.jobId });
@@ -775,7 +784,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const bytes = Buffer.from(base64, 'base64');
         const mime = polled.mimeType === 'video/webm' ? 'video/webm' : 'video/mp4';
         const asset = db.saveAssetBytes(user, bytes, mime, body.projectId);
-        return { status: 'complete', videoUrl: `/api/project-assets/${asset.id}` };
+        return { status: 'complete', costPoints: polled.costPoints, videoUrl: `/api/project-assets/${asset.id}` };
       }
       if (polled.status === 'complete' && typeof polled.videoUrl === 'string' && /^https?:\/\//i.test(polled.videoUrl)) {
         const media = await fetchImpl(polled.videoUrl, { redirect: 'follow', signal: AbortSignal.timeout(90_000) });
@@ -792,7 +801,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         if (mime === 'application/octet-stream' && bytes.subarray(4, 8).toString('ascii') === 'ftyp') mime = 'video/mp4';
         if (!['video/mp4', 'video/webm'].includes(mime)) mime = 'video/mp4';
         const asset = db.saveAssetBytes(user, bytes, mime, body.projectId);
-        return { status: 'complete', videoUrl: `/api/project-assets/${asset.id}` };
+        return { status: 'complete', costPoints: polled.costPoints, videoUrl: `/api/project-assets/${asset.id}` };
       }
       return polled;
     }
@@ -1351,6 +1360,19 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       }
       case 'POST /api/project-assets':
         return json(res, db.saveAsset(user, await readJson(req)));
+      case 'POST /api/projects/prepare': {
+        if (requireLoginGate && trial) await trial.requireActive();
+        const { id, name, projectParentToken } = await readJson(req, 4096);
+        if (!projectParentToken || db.loadProject(user, id)) throw httpError(409, '无法预留项目目录。');
+        db.importStore(id, name, scoped.takeParent(projectParentToken));
+        return json(res, { ok: true });
+      }
+      case 'POST /api/project-assets/raw': {
+        const urlObj = new URL(req.url, 'http://127.0.0.1');
+        const projectId = urlObj.searchParams.get('projectId') || undefined;
+        const mimeType = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+        return json(res, await db.saveAssetStream(user, req, mimeType, projectId));
+      }
       case 'POST /api/sketchup/import-path': {
         if (!nativeWorker && (!runSketchUpPath || !getCodex())) throw httpError(409, '请先连接本机 Codex，再按路径导入 SKP。');
         if (pathImportActive || sketchUpImports.size) throw httpError(409, '已有 SketchUp 导入任务正在处理。');
@@ -1416,7 +1438,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
       case 'POST /api/dcc/viewport/clear':
         return json(res, dccBridge ? dccBridge.clearViewport() : { ok: true });
       case 'POST /api/dcc/launch': {
-        if (!dccBridge) throw httpError(503, 'DCC 实时桥接服务未启动。');
+        if (!dccBridge) throw httpError(503, 'DCC 桥接服务未启动。');
         const body = await readJson(req, 16_384);
         const provider = String(body.provider || '').trim().toLowerCase();
         if (!['sketchup', 'blender', '3ds-max'].includes(provider)) {
@@ -1442,7 +1464,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         const launchArgs = resolvedFile ? [resolvedFile] : [];
         const child = spawn(exe, launchArgs, { detached: true, stdio: 'ignore', windowsHide: false });
         child.unref();
-        const waitForOnline = body.waitForOnline !== false;
+        const waitForOnline = body.waitForOnline === true;
         const maxWaitMs = Math.min(120_000, Math.max(5000, Number(body.timeoutMs) || 75_000));
         let online = isOnlineNow();
         if (waitForOnline && !online) {
@@ -1469,14 +1491,20 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           provider,
           executable: exe,
           ...(resolvedFile ? { filePath: resolvedFile } : {}),
-          ...(online ? {} : { hint: `${provider} 已启动，但尚未在 ${Math.round(maxWaitMs / 1000)} 秒内连上 3SI 插件（如首次使用，请在 3SI 设置 → 通用 → 建模软件插件点一次「一键安装插件」）。` }),
+          ...(online ? {} : { hint: `${provider} 已启动。请在建模软件的 3SI 插件里手动开启「AI 建模连接」。` }),
         });
       }
       case 'POST /api/dcc/commands': {
-        if (!dccBridge) throw httpError(503, 'DCC 实时桥接服务未启动。');
+        if (!dccBridge) throw httpError(503, 'DCC 桥接服务未启动。');
         const body = await readJson(req, 8 * 1024 * 1024);
         const action = String(body.action || '').trim();
         const params = body.params && typeof body.params === 'object' ? { ...body.params } : {};
+        if (!['get_scene_info', 'run_script'].includes(action)) {
+          throw httpError(400, '请在建模软件的 3SI 插件里点击「同步当前视口」。');
+        }
+        if (!dccBridge.status().providers.some(p => p.provider === body.provider && p.online)) {
+          throw httpError(409, '请在建模软件的 3SI 插件里开启「AI 建模连接」。');
+        }
         if (action === 'run_script') {
           const script = typeof params.script === 'string' ? params.script : '';
           if (!script.trim()) throw httpError(400, '建模脚本不能为空。');
@@ -1506,13 +1534,35 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         return json(res, (await engine()).previewThreePrompt(body, unified ? undefined : { protocol: 'gemini-relay' }));
       }
       case 'POST /api/3d/models/optimize': {
-        const { optimizeGlb } = await import('../../server/glb-optimizer.mjs');
-        const input = await readBytes(req, 512 * 1024 * 1024);
-        const output = await optimizeGlb(input);
-        res.writeHead(200, {
-          'Content-Type': 'model/gltf-binary', 'X-Original-Size': input.length, 'X-Optimized-Size': output.length,
-        });
-        return res.end(output);
+        if (optimizing) throw httpError(409, '已有模型正在优化。');
+        optimizing = true;
+        const file = path.join(db.assetsDir, randomUUID() + '.glb.part');
+        let worker;
+        const stop = () => { if (worker) void worker.terminate(); };
+        res.once('close', stop);
+        shutdown.signal.addEventListener('abort', stop, { once: true });
+        const timeout = setTimeout(stop, 10 * 60_000);
+        try {
+          const size = await receiveFile(req, file);
+          if (res.destroyed || shutdown.signal.aborted) return;
+          const output = await new Promise((resolve, reject) => {
+            worker = new Worker(require.resolve('./glb-worker.cjs'), { workerData: file });
+            worker.once('message', result => result.error ? reject(httpError(400, result.error)) : resolve(result.bytes));
+            worker.once('error', reject);
+            worker.once('exit', () => reject(httpError(408, '模型优化已中止。')));
+          });
+          res.writeHead(200, {
+            'Content-Type': 'model/gltf-binary', 'X-Original-Size': size, 'X-Optimized-Size': output.length,
+          });
+          return res.end(output);
+        } finally {
+          clearTimeout(timeout);
+          shutdown.signal.removeEventListener('abort', stop);
+          res.off('close', stop);
+          if (worker) await worker.terminate().catch(() => {});
+          await unlink(file).catch(() => {});
+          optimizing = false;
+        }
       }
       case 'POST /api/3d/dcc/auto-annotate': {
         const body = await readJson(req, 24 * 1024 * 1024);
@@ -1597,7 +1647,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         if (trial) {
           const st = await trial.status();
           const cloudAgentModel = st?.license?.state === 'active'
-            ? (st.models ?? []).find(m => Array.isArray(m.purposes) && m.purposes.includes('agent'))
+            ? (st.models ?? []).find(m => Array.isArray(m.purposes) && m.purposes.includes('agent') && (!body.textModel || m.id === body.textModel))
             : null;
           if (cloudAgentModel) {
             const cloudImages = {};
@@ -1622,6 +1672,7 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
           }
         }
         const service = await getService('agent');
+        if (body.textModel && service?.model !== body.textModel) throw httpError(409, '所选文本模型不可用，请重新选择。');
         if (!service?.apiKey) throw httpError(409, '请先在设置中配置自有密钥的文本模型。');
         try {
           const userContent = rawImages.length
@@ -1777,7 +1828,8 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         return json(res, db.saveProject(user, { ...data, id, kind: '3d' }, scoped.takeParent(projectParentToken)));
       }
       if (req.method === 'GET') {
-        const record = db.loadProject(user, id);
+        const previous = new URL(req.url, 'http://127.0.0.1').searchParams.get('previous') === '1';
+        const record = previous ? db.previousModel(user, id) : db.loadProject(user, id);
         if (!record) throw httpError(404, '项目不存在。');
         const link = record.workspace?.sketchUpLink;
         if (link?.nativeAssetId && link.nativeAssetId === record.modelAssetId && link.hasModelEdges === undefined) {
@@ -1858,6 +1910,17 @@ function desktopBackend({ folder, getDefaultProjectParent, staticDir, token, get
         server.listen(0, '127.0.0.1', resolve);
       });
       return `http://127.0.0.1:${server.address().port}`;
+    },
+    // Store the validated GLB and project together without a base64/JSON round trip.
+    saveMaxProject(id, name, workspace, bytes, createdAt) {
+      // Preserve the serialized assets of an empty project. Never trust an outdated renderer's empty flag.
+      const current = library.db.loadProject(library.user, id);
+      if (current?.modelAssetId || current?.workspace?.sketchUpLink?.nativeAssetId || current?.workspace?.sceneObjects?.length) {
+        throw httpError(409, '当前项目已有模型，请新建项目导入。');
+      }
+      return library.db.saveProjectModel(library.user, {id, kind:'3d', name, ...(createdAt ? {createdAt} : {}),
+        workspace: current?.workspace ?? workspace, backgroundAssetId: current?.backgroundAssetId },
+        Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
     },
     rememberProjectParent: dir => library.rememberParent(dir),
     openProjectFile: file => library.addProject(file),

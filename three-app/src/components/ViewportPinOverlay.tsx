@@ -18,6 +18,7 @@ interface ViewportPinOverlayProps {
   onMergePins?: (sourceBindingId: string, targetBindingId: string) => void;
   onSplitPinGroup?: (bindingId: string) => void;
   onDeletePin?: (bindingId: string) => void;
+  onDropPinMaterial?: (bindingId: string, file: File) => void;
 }
 
 export const ViewportPinOverlay: React.FC<ViewportPinOverlayProps> = ({
@@ -34,8 +35,10 @@ export const ViewportPinOverlay: React.FC<ViewportPinOverlayProps> = ({
   onMergePins,
   onSplitPinGroup,
   onDeletePin,
+  onDropPinMaterial,
 }) => {
   const { t } = useI18n();
+  const [dropHoverBindingId, setDropHoverBindingId] = useState<string | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const activePinDragRef = useRef<{
     groupKey: string;
@@ -220,8 +223,13 @@ export const ViewportPinOverlay: React.FC<ViewportPinOverlayProps> = ({
       {/* Unified Numbered Callout & Material Pin Cards */}
       {pinGroups.map((group) => {
         const isMergeTarget = Boolean(group.bindingId && mergeTargetBindingId === group.bindingId);
+        const isDropTarget = Boolean(group.bindingId && dropHoverBindingId === group.bindingId);
         const primaryPin = group.pins[0];
-        const displayText = group.objectName ?? '';
+        const displayText = (group.objectName && group.objectName.length > 0)
+          ? group.objectName
+          : (group.instruction ?? '')
+              .replace(/^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*#[0-9A-Fa-f]{6}$/i, '')
+              .split(/\r?\n/)[0];
         return (
           <div
             key={`pin-badge-${group.key}`}
@@ -231,8 +239,31 @@ export const ViewportPinOverlay: React.FC<ViewportPinOverlayProps> = ({
                 onSelectPin(group.bindingId);
               }
             }}
+            onDragOver={(e) => {
+              if (!group.bindingId || !onDropPinMaterial) return;
+              if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'copy';
+                if (dropHoverBindingId !== group.bindingId) setDropHoverBindingId(group.bindingId);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropHoverBindingId === group.bindingId) {
+                setDropHoverBindingId(null);
+              }
+            }}
+            onDrop={(e) => {
+              if (!group.bindingId || !onDropPinMaterial) return;
+              setDropHoverBindingId(null);
+              const file = Array.from(e.dataTransfer.files || []).find((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name));
+              if (!file) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onDropPinMaterial(group.bindingId, file);
+            }}
             className={` absolute z-20 flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold text-white shadow-lg backdrop-blur-[2px] transition-transform ${
-              isMergeTarget
+              isMergeTarget || isDropTarget
                 ? 'scale-110 ring-2 ring-emerald-400'
                 : group.active
                   ? 'scale-105 ring-2 ring-white/80'

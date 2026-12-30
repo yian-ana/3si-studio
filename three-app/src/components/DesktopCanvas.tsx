@@ -63,10 +63,11 @@ export function mergeDesktopCanvas(
     merged.push({
       id: node.id, type, position: { x: node.x, y: node.y },
       data: {
+        ...(workflow?.operation === 'edit' ? { imageMode: 'edit' } : {}),
         label: node.title, url: node.image ?? node.videoUrl, content: node.text,
         width: node.width, height: node.height, naturalWidth: node.naturalWidth, naturalHeight: node.naturalHeight,
         aspectRatio: node.imageAspectRatio, model: choiceKey(workflow?.serviceChoice),
-        size: workflow?.aspectRatio, ratio: workflow?.aspectRatio, duration: workflow?.duration,
+        size: workflow?.aspectRatio, ratio: workflow?.aspectRatio, duration: workflow?.duration, resolution: workflow?.resolution,
         legacyTask: result?.status === 'running', loading: result?.status === 'running', error: result?.error,
       },
     });
@@ -158,5 +159,5 @@ export function DesktopCanvas({ projectId, name, visible, doc, focusId, preferen
     return () => observer.disconnect();
   }, [sync]);
   return <iframe ref={frameRef} className="fixed inset-0 z-40 h-full w-full border-0 bg-[var(--desktop-surface)]"
-    title={t('无限画布', 'Infinite Canvas')} src="/desktop-canvas/" hidden={!visible} onLoad={sync} />;
+    title={t('无限画布', 'Infinite Canvas')} src="/desktop-canvas/" allowFullScreen hidden={!visible} onLoad={sync} />;
 }

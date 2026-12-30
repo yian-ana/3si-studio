@@ -43,6 +43,11 @@ function createProjectStore(rootDir, { relativeAssets = false } = {}) {
       workspace_json TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS previous_model (
+      project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      snapshot TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS project_assets (
       id TEXT PRIMARY KEY,
       owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -127,7 +132,22 @@ function createProjectStore(rootDir, { relativeAssets = false } = {}) {
     return publicProject(project, getUserMeta(user.id, `active_project_${project.kind}`), true);
   }
 
+  function previousModel(user, id) {
+    if (!loadProject(user, id)) return null;
+    const row = db.prepare("SELECT snapshot FROM previous_model WHERE project_id=?").get(id);
+    return row ? JSON.parse(row.snapshot) : null;
+  }
+
   function saveProject(user, payload) {
+    if (payload.replaceModel === true) {
+      return transaction(() => {
+        const current = loadProject(user, payload.id);
+        if (!current || current.updatedAt !== payload.expectedUpdatedAt) throw Error("项目已更改，请重新打开后再替换模型。");
+        db.prepare("INSERT OR REPLACE INTO previous_model(project_id,snapshot) VALUES (?,?)")
+          .run(payload.id, JSON.stringify(current));
+        return saveProject(user, { ...payload, replaceModel: false });
+      });
+    }
     assertEnabledForWrite(user);
     const id = String(payload.id || randomId());
     const kind = normalizeProjectKind(payload.kind);
@@ -224,6 +244,24 @@ function createProjectStore(rootDir, { relativeAssets = false } = {}) {
       throw error;
     }
     return { id, reference: `asset-ref:${id}`, mimeType };
+  }
+
+  async function saveAssetStream(user, stream, mimeType, projectId) {
+    assertEnabledForWrite(user);
+    const id = randomId();
+    const file = path.join(assetsDir, id + extensionForMime(mimeType));
+    const tmp = file + ".part";
+    await receiveFile(stream, tmp);
+    try {
+      await fs.promises.rename(tmp, file);
+      db.prepare("INSERT INTO project_assets (id, owner_user_id, project_id, file_path, mime_type, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, user.id, projectId || null, assetPathForStorage(file), mimeType, now());
+      return { id, reference: `asset-ref:${id}`, mimeType };
+    } catch (err) {
+      await fs.promises.unlink(tmp).catch(() => {});
+      await fs.promises.unlink(file).catch(() => {});
+      throw err;
+    }
   }
 
   function saveProjectModel(user, project, buffer) {
@@ -371,6 +409,8 @@ function createProjectStore(rootDir, { relativeAssets = false } = {}) {
     setActiveProjectId,
     saveAsset,
     saveAssetBytes,
+    saveAssetStream,
+    previousModel,
     saveProjectModel,
     saveProjectBundle,
     listProjectAssets,
@@ -479,3 +519,28 @@ function notFound(message) {
 }
 
 module.exports = { createProjectStore };
+
+// Stream to a unique sibling file. Keep the socket alive for a useful 4xx response.
+async function receiveFile(stream, filename, limit = 512 * 1024 * 1024) {
+  const tooLarge = () => Object.assign(Error('文件超过 512 MiB 上限。'), { status: 413 });
+  const expected = Number(stream.headers?.['content-length']);
+  if (expected > limit) throw tooLarge();
+  let size = 0;
+  const file = await fs.promises.open(filename, 'wx');
+  try {
+    try {
+      for await (const chunk of stream.iterator({ destroyOnReturn: false })) {
+        size += chunk.length;
+        if (size > limit) throw tooLarge();
+        await file.writeFile(chunk);
+      }
+      if (!size || (Number.isFinite(expected) && expected !== size)) throw Object.assign(Error('资源为空或传输不完整。'), { status: 400 });
+      await file.sync();
+    } finally { await file.close(); }
+    return size;
+  } catch (err) {
+    await fs.promises.unlink(filename).catch(() => {});
+    throw err;
+  }
+}
+module.exports.receiveFile = receiveFile;

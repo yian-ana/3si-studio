@@ -1,10 +1,10 @@
-﻿-- 3SI Studio · 3ds Max 插件（模型发送 + 实时视口联动，兼容 3ds Max 2020 - 2027）
--- 安装：放入 3ds Max 的 scripts\startup 目录（3SI「设置 → 建模软件插件」可一键安装），或直接拖入视口运行。
--- 按钮分类为 "3SI"。从旧版升级的用户，需要在「自定义用户界面」里重新拖一次工具栏按钮。
+﻿-- 3SI Studio · 3ds Max 插件（模型发送 + 手动视口同步 + 可选 AI 建模，兼容 3ds Max 2020 - 2027）
+-- 一键安装：2020–2024 使用 scripts\startup，2025–2027 通过 PackageContents.xml 提前注册菜单。
+-- 也可直接拖入视口运行。宏分类和标识保持不变。
 
 macroScript ThreeSI_SendToStudio
 category:"3SI"
-buttonText:"发送到 3SI"
+buttonText:"发送模型到 3SI"
 toolTip:"发送当前 3ds Max 场景到 3SI（支持 V-Ray / Corona / Physical / Standard 材质防发黑转换）"
 (
     fn jsonString value = (
@@ -484,13 +484,16 @@ toolTip:"发送当前 3ds Max 场景到 3SI（支持 V-Ray / Corona / Physical /
 )
 
 
--- ===================== 实时视口联动 =====================
--- 纯净极速同步：自动裁去安全框黑边、最高 4K 输出、常驻远程抓帧监听。
--- 面板只在点击「3SI → 实时视口联动」时打开；面板打开期间 3SI 才能远程抓取视口。
-
-global ThreeSI_LiveBridgeRollout
+-- 手动发送视口与 AI 建模是两个独立入口。默认不启动定时器、不读取连接配置。
 global ThreeSI_Live
-global ThreeSI_OpenLiveBridge
+global ThreeSI_ViewTransfer
+global ThreeSI_ViewTimer
+global ThreeSI_BgCmdTimer
+global ThreeSI_BgBusy = false
+global ThreeSI_PluginFile = getSourceFileName()
+global ThreeSI_LiveBridgeRollout
+try (destroyDialog ThreeSI_LiveBridgeRollout) catch ()
+try (dotNet.loadAssembly "System.Net.Http") catch ()
 
 struct ThreeSI_LiveBridgeImpl
 (
@@ -524,42 +527,15 @@ struct ThreeSI_LiveBridgeImpl
         local raw = fileClass.ReadAllText configPath utf8
         local portMatch = regexClass.Match raw "\"port\"\\s*:\\s*(\\d+)"
         local tokenMatch = regexClass.Match raw "\"token\"\\s*:\\s*\"([^\"]+)\""
-        if (not portMatch.Success) or (not tokenMatch.Success) do return undefined
-        local host = "127.0.0.1"
-        local port = portMatch.Groups.Item[1].Value
-        local token = tokenMatch.Groups.Item[1].Value
-        #("http://" + host + ":" + port, token)
-    ),
-
-    fn httpPostJson url token body = (
-        local client = dotNetObject "System.Net.WebClient"
-        client.Encoding = utf8
-        client.Headers.Add "Content-Type" "application/json; charset=utf-8"
-        client.Headers.Add "X-3SI-Bridge-Token" token
-        local response = ""
-        try (
-            response = client.UploadString url "POST" body
-        ) catch (
-            client.Dispose()
-            throw()
-        )
-        client.Dispose()
-        response
-    ),
-
-    fn httpGetJson url token = (
-        local client = dotNetObject "System.Net.WebClient"
-        client.Encoding = utf8
-        client.Headers.Add "X-3SI-Bridge-Token" token
-        local response = ""
-        try (
-            response = client.DownloadString url
-        ) catch (
-            client.Dispose()
-            throw()
-        )
-        client.Dispose()
-        response
+        local pidMatch = regexClass.Match raw "\"pid\"\\s*:\\s*(\\d+)"
+        if not (portMatch.Success and tokenMatch.Success and pidMatch.Success) do return undefined
+        local bridgePort = portMatch.Groups.Item[1].Value as integer
+        if bridgePort < 1 or bridgePort > 65535 do return undefined
+        -- 进程已退出时，即使异常退出留下了配置，也不要连接旧端口。
+        local ownerProcess = try ((dotNetClass "System.Diagnostics.Process").GetProcessById (pidMatch.Groups.Item[1].Value as integer)) catch (undefined)
+        if ownerProcess == undefined do return undefined
+        ownerProcess.Dispose()
+        #("http://127.0.0.1:" + (bridgePort as string), tokenMatch.Groups.Item[1].Value)
     ),
 
     fn computeSafeCropRect w h = (
@@ -585,8 +561,9 @@ struct ThreeSI_LiveBridgeImpl
         local dib = gw.getViewportDib()
         if dib == undefined do throw "无法截取当前 3ds Max 视口画面。"
         local tempDir = pathClass.GetTempPath()
-        local rawPng = tempDir + "threesi_vp_raw.png"
-        local outFile = tempDir + "threesi_vp_out.jpg"
+        local captureId = ((dotNetClass "System.Guid").NewGuid()).ToString "N"
+        local rawPng = tempDir + "threesi_vp_" + captureId + ".png"
+        local outFile = tempDir + "threesi_vp_" + captureId + ".jpg"
         local srcBmp = undefined
         local croppedBmp = undefined
         local scaledBmp = undefined
@@ -597,6 +574,7 @@ struct ThreeSI_LiveBridgeImpl
             dib.filename = rawPng
             save dib
             close dib
+            dib = undefined
     
             srcBmp = dotNetObject "System.Drawing.Bitmap" rawPng
             local w = srcBmp.Width
@@ -632,6 +610,7 @@ struct ThreeSI_LiveBridgeImpl
             local bytes = fileClass.ReadAllBytes outFile
             b64 = convertClass.ToBase64String bytes
         ) catch (
+            if dib != undefined do try (close dib) catch ()
             if scaledBmp != undefined do scaledBmp.Dispose()
             if croppedBmp != undefined do croppedBmp.Dispose()
             if srcBmp != undefined do srcBmp.Dispose()
@@ -665,18 +644,7 @@ struct ThreeSI_LiveBridgeImpl
         "}"
     ),
 
-    fn viewportSignature = (
-        local tm = viewport.getTM()
-        local fov = try (viewport.getFOV()) catch (45.0)
-        local vpIdx = viewport.activeViewport
-        (vpIdx as string) + "|" + (fov as string) + "|" + (tm.row1 as string) + "|" + (tm.row2 as string) + "|" + (tm.row3 as string) + "|" + (tm.row4 as string) + "|" + (objects.count as string)
-    ),
-
-    fn pushCurrentViewport = (
-        local cfg = readBridgeConfig()
-        if cfg == undefined do throw "未检测到运行中的 3SI Studio，请先打开 3SI Studio。"
-        local baseUrl = cfg[1]
-        local token = cfg[2]
+    fn viewportPayload = (
         local captured = captureViewportBase64 maxEdge:3840
         local dataUrl = captured[1]
         local w = captured[2]
@@ -689,19 +657,14 @@ struct ThreeSI_LiveBridgeImpl
             "\"version\":" + (jsonQuote ("3ds Max " + maxVer)) + "," + \
             "\"sceneName\":" + (jsonQuote sceneName) + "," + \
             "\"sourcePath\":" + (jsonQuote sourcePath) + "," + \
-            "\"capabilities\":[\"live-viewport\",\"scene-info\",\"run-script\"]," + \
+            "\"capabilities\":[\"manual-viewport\"]," + \
             "\"camera\":" + (getCameraJson w h) + "," + \
             "\"image\":" + (jsonQuote dataUrl) + \
         "}"
-        httpPostJson (baseUrl + "/v1/dcc/viewport") token payload
+        payload
     ),
 
-    fn pollAndRunCommand = (
-        local cfg = readBridgeConfig()
-        if cfg == undefined do return false
-        local baseUrl = cfg[1]
-        local token = cfg[2]
-        local resp = httpGetJson (baseUrl + "/v1/dcc/commands/next?provider=3ds-max") token
+    fn handleCommand resp = (
         local idMatch = regexClass.Match resp "\"id\"\\s*:\\s*\"([a-f0-9-]{36})\""
         local actionMatch = regexClass.Match resp "\"action\"\\s*:\\s*\"([^\"]+)\""
         if (not idMatch.Success) or (not actionMatch.Success) do return false
@@ -710,10 +673,6 @@ struct ThreeSI_LiveBridgeImpl
         local resultJson = "{\"ok\":true,\"data\":null}"
         try (
             case action of (
-                "capture_viewport": (
-                    pushCurrentViewport()
-                    resultJson = "{\"ok\":true,\"data\":{\"synced\":true}}"
-                )
                 "get_scene_info": (
                     local items = ""
                     local count = amin objects.count 100
@@ -761,133 +720,271 @@ struct ThreeSI_LiveBridgeImpl
         ) catch (
             resultJson = "{\"ok\":false,\"error\":" + (jsonQuote (getCurrentException())) + "}"
         )
-        try (httpPostJson (baseUrl + "/v1/dcc/commands/" + cmdId + "/result") token resultJson) catch ()
-        true
+        #("/v1/dcc/commands/" + cmdId + "/result", resultJson)
+    ),
+
+    -- HttpClient 只负责网络传输。Max 场景、控件、脚本都留在界面定时器内操作。
+    client = undefined,
+    endpoint = "",
+    sessionToken = "",
+    job = undefined,
+    jobKind = #idle,
+    postContent = undefined,
+    sessionId = ((dotNetClass "System.Guid").NewGuid()).ToString "D",
+    clock = (dotNetClass "System.Diagnostics.Stopwatch").StartNew(),
+    nextPoll = 0,
+    retryAt = 0,
+    retryDelay = 1000,
+
+    fn releaseRequest = (
+        if postContent != undefined do postContent.Dispose()
+        postContent = undefined
+        job = undefined
+        jobKind = #idle
+    ),
+
+    fn disconnect = (
+        if client != undefined do client.Dispose()
+        client = undefined
+        releaseRequest()
+    ),
+
+    fn connectClient = (
+        if client == undefined do (
+            local handler = dotNetObject "System.Net.Http.HttpClientHandler"
+            handler.UseProxy = false
+            handler.AllowAutoRedirect = false
+            client = dotNetObject "System.Net.Http.HttpClient" handler
+            client.Timeout = (dotNetClass "System.TimeSpan").FromSeconds 3.0
+            client.DefaultRequestHeaders.Add "X-3SI-Bridge-Token" sessionToken
+        )
+    ),
+
+    fn startPost route body kind = (
+        postContent = dotNetObject "System.Net.Http.StringContent" body utf8 "application/json"
+        jobKind = kind
+        job = client.PostAsync (endpoint + route) postContent
+    ),
+
+    fn finishRequest = (
+        -- 调用方已检查 IsCompleted。切勿在任务完成前读取 Result 或调用 Wait。
+        if job.IsCanceled do throw "连接超时"
+        if job.IsFaulted do (
+            local failure = job.Exception
+            throw "无法连接 3SI"
+        )
+        if jobKind == #poll then (
+            local resp = job.Result
+            releaseRequest()
+            local reply = handleCommand resp
+            if reply != false do startPost reply[1] reply[2] #reply
+        ) else (
+            local response = job.Result
+            local succeeded = response.IsSuccessStatusCode
+            response.Dispose()
+            if not succeeded do throw "3SI 未接收数据"
+            releaseRequest()
+        )
+        retryDelay = 1000
+    ),
+
+    fn pump = (
+        if job != undefined and not job.IsCompleted do return ()
+        local cfg = readBridgeConfig()
+        if cfg == undefined do (
+            disconnect()
+            endpoint = ""
+            sessionToken = ""
+            return ()
+        )
+        -- 丢弃旧会话返回的命令。新进程无需等待上一轮的退避时间。
+        if endpoint != cfg[1] or sessionToken != cfg[2] do (
+            disconnect()
+            endpoint = cfg[1]
+            sessionToken = cfg[2]
+            nextPoll = 0
+            retryAt = 0
+            retryDelay = 1000
+        )
+        local nowMs = clock.Elapsed.TotalMilliseconds
+        if nowMs < retryAt do return ()
+        connectClient()
+        if job != undefined do finishRequest()
+        if job != undefined do return ()
+
+        if nowMs >= nextPoll do (
+            nextPoll = nowMs + 800
+            jobKind = #poll
+            job = client.GetStringAsync (endpoint + "/v1/dcc/commands/next?provider=3ds-max&session=" + sessionId)
+        )
+    ),
+
+    fn failed msg = (
+        disconnect()
+        retryAt = clock.Elapsed.TotalMilliseconds + retryDelay
+        retryDelay = amin 16000 (retryDelay * 2)
+        if retryDelay == 2000 do format "3SI: AI 建模连接失败，稍后重试 %\n" msg
     )
 )
 
-ThreeSI_Live = ThreeSI_LiveBridgeImpl()
-
--- 后台常驻静默监听定时器：随 3ds Max 启动自动连线 3SI（无需手动打开实时联动面板，空白场景也可直接建模）
-global ThreeSI_BgCmdTimer
-global ThreeSI_BgBusy = false
-
-fn ThreeSI_BgPollTick sender args = (
-    if ThreeSI_BgBusy do return ()
-    if (try (ThreeSI_LiveBridgeRollout != undefined and ThreeSI_LiveBridgeRollout.open) catch (false)) do return ()
-    ThreeSI_BgBusy = true
-    try (
-        ThreeSI_Live.pollAndRunCommand()
-    ) catch ()
-    ThreeSI_BgBusy = false
+-- 只在点“同步当前视口”时截取一次，异步发送后立刻释放，不排队重发。
+fn ThreeSI_EndTransfer = (
+    if ThreeSI_ViewTimer != undefined do (
+        ThreeSI_ViewTimer.Stop()
+        ThreeSI_ViewTimer.Dispose()
+        ThreeSI_ViewTimer = undefined
+    )
+    if ThreeSI_ViewTransfer != undefined do ThreeSI_ViewTransfer.disconnect()
+    ThreeSI_ViewTransfer = undefined
 )
 
-try (
+fn ThreeSI_ViewTick sender args = (
+    if ThreeSI_ViewTransfer == undefined or not ThreeSI_ViewTransfer.job.IsCompleted do return ()
+    local err = undefined
+    try (ThreeSI_ViewTransfer.finishRequest()) catch (err = getCurrentException())
+    ThreeSI_EndTransfer()
+    if err == undefined then (
+        try (displayTempPrompt "已同步当前视口到 3SI" 2500) catch (format "3SI: 视口已同步。\n")
+    ) else messageBox (err as string) title:"3SI · 视口同步失败"
+)
+
+fn ThreeSI_SendViewport = (
+    if ThreeSI_ViewTransfer != undefined do return false
+    try (
+        ThreeSI_ViewTransfer = ThreeSI_LiveBridgeImpl()
+        local cfg = ThreeSI_ViewTransfer.readBridgeConfig()
+        if cfg == undefined do throw "请先打开 3SI Studio，再同步当前视口。"
+        ThreeSI_ViewTransfer.endpoint = cfg[1]
+        ThreeSI_ViewTransfer.sessionToken = cfg[2]
+        ThreeSI_ViewTransfer.connectClient()
+        ThreeSI_ViewTransfer.startPost "/v1/dcc/viewport" (ThreeSI_ViewTransfer.viewportPayload()) #sync
+        ThreeSI_ViewTimer = dotNetObject "System.Windows.Forms.Timer"
+        ThreeSI_ViewTimer.Interval = 100
+        dotNet.addEventHandler ThreeSI_ViewTimer "Tick" ThreeSI_ViewTick
+        ThreeSI_ViewTimer.Start()
+    ) catch (
+        local err = getCurrentException()
+        ThreeSI_EndTransfer()
+        messageBox (err as string) title:"3SI · 视口同步失败"
+    )
+)
+
+fn ThreeSI_StopBridge = (
     if ThreeSI_BgCmdTimer != undefined do (
         ThreeSI_BgCmdTimer.Stop()
         ThreeSI_BgCmdTimer.Dispose()
+        ThreeSI_BgCmdTimer = undefined
     )
-) catch ()
-try (
-    ThreeSI_BgCmdTimer = dotNetObject "System.Windows.Forms.Timer"
-    ThreeSI_BgCmdTimer.Interval = 900
-    dotNet.addEventHandler ThreeSI_BgCmdTimer "Tick" ThreeSI_BgPollTick
-    ThreeSI_BgCmdTimer.Start()
-) catch ()
+    try (ThreeSI_Live.disconnect()) catch ()
+    ThreeSI_Live = undefined
+)
 
-try (destroyDialog ThreeSI_LiveBridgeRollout) catch ()
-
-rollout ThreeSI_LiveBridgeRollout "3SI 实时视口联动" width:240 height:158 (
-    label lblStatus "状态：就绪（自动去黑边，最高 4K）" pos:[12,12] width:216 height:18 align:#left
-    button btnSyncNow "同步当前视口到 3SI" pos:[12,38] width:216 height:32
-    checkbutton chkAutoSync "开启实时跟随（自动同步镜头）" pos:[12,78] width:216 height:30
-    label lblHint "提示：材质绑定直接在 3SI 视口打 ①②③ 编号即可" pos:[12,118] width:216 height:30 align:#left
-    timer tmrSync interval:600 active:false
-    timer tmrCmd interval:700 active:true
-
-    local lastSig = ""
-    local busy = false
-
-    fn doSync manual:false = (
-        if busy do return false
-        busy = true
-        try (
-            ThreeSI_Live.pushCurrentViewport()
-            lastSig = ThreeSI_Live.viewportSignature()
-            lblStatus.text = "状态：已同步 " + localTime
-        ) catch (
-            local err = (getCurrentException()) as string
-            lblStatus.text = "状态：失败 - " + (if err.count > 24 then (substring err 1 24) else err)
-            if manual do messageBox err title:"3SI 实时视口联动"
-        )
-        busy = false
-    )
-
-    on btnSyncNow pressed do (
-        doSync manual:true
-    )
-
-    on chkAutoSync changed state do (
-        tmrSync.active = state
-        if state then (
-            chkAutoSync.text = "实时跟随运行中（点击暂停）"
-            lastSig = ""
-            doSync manual:false
+fn ThreeSI_BgPollTick sender args = (
+    if ThreeSI_BgBusy or ThreeSI_BgCmdTimer == undefined do return ()
+    ThreeSI_BgBusy = true
+    try (
+        if ThreeSI_PluginFile != undefined and ThreeSI_PluginFile != "" and not (ThreeSI_Live.fileClass.Exists ThreeSI_PluginFile) then (
+            ThreeSI_StopBridge()
         ) else (
-            chkAutoSync.text = "开启实时跟随（自动同步镜头）"
-            lblStatus.text = "状态：已暂停自动跟随（仍可远程抓图）"
+            ThreeSI_Live.pump()
+            sender.Interval = if ThreeSI_Live.job != undefined then 100 else 800
         )
+    ) catch (
+        local msg = getCurrentException()
+        sender.Interval = 800
+        ThreeSI_Live.failed msg
     )
+    ThreeSI_BgBusy = false
+)
 
-    on tmrSync tick do (
-        if busy do return ()
-        local sig = ThreeSI_Live.viewportSignature()
-        if sig != lastSig do (
-            doSync manual:false
-        )
-    )
-
-    on tmrCmd tick do (
-        if busy do return ()
-        busy = true
-        try (
-            local ran = ThreeSI_Live.pollAndRunCommand()
-            if ran do lblStatus.text = "状态：已响应 3SI 指令 " + localTime
-        ) catch ()
-        busy = false
+fn ThreeSI_ToggleModeling = (
+    if ThreeSI_BgCmdTimer != undefined then (
+        ThreeSI_StopBridge()
+        messageBox "已关闭 AI 建模连接。" title:"3SI"
+    ) else (
+        ThreeSI_Live = ThreeSI_LiveBridgeImpl()
+        ThreeSI_BgCmdTimer = dotNetObject "System.Windows.Forms.Timer"
+        ThreeSI_BgCmdTimer.Interval = 800
+        dotNet.addEventHandler ThreeSI_BgCmdTimer "Tick" ThreeSI_BgPollTick
+        ThreeSI_BgCmdTimer.Start()
+        messageBox "本次会话允许 3SI 读取场景信息并执行建模指令。再次点击可关闭。视口画面仍需手动同步。" title:"3SI · 已开启 AI 建模连接"
     )
 )
 
-fn ThreeSI_OpenLiveBridge = (
-    try (destroyDialog ThreeSI_LiveBridgeRollout) catch ()
-    createDialog ThreeSI_LiveBridgeRollout style:#(#style_titlebar, #style_sysmenu, #style_toolwindow)
-)
+-- 重新加载脚本时也关闭上一版残留的轮询。
+ThreeSI_StopBridge()
+ThreeSI_EndTransfer()
 
 macroScript ThreeSI_LiveViewport
 category:"3SI"
-buttonText:"实时视口联动"
-toolTip:"打开 3SI 实时视口联动面板（不导 GLB，材质不发黑）"
+buttonText:"同步当前视口"
+toolTip:"只发送当前视口画面到 3SI，不导出模型"
 (
-    on execute do ThreeSI_OpenLiveBridge()
+    on execute do ThreeSI_SendViewport()
 )
 
--- 顶部菜单「3SI」：发送到 3SI + 实时视口联动
--- 菜单上下文编号每次调整菜单内容时都要换新，3ds Max 才会重建菜单。
-if menuMan.registerMenuContext 0x3519a188 do (
-    local mainMenu = menuMan.getMainMenuBar()
-    -- 先移除之前创建的「3SI」菜单，避免顶部出现两个「3SI」
-    for i = mainMenu.numItems() to 1 by -1 do (
-        local item = mainMenu.getItem i
-        if item.getTitle() == "3SI" do mainMenu.removeItem item
+macroScript ThreeSI_AIModeling
+category:"3SI"
+buttonText:"AI 建模连接"
+toolTip:"开启或关闭 3SI 的 AI 建模指令，本次会话有效"
+(
+    on isChecked return (ThreeSI_BgCmdTimer != undefined)
+    on execute do ThreeSI_ToggleModeling()
+)
+
+-- 2025+ CUI：宏表要求「宏名`分类」。各 ID 固定，用户改名或移动后仍可识别。
+global ThreeSI_MenuId = "f2d69cf1-f770-4e8d-bcb2-765aace9889f"
+global ThreeSI_SendId = "7e5a04d6-28f4-4725-84dd-cf0b414d130a"
+global ThreeSI_LiveId = "bbcb04df-35cc-47e0-8cbd-407640544041"
+global ThreeSI_AIId = "89da197e-a174-4dc8-8d31-c81e773c81b1"
+
+fn ThreeSI_RegisterMenus = (
+    local mgr = callbacks.notificationParam()
+    local sub = mgr.GetMenuById ThreeSI_MenuId
+    if sub == undefined do sub = mgr.mainMenuBar.CreateSubMenu ThreeSI_MenuId "3SI"
+    if (mgr.GetMenuItemById ThreeSI_SendId) == undefined do (
+        sub.CreateAction ThreeSI_SendId 647394 "ThreeSI_SendToStudio`3SI" title:"发送模型到 3SI"
     )
-    for attempt = 1 to 10 do (
-        local oldMenu = menuMan.findMenu "3SI"
-        if oldMenu == undefined do exit
-        menuMan.unRegisterMenu oldMenu
+    if (mgr.GetMenuItemById ThreeSI_LiveId) == undefined do (
+        sub.CreateAction ThreeSI_LiveId 647394 "ThreeSI_LiveViewport`3SI" title:"同步当前视口"
     )
-    local threesiMenu = menuMan.createMenu "3SI"
-    threesiMenu.addItem (menuMan.createActionItem "ThreeSI_SendToStudio" "3SI") -1
-    threesiMenu.addItem (menuMan.createActionItem "ThreeSI_LiveViewport" "3SI") -1
-    mainMenu.addItem (menuMan.createSubMenuItem "3SI" threesiMenu) (mainMenu.numItems() - 1)
-    menuMan.updateMenuBar()
+    if (mgr.GetMenuItemById ThreeSI_AIId) == undefined do (
+        sub.CreateAction ThreeSI_AIId 647394 "ThreeSI_AIModeling`3SI" title:"AI 建模连接"
+    )
+)
+
+fn ThreeSI_InstallLegacyMenu = (
+    if menuMan.registerMenuContext 0x3519a189 do (
+        -- 升级旧版时只给已注册的插件菜单增加开关，不删用户项目。
+        local existing = menuMan.findMenu "3SI"
+        if existing != undefined do (
+            existing.addItem (menuMan.createActionItem "ThreeSI_AIModeling" "3SI") -1
+            menuMan.updateMenuBar()
+            return true
+        )
+        local mainMenu = menuMan.getMainMenuBar()
+        local threesiMenu = menuMan.createMenu "3SI"
+        threesiMenu.addItem (menuMan.createActionItem "ThreeSI_SendToStudio" "3SI") -1
+        threesiMenu.addItem (menuMan.createActionItem "ThreeSI_LiveViewport" "3SI") -1
+        threesiMenu.addItem (menuMan.createActionItem "ThreeSI_AIModeling" "3SI") -1
+        mainMenu.addItem (menuMan.createSubMenuItem "3SI" threesiMenu) (mainMenu.numItems() - 1)
+        menuMan.updateMenuBar()
+    )
+)
+
+callbacks.removeScripts id:#ThreeSI_StudioBridge
+callbacks.addScript #preSystemShutdown "ThreeSI_StopBridge(); ThreeSI_EndTransfer()" id:#ThreeSI_StudioBridge
+if (maxVersion())[1] >= 27000 then (
+    callbacks.addScript #cuiRegisterMenus ThreeSI_RegisterMenus id:#ThreeSI_StudioBridge
+    if (getMaxscriptStartupState #startupScriptsLoading) or (getMaxscriptStartupState #startupScriptsLoaded) then (
+        -- 手动运行或单文件旧安装位置才可能错过注册事件，仅在缺入口时重载当前配置。
+        try (
+            local mgr = maxOps.GetICuiMenuMgr()
+            if (mgr.GetMenuById ThreeSI_MenuId) == undefined or (mgr.GetMenuItemById ThreeSI_SendId) == undefined or (mgr.GetMenuItemById ThreeSI_LiveId) == undefined or (mgr.GetMenuItemById ThreeSI_AIId) == undefined do (
+                if not (mgr.LoadConfiguration (mgr.GetCurrentConfiguration())) do format "3SI: 请重新加载当前菜单配置。\n"
+            )
+        ) catch (format "3SI: 菜单加载失败 %\n" (getCurrentException()))
+    )
+) else (
+    ThreeSI_InstallLegacyMenu()
 )

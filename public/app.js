@@ -185,6 +185,10 @@ imagePreviewDialog.innerHTML = `
     <div class="image-preview-head">
       <strong class="image-preview-title">图片预览<span class="image-preview-meta"></span></strong>
       <div>
+        <button class="ghost-small" data-preview-action="out" aria-label="缩小">−</button>
+        <button class="ghost-small" data-preview-action="fit" title="适应窗口">100%</button>
+        <button class="ghost-small" data-preview-action="in" aria-label="放大">+</button>
+        <button class="ghost-small" data-preview-action="copy">复制图片</button>
         <button class="ghost-small" data-preview-action="save">保存图片</button>
         <button class="icon-button" data-preview-action="close" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
@@ -192,7 +196,7 @@ imagePreviewDialog.innerHTML = `
       </div>
     </div>
     <div class="image-preview-stage">
-      <img alt="图片预览">
+      <img alt="图片预览" draggable="false">
     </div>
   </div>
 `;
@@ -2072,7 +2076,7 @@ function commitCustomSelectOption(customSelect, optionButton) {
 
 function renderTransforms() {
   const { x, y, zoom } = state.view;
-  const transform = `translate3d(${x}px, ${y}px, 0) scale(${zoom})`;
+  const transform = `translate(${x}px, ${y}px) scale(${zoom})`;
   world.style.transform = transform;
   edgeLayer.style.transform = transform;
   zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
@@ -2626,7 +2630,7 @@ function renderNodeBody(node) {
       ${(isFloorplan || connectedImages > 0) ? `<div class="node-indicators"><span class="indicator ${connectedImages >= (isFloorplan ? 2 : 1) ? "ready" : ""}">已连图片 ${connectedImages}${isFloorplan ? "/2" : ""}</span></div>` : ""}
       ${reasoningPanel}
       <textarea data-field="output" placeholder="${escapeHtml(placeholder)}">${escapeHtml(node.data.output || "")}</textarea>
-      <button class="node-button" data-node-action="run-llm"${paidDisabledAttr("text_polish")}>${isFloorplan ? "分析并生成 JSON" : "生成文本"}</button>
+      <button class="node-button" data-node-action="run-llm"${desktopCanvas && !chatModelAvailable(node.data.model) ? " disabled" : paidDisabledAttr("text_polish")}>${isFloorplan ? "分析并生成 JSON" : "生成文本"}</button>
       ${priceHint("text_polish")}
     `;
   }
@@ -2635,7 +2639,9 @@ function renderNodeBody(node) {
     const prompts = incomingNodes(node.id, ["text", "llmConfig"]).length;
     const refNodes = incomingNodes(node.id, ["image"]);
     const refs = refNodes.length;
-    const op = refs ? "edit" : "generate";
+    const op = refs || node.data.imageMode === "edit" ? "edit" : "generate";
+    const ready = (!desktopCanvas || desktopServiceOption(op, node.data.model))
+      && (op !== "edit" || refs > 0) && refNodes.every(n => typeof n.data.url === "string" && n.data.url);
     const model = normalizeModelValue("image", node.data.model) || getDefaultModel("image");
     const caps = desktopCanvas ? desktopModelCapabilities(op, node.data.model) : null;
     const qualityChoices = caps?.resolutions?.length ? caps.resolutions : ["1K", "2K"];
@@ -2644,7 +2650,7 @@ function renderNodeBody(node) {
     const estPts = desktopCanvas ? desktopEstimatedPoints(op, node.data.model, { quality: currentQuality }) : 0;
     const ptsTag = estPts > 0 ? ` · ${estPts} 积分` : "";
     return `
-      <div class="node-row"><span>模型</span><select data-field="model">${canvasImageModelOptions(node, refs > 0)}</select></div>
+      <div class="node-row"><span>模型</span><select data-field="model">${canvasImageModelOptions(node, op === "edit")}</select></div>
       <div class="node-row"><span>画质</span><select data-field="quality">${options(qualityChoices, currentQuality)}</select></div>
       <div class="node-row"><span>尺寸</span><select data-field="size">${desktopCanvas
         ? desktopImageSizeOptions(node, op)
@@ -2652,12 +2658,12 @@ function renderNodeBody(node) {
       <div class="node-indicators">
         <span class="indicator ${prompts ? "ready" : ""}">提示词 ${prompts || "-"}</span>
         <span class="indicator ${refs ? "ready" : ""}">参考图 ${refs || "-"}</span>
-        <span class="indicator ${refs ? "ready" : ""}">已连接参考图：${refs}/${maxRefs}</span>
+        <span class="indicator ${refs ? "ready" : ""}">${op === "edit" && !refs ? "请连接参考图" : `已连接参考图：${refs}/${maxRefs}`}</span>
       </div>
       ${renderReferenceThumbs(refNodes)}
       <div class="node-split">
-        <button class="node-button" data-node-action="generate-image"${paidDisabledAttr("image_generation")}>生成图片${ptsTag}</button>
-        <button class="node-secondary-button" data-node-action="replace-image"${paidDisabledAttr("image_generation")}>重新生成${ptsTag}</button>
+        <button class="node-button" data-node-action="generate-image"${ready ? paidDisabledAttr("image_generation") : " disabled"}>生成图片${ptsTag}</button>
+        <button class="node-secondary-button" data-node-action="replace-image"${ready ? paidDisabledAttr("image_generation") : " disabled"}>重新生成${ptsTag}</button>
       </div>
       ${priceHint("image_generation")}
     `;
@@ -2695,7 +2701,7 @@ function renderNodeBody(node) {
       <textarea class="fp-prompt-box" data-field="prompt" placeholder="点击上方「① 分析生成提示词」后，可在此检查或微调再出图…">${escapeHtml(node.data.prompt || "")}</textarea>
       <div class="node-row"><span>生图模型</span><select data-field="model">${canvasImageModelOptions(node, true)}</select></div>
       <div class="node-row"><span>画质</span><select data-field="quality">${options(qualityChoices, currentQuality)}</select></div>
-      <button class="node-button" data-node-action="fp-generate"${generating ? " disabled" : ""}${paidDisabledAttr("image_generation")}>${generating ? "生成中..." : `② 生成彩平图${ptsTag}`}</button>
+      <button class="node-button" data-node-action="fp-generate"${generating || (desktopCanvas && !desktopServiceOption("edit", node.data.model)) ? " disabled" : ""}${paidDisabledAttr("image_generation")}>${generating ? "生成中..." : `② 生成彩平图${ptsTag}`}</button>
       ${node.data.statusText ? `<div class="fp-status-line">${escapeHtml(node.data.statusText)}</div>` : ""}
     `;
   }
@@ -2716,6 +2722,7 @@ function renderNodeBody(node) {
     const firstFrame = imageNodes.length;
     const refVideo = incomingNodes(node.id, ["video"]).length;
     const opt = desktopCanvas ? desktopServiceOption("video", node.data.model) : null;
+    const available = !desktopCanvas || (opt && videoChoiceAllowed(opt, isOmni));
     const protocol = opt?.protocol;
     const caps = desktopCanvas ? desktopModelCapabilities("video", node.data.model) : null;
     const supportsTail = caps ? Boolean(caps.supportsLastFrame) : supportsVideoTail(protocol);
@@ -2727,10 +2734,16 @@ function renderNodeBody(node) {
     const currentRes = resList.includes(String(node.data.resolution || "").toLowerCase())
       ? String(node.data.resolution).toLowerCase()
       : (caps?.defaultResolution || resList[0]);
-    const durations = (caps?.durations?.length ? caps.durations : (protocol === "magi" ? Array.from({ length: 27 }, (_, i) => i + 4) : [5, 8, 10])).map(String);
-    const currentDuration = durations.includes(String(node.data.duration)) ? String(node.data.duration) : String(caps?.defaultDuration || durations[0]);
-    const estVideoPts = desktopCanvas ? desktopEstimatedPoints("video", node.data.model, { duration: Number(currentDuration) }) : 0;
-    const videoPtsTag = estVideoPts > 0 ? ` · ${estVideoPts} 积分` : "";
+    const durations = videoDurations(caps, protocol, isOmni && refVideo).map(String);
+    const currentDuration = durations.includes(String(node.data.duration)) ? String(node.data.duration) : durations.includes(String(caps?.defaultDuration)) ? String(caps.defaultDuration) : durations[0];
+    const followsSource = caps?.isUpscale || (caps?.videoEdit && refVideo && isOmni);
+    const estVideoPts = followsSource
+      ? (caps?.isUpscale && !caps?.quoteRequired && desktopCanvas ? desktopEstimatedPoints("video", node.data.model, { duration: Number(currentDuration) || 5 }) : 0)
+      : caps?.quoteRequired
+        ? videoPointPreview(caps, currentRes, Number(currentDuration), !!refVideo)
+        : desktopCanvas ? desktopEstimatedPoints("video", node.data.model, { duration: Number(currentDuration) }) : 0;
+    const videoPtsTag = estVideoPts > 0 ? " · " + (caps?.quoteRequired ? "约 " : "") + estVideoPts + " 积分" : "";
+    const actionLabel = !available ? "请选择适用模型" : caps?.quoteRequired ? "获取报价" : "生成视频";
     const indicatorsHtml = isOmni
       ? `
         <span class="indicator ${prompt ? "ready" : ""}">提示词 ${prompt ? "✓" : "可选"}</span>
@@ -2744,13 +2757,13 @@ function renderNodeBody(node) {
       `;
     return `
       <div class="node-row"><span>模式</span><select data-field="videoMode">${optionPairs([["first_last_frame", "首尾帧"], ["omni_reference", "全能参考"]], videoMode)}</select></div>
-      <div class="node-row"><span>模型</span><select data-field="model">${modelOptions("video", node.data.model)}</select></div>
+      <div class="node-row"><span>模型</span><select data-field="model">${desktopCanvas ? desktopModelOptions("video", node.data.model, isOmni) : modelOptions("video", node.data.model)}</select></div>
       <div class="node-row"><span>比例</span>${ratioList.length === 1 && ratioList[0] === "auto" ? `<span>${autoRatioLabel}</span>` : `<select data-field="ratio">${ratioOptions}</select>`}</div>
       <div class="node-row"><span>分辨率</span>${resList.length === 1 ? `<span>${escapeHtml(resList[0].toUpperCase())}</span>` : `<select data-field="resolution">${optionPairs(resList.map(r => [r, r.toUpperCase()]), currentRes)}</select>`}</div>
-      <div class="node-row"><span>时长</span><select data-field="duration">${options(durations, currentDuration)}</select></div>
+      ${followsSource ? `<div class="node-row"><span>时长</span>${caps.videoEdit ? "编辑原视频 · 限 4/6/8/10 秒" : (!caps.quoteRequired ? "跟随源视频 · 限 30 秒内" : "跟随源视频")}</div>` : `<div class="node-row"><span>时长</span>${!available || !durations.length ? '<span>—</span>' : `<label class="duration-slider"><input type="range" aria-label="视频时长" data-field="duration" data-seconds="${durations.join(",")}" min="0" max="${durations.length - 1}" value="${Math.max(0, durations.indexOf(currentDuration))}"${durations.length === 1 ? " disabled" : ""}><output>${currentDuration}s</output></label>`}</div>`}
       <div class="node-indicators">${indicatorsHtml}</div>
       ${isOmni && imageNodes.length ? renderReferenceThumbs(imageNodes.slice(0, 4)) : ""}
-      <button class="node-button" data-node-action="generate-video"${paidDisabledAttr("video_generation")}>生成视频${videoPtsTag}</button>
+      <button class="node-button" data-node-action="generate-video"${available ? paidDisabledAttr("video_generation") : " disabled"}>${actionLabel}${available ? videoPtsTag : ""}</button>
       ${priceHint("video_generation")}
     `;
   }
@@ -2910,6 +2923,9 @@ function renderImageActionBar() {
       <button type="button" class="image-action-button" data-node-action="preview-image" title="全屏" aria-label="全屏">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       </button>
+      <button type="button" class="image-action-button" data-node-action="copy-image" title="复制图片" aria-label="复制图片">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>
+      </button>
       <button type="button" class="image-action-button" data-node-action="edit-image" title="编辑图片" aria-label="编辑图片">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
       </button>
@@ -3025,7 +3041,10 @@ async function resolveVideoForApi(source) {
   if (source.startsWith("/api/project-assets/") || source.startsWith("blob:")) {
     const reply = await fetch(source);
     if (!reply.ok) throw new Error("无法读取参考视频。");
-    return blobToDataUrl(await reply.blob());
+    const blob = await reply.blob();
+    if (!/^video\/(mp4|webm)$/i.test(blob.type)) throw new Error("参考视频仅支持 MP4 或 WebM，请先转码。");
+    if (blob.size * 4 / 3 >= 64_000_000) throw new Error("参考视频过大，请压缩至 45 MiB 以下，连接图片时还需预留空间。");
+    return blobToDataUrl(blob);
   }
   return "";
 }
@@ -3179,8 +3198,31 @@ function updateNode(id, patch) {
   render();
 }
 
-function addNode(type, position = getViewportCenter(), data = {}) {
+function nextNodePosition(type) {
+  const { width, height } = nodeSizes[type];
+  const center = getViewportCenter();
+  const columns = Math.max(1, Math.floor((viewport.clientWidth - 128) / state.view.zoom / (width + 32)));
+  const start = Math.floor((columns - 1) / 2);
+  const boxes = state.nodes.map(n => ({ ...n.position, ...getRenderedNodeSize(n) }));
+  for (let row = 0; row <= boxes.length + 2; row++) {
+    for (let i = 0; i < columns; i++) {
+      const x = Math.round(center.x - width / 2 + (((start + i) % columns) - (columns - 1) / 2) * (width + 32));
+      const y = Math.round(center.y - height / 2 + row * (Math.max(height, 360) + 56));
+      if (!boxes.some(b => x < b.x + b.width + 16 && x + width + 16 > b.x
+        && y < b.y + Math.max(b.height, 360) + 16 && y + Math.max(height, 360) + 16 > b.y)) return { x, y };
+    }
+  }
+  return center;
+}
+
+function addNode(type, position, data = {}) {
   commitHistory();
+  if (!position) {
+    position = nextNodePosition(type);
+    if (position.y * state.view.zoom + state.view.y > viewport.clientHeight - 120) {
+      state.view.y = viewport.clientHeight / 2 - (position.y + nodeSizes[type].height / 2) * state.view.zoom;
+    }
+  }
   const defaults = {
     text: { label: "文本节点", content: "" },
     llmConfig: { label: "LLM 文本生成", model: getDefaultModel("chat") },
@@ -3402,7 +3444,7 @@ async function polishWithApi(text, model = getDefaultModel("chat")) {
 }
 
 async function polishResultWithApi(text, model = getDefaultModel("chat"), extra = {}) {
-  if (desktopCanvas) return desktopCanvasRequest("polish", "chat", { text, ...extra });
+  if (desktopCanvas) return desktopCanvasRequest("polish", "chat", { text, ...extra, ...(model ? { textModel: model } : {}) });
   const data = await apiFetch("/api/chat/polish", {
     method: "POST",
     body: JSON.stringify({
@@ -3596,10 +3638,46 @@ function videoRatio(protocol, storedRatio) {
   return ["16:9", "9:16", "1:1"].includes(storedRatio) ? storedRatio : "16:9";
 }
 
-function videoDuration(protocol, storedDuration) {
-  const duration = Number(storedDuration);
-  const valid = protocol === "magi" ? Number.isInteger(duration) && duration >= 4 && duration <= 30 : [5, 8, 10].includes(duration);
-  return valid ? duration : 5;
+function videoDurations(caps, protocol, reference) {
+  const defaults = protocol === "magi" ? Array.from({ length: 27 }, (_, i) => i + 4) : [5, 8, 10];
+  return (caps?.durations?.length ? caps.durations : defaults)
+    .filter(d => !reference || !caps?.referenceMaxDuration || d <= caps.referenceMaxDuration);
+}
+
+function videoPointPreview(caps, resolution, duration, video) {
+  if (caps.isUpscale || !Array.isArray(caps.previewRates)) return 0;
+  const matching = caps.previewRates.filter(r => (!r.resolution || r.resolution === resolution)
+    && (!r.duration || Number(r.duration) === duration));
+  let candidates = matching.filter(r => !r.reference || (video ? r.reference === "video" : r.reference === "image" || r.reference === "none"));
+  let multiplier = 1;
+  // Domestic HappyWan reference generation. Prefer an explicit video price if provided.
+  if (video && caps.videoReferenceMultiplier && !matching.some(r => r.reference === "video")) {
+    candidates = matching.filter(r => !r.reference || r.reference === "image" || r.reference === "none");
+    multiplier = caps.videoReferenceMultiplier;
+  }
+  if (!candidates.length) return 0;
+  const rate = Math.max(...candidates.map(r => r.points)) * multiplier;
+  const seconds = Math.max(duration, caps.minBillableSeconds || 0);
+  return Math.ceil(Number((rate * (caps.rateUnit === "second" ? seconds : 1)).toFixed(6)));
+}
+
+async function referenceVideoSeconds(src) {
+  // Some WebM recordings have no duration until transcoded. The provider measures the uploaded clip.
+  return new Promise(resolve => {
+    const media = document.createElement("video");
+    const finish = () => {
+      clearTimeout(timer);
+      const seconds = media.duration;
+      media.onloadedmetadata = media.onerror = null;
+      media.removeAttribute("src");
+      media.load();
+      resolve(Number.isFinite(seconds) && seconds > 0 ? seconds : undefined);
+    };
+    const timer = setTimeout(finish, 4000);
+    media.preload = "metadata";
+    media.onloadedmetadata = media.onerror = finish;
+    media.src = src;
+  });
 }
 
 async function requestVideoCreate(configNode, prompt, images, firstFrame, referenceVideo = "") {
@@ -3613,9 +3691,11 @@ async function requestVideoCreate(configNode, prompt, images, firstFrame, refere
     const protocol = selected?.protocol;
     const caps = desktopModelCapabilities("video", configNode.data.model);
     const supportsTail = Boolean(caps?.supportsLastFrame) || supportsVideoTail(protocol);
+    if (!selected || !videoChoiceAllowed(selected, isOmni)) throw new Error("请选择与当前模式匹配的视频模型。");
+    if (caps?.isUpscale && (!referenceVideo || images.length)) throw new Error("视频超分仅需一段视频。");
     if (isOmni) {
       if (images.length > 4) throw new Error("全能参考模式最多连接 4 张参考图。");
-    } else if (supportsTail && images.length > 2) {
+    } else if (images.length > (supportsTail ? 2 : 1)) {
       throw new Error("请连接一张首帧，或各连接一张首帧和尾帧。");
     }
     const allowedRatios = caps?.aspectRatios?.length ? caps.aspectRatios : ["16:9", "9:16", "1:1"];
@@ -3628,20 +3708,48 @@ async function requestVideoCreate(configNode, prompt, images, firstFrame, refere
         throw new Error("MAGI-2 不支持首帧的画幅，请手动选择视频比例。");
       }
     }
-    const allowedDurations = caps?.durations?.length ? caps.durations : [5, 8, 10];
+    const allowedDurations = videoDurations(caps, protocol, referenceVideo);
     const requestedDur = Number(configNode.data.duration);
-    const duration = allowedDurations.includes(requestedDur) ? requestedDur : (caps?.defaultDuration || videoDuration(protocol, configNode.data.duration));
+    if (!allowedDurations.length) throw new Error("当前模型不支持此参考视频时长");
+    const duration = allowedDurations.includes(requestedDur) ? requestedDur
+      : allowedDurations.includes(caps?.defaultDuration) ? caps.defaultDuration : allowedDurations[0];
     const allowedRes = caps?.resolutions?.length ? caps.resolutions : ["1080p"];
     const requestedRes = String(configNode.data.resolution || "").toLowerCase();
     const resolution = allowedRes.includes(requestedRes) ? requestedRes : (caps?.defaultResolution || allowedRes[0]);
-    const data = await desktopCanvasRequest("videos/create", "video", {
-      videoMode,
-      prompt, aspectRatio, duration, resolution,
-      ...(isOmni && images.length ? { referenceImages: images } : {}),
-      ...(images[0] ? { referenceImage: images[0] } : {}),
-      ...((isOmni || supportsTail) && images[1] ? { lastFrameImage: images[1] } : {}),
-      ...(isOmni && referenceVideo ? { referenceVideo } : {}),
-    }, configNode.data.model);
+    let referenceSeconds;
+    if (referenceVideo) {
+      if (!/^data:video\/(?:mp4|webm);base64,/i.test(referenceVideo)) throw new Error("参考视频仅支持 MP4 或 WebM，请先转码。");
+      const seconds = await referenceVideoSeconds(referenceVideo);
+      if (!seconds) throw new Error("无法识别参考视频时长，请重导出为带时长的 MP4 或 WebM。");
+      if (caps?.isUpscale && !caps?.quoteRequired && seconds > 30.05) {
+        throw new Error("当前视频超分仅支持 30 秒以内的源视频，请裁剪后重试。");
+      }
+      if ((caps.minReferenceSeconds && seconds < caps.minReferenceSeconds - 0.05) ||
+          (caps.maxReferenceSeconds && seconds > caps.maxReferenceSeconds + 0.05) ||
+          (caps.videoEdit && ![4,6,8,10].some(s => Math.abs(s - seconds) <= 0.05))) {
+        throw new Error("参考视频时长超出当前模型允许范围，请裁剪后重试。");
+      }
+      if (caps.quoteRequired) referenceSeconds = seconds;
+    }
+    const request = {
+      videoMode, prompt, aspectRatio, duration, resolution,
+      ...(isOmni ? { referenceImages: images } : { referenceImage: images[0], ...(images[1] ? { lastFrameImage: images[1] } : {}) }),
+      ...(isOmni && referenceVideo ? { referenceVideo, referenceSeconds } : {}),
+    };
+    const send = payload => desktopCanvasRequest("videos/create", "video", payload, selected.key);
+    let data;
+    if (caps?.quoteRequired) {
+      const quote = await send({ ...request, quoteOnly: true });
+      if (!quote.quoteId || !Number.isSafeInteger(quote.maxPoints) || quote.maxPoints <= 0) throw new Error("视频报价无效，未提交。");
+      const label = selected.label || "视频生成";
+      const detail = [resolution.toUpperCase(), caps.isUpscale || (caps.videoEdit && referenceVideo) ? "按源视频时长" : duration + " 秒",
+        images.length + " 张图", referenceSeconds ? "参考视频 " + referenceSeconds.toFixed(1) + " 秒" : referenceVideo ? "含视频" : "无视频"].join(" · ");
+      const message = label + "\n" + detail + "\n预计 " + quote.points + " 积分，最多预扣 " + quote.maxPoints + " 积分。\n按实际费用结算，未返回实扣时按报价结算。多退不补，失败退回。确认生成？";
+      if (!window.confirm(message)) throw Object.assign(new Error("已取消生成，未扣积分。"), { cancelled: true });
+      data = await send({ quoteId: quote.quoteId });
+    } else {
+      data = await send(request);
+    }
     return { id: data.jobId, choice: selected?.choice };
   }
   return apiFetch("/api/video/create", {
@@ -3674,6 +3782,11 @@ function generateGradient(seed = "") {
   return gradients[index];
 }
 
+function canvasInputError(error) {
+  showToast(error);
+  return { ok: false, error };
+}
+
 async function generateImage(configId) {
   if (!guardPaidAction("image_generation")) return { ok: false, error: "未获得图片生成权限。" };
   const config = getNode(configId);
@@ -3683,6 +3796,9 @@ async function generateImage(configId) {
     prompt = `图一为原始平面布局图（严格锁定墙体、门窗、房间边界、家具位置、尺寸线、数字和中文文字，禁止改变户型结构），图二为风格参考图（仅提取视觉风格、色彩比例、材质与光影表现，禁止复制图二户型与家具）。请严格按照以下 JSON 参数生成高清俯视 2D 彩色平面图：\n\n${prompt}`;
   }
   const refImageNodes = incomingNodes(configId, ["image"]);
+  if (config.data.imageMode === "edit" && !refImageNodes.length) return canvasInputError("请先连接参考图");
+  if (refImageNodes.some(n => typeof n.data.url !== "string" || !n.data.url)) return canvasInputError("请先加载参考图");
+  if (desktopCanvas && !desktopServiceOption(refImageNodes.length ? "edit" : "generate", config.data.model)) return canvasInputError("请先选择生图模型");
   const existing = findOutputImageNode(configId);
 
   let imageId = existing?.id || null;
@@ -3697,6 +3813,7 @@ async function generateImage(configId) {
 
   try {
     const refImages = (await Promise.all(refImageNodes.map((node) => resolveImageForApi(node.data.url)))).filter(Boolean);
+    if (refImages.length !== refImageNodes.length) throw new Error("参考图加载失败");
     const genResult = await requestImageGeneration(config, prompt, refImages);
     const isMulti = genResult && typeof genResult === "object" && Array.isArray(genResult.images);
     const url = isMulti ? genResult.url : genResult;
@@ -3871,6 +3988,11 @@ function finishConnection(targetId) {
     showToast("首尾帧模式不支持连接视频，请先切换为「全能参考」模式");
     return false;
   }
+  if (target?.type === "videoConfig" && source?.type === "video" && incomingNodes(targetId, ["video"]).length) {
+    clearPendingConnection();
+    showToast("全能参考最多连接一段视频");
+    return false;
+  }
   const connection = inferConnection(sourceId, targetId);
   clearPendingConnection();
   const added = addEdge(sourceId, targetId, connection.type, { label: connection.label });
@@ -3954,6 +4076,7 @@ async function refreshNode(id) {
 async function runLlmNode(id) {
   if (!guardPaidAction("text_polish")) return { ok: false, error: "未获得文本生成权限。" };
   const node = getNode(id);
+  if (desktopCanvas && !chatModelAvailable(node?.data.model)) return canvasInputError("请先选择文本模型");
   const mode = node?.data?.mode || "polish";
   const imageNodes = incomingNodes(id, ["image"]).filter((n) => n.data?.url);
   if (mode === "floorplan_analyze" && imageNodes.length < 2) {
@@ -4012,6 +4135,8 @@ async function generateVideo(configId) {
   if (!guardPaidAction("video_generation")) return { ok: false, error: "未获得视频生成权限。" };
   const config = getNode(configId);
   if (!config) return { ok: false, error: "未找到视频配置节点。" };
+  const selected = desktopCanvas && desktopServiceOption("video", config.data.model);
+  if (desktopCanvas && (!selected || !videoChoiceAllowed(selected, getVideoNodeMode(config) === "omni_reference"))) return canvasInputError("请先选择视频模型");
   if (desktopCanvas && state.edges.some(edge => edge.source === configId && getNode(edge.target)?.type === "video" && getNode(edge.target).data.loading)) {
     return { ok: false, error: "已有视频生成任务进行中。" };
   }
@@ -4028,13 +4153,14 @@ async function generateVideo(configId) {
   let submitting = desktopCanvas;
   if (submitting) desktopContext.submitting(true);
   try {
+    if (videoNodes.length > 1 || (!isOmni && videoNodes.length)) throw new Error("全能参考最多一段视频，首尾帧模式请断开视频。");
     if (isOmni && imageNodes.length > 4) {
       throw new Error("全能参考模式最多连接 4 张参考图。");
     }
     const resolved = await Promise.all(imageNodes.map((node) => resolveImageForApi(node.data.url)));
     const referenceVideo = isOmni && videoNodes[0]?.data?.url ? await resolveVideoForApi(videoNodes[0].data.url) : "";
-    const protocol = desktopCanvas && desktopServiceOption("video", config.data.model)?.protocol;
-    if ((isOmni || supportsVideoTail(protocol)) && resolved.some(image => !image)) {
+    if (videoNodes.length && !referenceVideo) throw new Error("无法读取参考视频，请重新连接。");
+    if (resolved.some(image => !image)) {
       throw new Error(isOmni ? "无法读取已连接的参考图，请重新连接图片。" : "无法读取首帧或尾帧，请重新连接图片。");
     }
     const images = resolved.filter(Boolean);
@@ -4058,7 +4184,13 @@ async function generateVideo(configId) {
     hideProcessing("视频任务已完成");
     return { ok: true, nodeId: configId, outputNodeId: videoId, taskId };
   } catch (error) {
-    updateNode(videoId, { label: "生成失败", loading: false, error: error.message });
+    if (error.cancelled) {
+      updateNode(videoId, { label: "已取消", loading: false, taskId: "", error: "" });
+      processing.hidden = true;
+      showToast(error.message);
+      return { ok: false, error: error.message };
+    }
+    updateNode(videoId, { label: "生成失败", loading: false, taskId: "", error: error.message });
     processing.hidden = true;
     showToast(`视频生成失败：${error.message}`);
     return { ok: false, error: error.message };
@@ -4092,7 +4224,7 @@ function createImageToImage(imageId) {
   const size = desktopCanvas && image.data.naturalWidth && image.data.naturalHeight
     ? desktopImageRatio(`${image.data.naturalWidth}x${image.data.naturalHeight}`) : undefined;
   const configId = addNode("imageConfig", { x: image.position.x + 650, y: image.position.y }, {
-    label: "图生图配置", ...(size ? { size } : {}),
+    label: "图生图配置", imageMode: "edit", ...(size ? { size } : {}),
   });
   addEdge(imageId, configId, "imageOrder", { label: "参考图 1" });
   addEdge(textId, configId, "promptOrder", { label: "提示词 1" });
@@ -4137,6 +4269,7 @@ function createAutoWorkflow(content, center) {
   addEdge(textId, llmId, "promptOrder", { label: "输入" });
   addEdge(llmId, imageConfigId, "promptOrder", { label: "润色提示词" });
   addEdge(llmId, videoConfigId, "promptOrder", { label: "运动提示词" });
+  if (desktopCanvas) return;
   generateImage(imageConfigId);
   setTimeout(() => {
     const imageEdge = state.edges.find((edge) => edge.source === imageConfigId);
@@ -4160,7 +4293,7 @@ function getViewportCenter() {
 function fitView() {
   if (!state.nodes.length) return;
   const bounds = state.nodes.reduce((acc, node) => {
-    const size = nodeSizes[node.type];
+    const size = getRenderedNodeSize(node);
     return {
       minX: Math.min(acc.minX, node.position.x),
       minY: Math.min(acc.minY, node.position.y),
@@ -4266,6 +4399,7 @@ function renderContextMenu() {
   if (contextType === "imageMedia" && node) {
     items.push({ kind: "title", label: node.data.label || "图片" });
     items.push({ action: "preview-image", label: "预览图片" });
+    items.push({ action: "copy-image", label: "复制图片" });
     items.push({ action: "save-image", label: "保存图片" });
     if (desktopCanvas && node.type === "image") items.push({ action: "use-style-reference", label: "设为 3D 风格参考图" });
     items.push({ kind: "separator" });
@@ -4319,6 +4453,7 @@ function renderContextMenu() {
   items.push({ action: "add-text", label: "文本节点" });
   items.push({ action: "add-llm", label: "LLM 文本生成" });
   items.push({ action: "add-image-config", label: "文生图配置" });
+  items.push({ action: "add-edit-config", label: "图生图配置" });
   items.push({ action: "add-video-config", label: "视频生成配置" });
   items.push({ action: "add-image", label: "图片节点" });
   items.push({ action: "add-image-compare", label: "图片对比" });
@@ -4349,6 +4484,7 @@ function handleContextAction(action) {
   if (action === "image-to-video" && nodeId) createImageToVideo(nodeId);
   if (action === "decompose-layers" && nodeId) void decomposeImageLayers(nodeId);
   if (action === "preview-image" && imageSource) openImagePreview(imageSource);
+  if (action === "copy-image" && imageSource) void copyImageSourceToClipboard(imageSource);
   if (action === "save-image" && imageSource) saveImageSource(imageSource);
   if (action === "use-style-reference" && imageSource) void useCanvasStyleReference(nodeId, imageSource);
   if (action === "group-selection") createGroupFromSelection();
@@ -4371,6 +4507,7 @@ function handleContextAction(action) {
     "add-image-compare": "imageCompare",
     "add-video": "video",
   };
+  if (action === "add-edit-config") addNode("imageConfig", worldPoint, { label: "图生图配置", imageMode: "edit" });
   if (typeByAction[action]) addNode(typeByAction[action], worldPoint);
 }
 
@@ -4663,17 +4800,84 @@ async function getDisplayImageUrl(source) {
   return imageDisplaySource(source);
 }
 
+const previewStage = imagePreviewDialog.querySelector(".image-preview-stage");
+const previewScaleButton = imagePreviewDialog.querySelector('[data-preview-action="fit"]');
+let previewScale = 1, previewX = 0, previewY = 0, previewDrag = null;
+let previewOwnsFullscreen = false;
+
+function setPreviewScale(scale, pointer) {
+  const next = clamp(scale, 0.25, 16);
+  const rect = previewStage.getBoundingClientRect();
+  const x = pointer ? pointer.clientX - rect.left - rect.width / 2 : 0;
+  const y = pointer ? pointer.clientY - rect.top - rect.height / 2 : 0;
+  const maxX = Math.max(0, (imagePreviewImg.offsetWidth * next - rect.width) / 2);
+  const maxY = Math.max(0, (imagePreviewImg.offsetHeight * next - rect.height) / 2);
+  previewX = clamp(x + (previewX - x) * next / previewScale, -maxX, maxX);
+  previewY = clamp(y + (previewY - y) * next / previewScale, -maxY, maxY);
+  previewScale = next;
+  imagePreviewImg.style.transform = `translate(${previewX}px, ${previewY}px) scale(${next})`;
+  previewScaleButton.textContent = Math.round(next * 100) + "%";
+  previewStage.style.cursor = maxX || maxY ? "grab" : "zoom-in";
+}
+
+previewStage.addEventListener("wheel", event => {
+  event.preventDefault();
+  event.stopPropagation();
+  setPreviewScale(previewScale * (event.deltaY < 0 ? 1.15 : 1 / 1.15), event);
+}, { passive: false });
+previewStage.addEventListener("dblclick", event => setPreviewScale(previewScale > 1 ? 1 : 2, event));
+previewStage.addEventListener("pointerdown", event => {
+  if (event.button !== 0) return;
+  previewDrag = { x: event.clientX - previewX, y: event.clientY - previewY };
+  previewStage.setPointerCapture(event.pointerId);
+});
+previewStage.addEventListener("pointermove", event => {
+  if (!previewDrag || !previewStage.hasPointerCapture(event.pointerId)) return;
+  previewX = event.clientX - previewDrag.x;
+  previewY = event.clientY - previewDrag.y;
+  setPreviewScale(previewScale);
+});
+previewStage.addEventListener("lostpointercapture", () => { previewDrag = null; });
+new ResizeObserver(() => {
+  if (imagePreviewDialog.open) setPreviewScale(previewScale);
+}).observe(previewStage);
+
+function exitImageFullscreen() {
+  if (previewOwnsFullscreen && document.fullscreenElement === document.documentElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+  previewOwnsFullscreen = false;
+}
+imagePreviewDialog.addEventListener("close", () => {
+  exitImageFullscreen();
+  previewImageSource = "";
+  imagePreviewImg.removeAttribute("src");
+});
+document.addEventListener("fullscreenchange", () => {
+  if (previewOwnsFullscreen && !document.fullscreenElement) imagePreviewDialog.close();
+});
+
 async function openImagePreview(source) {
-  const displayUrl = await getDisplayImageUrl(source);
+  previewImageSource = source;
+  imagePreviewMeta.textContent = "";
+  if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
+  setPreviewScale(1);
+  // Request while the click is active. The dialog still fills the frame if fullscreen is denied.
+  if (!document.fullscreenElement && document.fullscreenEnabled) {
+    document.documentElement.requestFullscreen().then(() => {
+      previewOwnsFullscreen = true;
+      if (!imagePreviewDialog.open) exitImageFullscreen();
+    }).catch(() => {});
+  }
+  const displayUrl = await getDisplayImageUrl(source).catch(() => "");
+  if (!imagePreviewDialog.open || previewImageSource !== source) return;
   if (!displayUrl) {
+    imagePreviewDialog.close();
     showToast("图片资源不可用");
     return;
   }
-  previewImageSource = source;
-  imagePreviewMeta.textContent = "";
   imagePreviewImg.src = displayUrl;
   if (imagePreviewImg.complete) syncImagePreviewMeta();
-  if (!imagePreviewDialog.open) imagePreviewDialog.showModal();
 }
 
 function syncImagePreviewMeta() {
@@ -4749,8 +4953,10 @@ async function copyImageSourceToClipboard(source) {
     const blob = type === "image/png" ? sourceBlob : await convertBlobToPng(sourceBlob);
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
     showToast("图片已复制");
+    return true;
   } catch (error) {
     showToast(error.message || "复制图片失败");
+    return false;
   }
 }
 
@@ -4911,7 +5117,10 @@ async function applyImageCrop() {
   const node = getNode(cropState.nodeId);
   if (!node) return;
   try {
-    const sourceBlob = await getImageSourceBlob(cropState.source);
+    const crop = cropState;
+    const owner = desktopContext?.projectId;
+    const sourceBlob = await getImageSourceBlob(crop.source);
+    if (crop !== cropState || owner !== desktopContext?.projectId) return;
     const imageUrl = URL.createObjectURL(sourceBlob);
     let img;
     try {
@@ -4947,9 +5156,10 @@ async function applyImageCrop() {
         canvas.height = cellH;
         canvas.getContext("2d").drawImage(img, cellX, cellY, cellW, cellH, 0, 0, cellW, cellH);
         const blob = await canvasToBlob(canvas);
-        const assetId = makeId();
-        await putImageAsset({ id: assetId, blob, type: "image/png", createdAt: new Date().toISOString() });
-        imageAssetObjectUrls.set(assetId, URL.createObjectURL(blob));
+        const png = await blobToDataUrl(blob);
+        if (crop !== cropState || owner !== desktopContext?.projectId) return;
+        const url = await persistImageSource(png);
+        if (crop !== cropState || owner !== desktopContext?.projectId) return;
         const aspectRatio = cellW / cellH;
         const width = Math.round(clamp(sourceSize.width / Math.max(1, cols), 180, 320));
         const height = Math.round(width / aspectRatio);
@@ -4961,7 +5171,7 @@ async function applyImageCrop() {
           position: { x: Math.round(baseX + col * (width + gap)), y: Math.round(baseY + row * (height + gap)) },
           data: {
             label: rows * cols === 1 ? `${node.data.label || "图片"} 裁切` : `${node.data.label || "图片"} 分镜 ${index}`,
-            url: `${imageAssetPrefix}${assetId}`,
+            url,
             width,
             height,
             aspectRatio,
@@ -5618,6 +5828,16 @@ contextMenu.addEventListener("click", (event) => {
 imagePreviewDialog.addEventListener("click", (event) => {
   const action = event.target.closest("[data-preview-action]")?.dataset.previewAction;
   if (action === "close") imagePreviewDialog.close();
+  if (action === "copy" && previewImageSource) {
+    const button = event.target.closest("button");
+    copyImageSourceToClipboard(previewImageSource).then(ok => {
+      button.textContent = ok ? "已复制" : "复制失败";
+      setTimeout(() => { button.textContent = "复制图片"; }, 1600);
+    });
+  }
+  if (action === "in") setPreviewScale(previewScale * 1.25);
+  if (action === "out") setPreviewScale(previewScale / 1.25);
+  if (action === "fit") setPreviewScale(1);
   if (action === "save" && previewImageSource) saveImageSource(previewImageSource);
   if (event.target === imagePreviewDialog) imagePreviewDialog.close();
 });
@@ -5832,6 +6052,7 @@ document.addEventListener("click", async (event) => {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
     if (nodeAction === "duplicate") duplicateNode(id);
+    if (nodeAction === "copy-image" && node?.type === "image" && typeof node.data.url === "string") await copyImageSourceToClipboard(node.data.url);
     if (nodeAction === "preview-image" && node?.type === "image" && typeof node.data.url === "string") openImagePreview(node.data.url);
     if (nodeAction === "copy-image" && node?.type === "image" && typeof node.data.url === "string") await copyImageSourceToClipboard(node.data.url);
     if (nodeAction === "crop-image" && node?.type === "image" && typeof node.data.url === "string") await openImageCrop(id);
@@ -5947,6 +6168,7 @@ document.addEventListener("click", async (event) => {
   if (action === "add-image-compare") addNode("imageCompare");
   if (action === "add-video") addNode("video");
   if (action === "add-image-config") addNode("imageConfig");
+  if (action === "add-edit-config") addNode("imageConfig", undefined, { label: "图生图配置", imageMode: "edit" });
   if (action === "add-video-config") addNode("videoConfig");
   if (action === "zoom-in") setView({ ...state.view, zoom: state.view.zoom * 1.18 });
   if (action === "zoom-out") setView({ ...state.view, zoom: state.view.zoom / 1.18 });
@@ -6027,12 +6249,13 @@ function syncNodeFieldControl(control) {
   if (!field || !nodeEl) return false;
   const node = getNode(nodeEl.dataset.id);
   if (!node) return false;
-  const value = control.type === "checkbox" ? control.checked : control.value;
+  const value = control.dataset.seconds ? Number(control.dataset.seconds.split(",")[control.value])
+    : control.type === "checkbox" ? control.checked : control.value;
   node.data[field] = field === "model" ? normalizeNodeModelValue(node.type, value) : value;
   if (field === "model" && (node.type === "imageConfig" || node.type === "floorplanPanel")) {
     if (desktopCanvas) {
       const refs = node.type === "floorplanPanel" ? 2 : incomingNodes(node.id, ["image"]).length;
-      const caps = desktopModelCapabilities(refs ? "edit" : "generate", node.data.model);
+      const caps = desktopModelCapabilities(refs || node.data.imageMode === "edit" ? "edit" : "generate", node.data.model);
       node.data.quality = normalizeCanvasImageQuality(node.data.quality, caps?.resolutions, caps?.defaultResolution || "2K");
       if (node.type === "imageConfig") {
         const currentRatio = desktopImageRatio(node.data.size);
@@ -6045,6 +6268,7 @@ function syncNodeFieldControl(control) {
     }
   }
   if (field === "videoMode" && node.type === "videoConfig") {
+    if (desktopCanvas && !videoChoiceAllowed(desktopServiceOption("video", node.data.model), getVideoNodeMode(node) === "omni_reference")) node.data.model = "";
     syncVideoConfigEdgeLabels(node.id);
   }
   if (field === "model" && node.type === "videoConfig" && desktopCanvas) {
@@ -6095,6 +6319,10 @@ function handleSettingsModelChange(control) {
 
 document.addEventListener("input", (event) => {
   if (event.target.matches("select")) return;
+  if (event.target.dataset.seconds) {
+    event.target.nextElementSibling.value = event.target.dataset.seconds.split(",")[event.target.value] + "s";
+    return;
+  }
   syncNodeFieldControl(event.target);
 });
 
@@ -6121,6 +6349,13 @@ projectImportInput.addEventListener("change", async () => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (imagePreviewDialog.open) {
+    if (event.key === "Escape") imagePreviewDialog.close();
+    if (event.key === "+" || event.key === "=") setPreviewScale(previewScale * 1.25);
+    if (event.key === "-") setPreviewScale(previewScale / 1.25);
+    if (event.key === "0") setPreviewScale(1);
+    return;
+  }
   const customSelect = event.target.closest?.(".custom-select");
   if (customSelect) {
     if (event.key === "Escape") {
@@ -6211,23 +6446,44 @@ function isTypingTarget(target) {
   return Boolean(target?.closest?.("input, textarea, select, .custom-select, [data-custom-select], [contenteditable='true'], dialog"));
 }
 
-function desktopModelOptions(kind, current) {
+const LEGACY_CLOUD_OMNI_MODELS = new Set([
+  "a6876622-92cb-4d11-9b16-b83a008f719a",
+  "f2d24340-20e5-4a6b-99c2-56d931b9e293",
+  "596e018b-705c-4de1-ba2c-ea6bf88e0931",
+]);
+
+function videoChoiceAllowed(item, omni) {
+  const caps = item?.capabilities;
+  const legacyOmni = item?.choice?.serviceId === "3si-cloud"
+    && !caps?.quoteRequired
+    && caps?.supportsReferenceVideo === undefined
+    && caps?.videoEdit === undefined
+    && LEGACY_CLOUD_OMNI_MODELS.has(item?.choice?.model);
+  if (omni) return !!(caps?.supportsReferenceVideo || caps?.isUpscale || caps?.videoEdit || legacyOmni);
+  return caps?.supportsFirstFrame !== false && !caps?.isUpscale;
+}
+
+function chatModelAvailable(model) {
+  if (!model) return false;
+  return desktopContext?.chatModels?.length
+    ? desktopContext.chatModels.some(item => item.id === model)
+    : model === desktopContext?.textModel;
+}
+
+function desktopModelOptions(kind, current, omni = null) {
   if (kind === "chat") {
     const chatModels = Array.isArray(desktopContext?.chatModels) ? desktopContext.chatModels : [];
     if (chatModels.length) {
       const selected = chatModels.some((m) => m.id === current) ? current : "";
-      const defaultLabel = chatModels[0]?.name ? `默认 · ${chatModels[0].name}` : "跟随默认智能体";
-      return optionPairs([["", defaultLabel], ...chatModels.map((m) => [m.id, m.name])], selected);
+      return optionPairs([["", "请选择模型"], ...chatModels.map((m) => [m.id, m.name])], selected);
     }
     const name = desktopContext?.textModel;
-    return optionPairs([["", name || "配置文本模型"]], "");
+    return optionPairs(name ? [["", "请选择模型"], [name, name]] : [["", "配置文本模型"]], current || "");
   }
-  const available = desktopContext?.models[kind] || [];
-  const defaultChoice = desktopContext?.defaults[kind];
-  const defaultModel = available.find(item => item.key === JSON.stringify([defaultChoice?.serviceId, defaultChoice?.model]));
+  const available = (desktopContext?.models[kind] || []).filter(item => omni === null || videoChoiceAllowed(item, omni));
   const selected = available.find(item => item.key === current || item.choice.model === current)?.key ?? (current || "");
   const groups = Map.groupBy(available, item => item.choice.serviceId);
-  const placeholder = defaultModel ? `默认 · ${defaultModel.label}` : "跟随默认设置";
+  const placeholder = "请选择模型";
   const missing = current && !available.some(item => item.key === selected);
   return optionPairs([["", placeholder]], selected)
     + (missing ? `<option value="${escapeHtml(current)}" selected disabled>原模型不可用</option>` : "")
@@ -6242,9 +6498,8 @@ function desktopModelOptions(kind, current) {
 }
 
 function desktopServiceOption(kind, key) {
-  const defaultChoice = desktopContext?.defaults[kind];
-  const target = key || JSON.stringify([defaultChoice?.serviceId, defaultChoice?.model]);
-  return desktopContext?.models[kind]?.find(item => item.key === target || item.choice.model === target);
+  if (!key) return undefined;
+  return desktopContext?.models[kind]?.find(item => item.key === key || item.choice.model === key);
 }
 
 function desktopEstimatedPoints(kind, key, { quality = "2K", duration = 5 } = {}) {
@@ -6256,6 +6511,7 @@ function desktopEstimatedPoints(kind, key, { quality = "2K", duration = 5 } = {}
   }
   const q = String(quality || "2K").toUpperCase();
   if (q === "1K" && p.costPoints1k != null) return Number(p.costPoints1k) || 0;
+  if (q === "8K") return Math.ceil((Number(p.costPoints) || 0) * 1.8);
   if (q === "4K") return Math.max(Number(p.costPoints) || 0, Math.ceil((Number(p.costPoints) || 0) * 1.35));
   return Number(p.costPoints) || 0;
 }
@@ -6289,9 +6545,12 @@ async function desktopCanvasRequest(path, purpose, payload, model) {
     desktopContext.settings(purpose === "chat" ? "agent" : `service-${purpose}`);
     throw new Error("请先配置并选择模型。");
   }
-  return apiFetch(`/api/3d/canvas/${path}`, {
-    method: "POST", body: JSON.stringify({ projectId: desktopContext.projectId, serviceChoice, ...payload }),
-  });
+  const body = JSON.stringify({ projectId: desktopContext.projectId, serviceChoice, ...payload });
+  // Leave space for the signed relay envelope as well as the selected model ID.
+  if (path === "videos/create" && new Blob([body]).size > 64_000_000 - 16_384) {
+    throw new Error("视频和图片编码后合计超过请求上限，请压缩视频或减少参考图片。");
+  }
+  return apiFetch(`/api/3d/canvas/${path}`, { method: "POST", body });
 }
 
 async function storeDesktopCanvasImage(data) {
@@ -6316,7 +6575,8 @@ async function pollDesktopCanvasVideo(nodeId, taskId) {
         return;
       }
       if (data.videoUrl) {
-        updateNode(nodeId, { label: "视频生成结果", loading: false, url: data.videoUrl, error: "" });
+        const fee = Number.isSafeInteger(data.costPoints) ? " · " + data.costPoints + " 积分" : "";
+        updateNode(nodeId, { label: "视频生成结果" + fee, loading: false, url: data.videoUrl, error: "" });
         return;
       }
       await new Promise(resolve => setTimeout(resolve, serviceChoice?.serviceId === "magi" ? 10000 : 4000));
@@ -6406,6 +6666,7 @@ async function generateFloorplanPanel(nodeId) {
     showToast(msg);
     return { ok: false, error: msg };
   }
+  if (desktopCanvas && !desktopServiceOption("edit", node.data.model)) return canvasInputError("请先选择生图模型");
   const promptText = String(node.data.prompt || "").trim();
   if (!promptText) {
     const msg = "请先点击「① 分析生成提示词」检查提示词后再生成彩平图。";
@@ -6727,7 +6988,7 @@ if (desktopCanvas) {
         let pickedImageIds = Array.isArray(payload.imageNodeIds) && payload.imageNodeIds.length
           ? payload.imageNodeIds.filter((id) => getNode(id)?.type === "image")
           : (allImages.length ? [allImages[allImages.length - 1].id] : []);
-        pickedImageIds = pickedImageIds.slice(0, videoMode === "omni_reference" ? 4 : 2);
+        if (pickedImageIds.length > (videoMode === "omni_reference" ? 4 : 2)) return { ok: false, error: "连接图片数量超过当前模式上限。" };
         const pickedVideoId = payload.motionVideoNodeId && getNode(payload.motionVideoNodeId)?.type === "video"
           ? payload.motionVideoNodeId
           : (videoMode === "omni_reference" && allVideos.length ? allVideos[allVideos.length - 1].id : "");

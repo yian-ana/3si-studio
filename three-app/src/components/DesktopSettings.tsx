@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, Download, ExternalLink, FolderOpen, Globe, Keyboard, Loader2, Monitor, Moon, Plug, RefreshCw, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
-import type { AgentProvider, ImageServiceProfile, ServiceModelChoice, ServicePurpose, SketchUpImport } from '../types';
+import type { ProjectSummary, ProjectWorkspace, AgentProvider, ImageServiceProfile, ServiceModelChoice, ServicePurpose, SketchUpImport } from '../types';
 import { ImageServiceSettings, type ImageServiceInput } from './ImageServiceSettings';
 import { getPurposeLabel, purposeLabels } from '../lib/imageServices';
 import type { TrialAction, TrialCredentials, TrialStatus, TrialUsageData } from './TrialAccount';
@@ -103,7 +103,26 @@ export interface DesktopPreferences {
   serviceAssignments?: Partial<Record<ServicePurpose, ServiceModelChoice | null>>;
 }
 
+export type McpEntry = { id: string; name: string; connected: boolean; count: number };
+export type MaxReport = {
+  nodes:number; recoveredFaces:number; sourceObjects?:number; materials:number; embedded:number; mapped:number; cameras:number;
+  found:number; missing:string[]; broken:string[]; approximate:string[]; simplified:string[]; relinked:string[];
+  geometryWarnings:number; materialWarnings:number; warnings:string[];
+};
+export type MaxState = {available:boolean; ready:boolean};
 interface DesktopBridge {
+  maxStatus?():Promise<MaxState>;
+  maxInstall?():Promise<MaxState>;
+  maxConvert?(file:File, chooseMaps:boolean):Promise<{id:string;report:MaxReport}|null>;
+  maxSave?(id:string, workspace:ProjectWorkspace, existingProject?:{id:string;name:string;createdAt?:string}):Promise<ProjectSummary>;
+  maxRelease?(id:string):Promise<void>;
+  maxCancel?():Promise<void>;
+  maxCredits?(id:'blender'|'ultra'|'maxdrop'|'zstandard'|'gpl'):Promise<void>;
+  onMaxProgress?(callback:(stage:string)=>void):()=>void;
+  mcpManage?(operation: 'list' | 'save' | 'remove' | 'connect' | 'disconnect' | 'guide', data?: { id?: string; name?: string; config?: string }): Promise<McpEntry[] | void>;
+  onMcpChanged?(callback: () => void): () => void;
+  mcpExecute?(id: string, data: Record<string, unknown>): Promise<unknown>;
+  mcpCancel?(id: string): Promise<void>;
   getTrialStatus?(): Promise<TrialStatus>;
   getTrialUsage?(): Promise<TrialUsageData>;
   chargeTrialFeature?(body: { feature: string; label?: string }): Promise<{ ok: boolean; feature: string; chargedPoints: number; balancePoints: number }>;
@@ -111,6 +130,8 @@ interface DesktopBridge {
   connectTrial(action: TrialAction, input: TrialCredentials): Promise<TrialStatus>;
   disconnectTrial(): Promise<TrialStatus>;
   skpFilePath(file: File): string;
+  readClipboardImage?(): Promise<string | null>;
+  writeClipboardImage?(dataUrl: string): Promise<boolean>;
   getSettings(): Promise<DesktopPreferences>;
   connectCodex(): Promise<DesktopPreferences>;
   disconnectCodex(): Promise<DesktopPreferences>;
@@ -127,6 +148,7 @@ interface DesktopBridge {
   chooseAgentProgram(id: LocalAgent, reset?: boolean): Promise<DesktopPreferences>;
   setAgentModel(id: ModelSelectableAgent, model: string): Promise<DesktopPreferences>;
   openOfficialApiKeys(kind: 'openai' | 'google' | 'magi'): Promise<void>;
+  onDccViewport?(callback: (seq: number) => void): () => void;
   onClaudeStatus(callback: (status: ClaudeStatus) => void): () => void;
   onAntigravityStatus?(callback: (status: AcpStatus) => void): () => void;
   nextSketchUp(): Promise<SketchUpImport | null>;
@@ -235,7 +257,7 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
 
   const shortcutGroups = [
     {
-      title: t('3D 视口与实时联动', '3D Viewport & Live Sync'),
+      title: t('3D 视口与手动同步', '3D Viewport & Manual Sync'),
       items: [
         [t('第一人称前后左右漫游', 'First-Person Forward/Back/Left/Right Fly'), 'W / A / S / D'],
         [t('垂直上升 / 垂直下降视线高度', 'Elevate Up / Lower Down Vertically'), 'E / Q'],
@@ -245,7 +267,7 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
         [t('微调平移与推拉', 'Fine Pan & Dolly'), t('Shift + 中键拖动或滚轮', 'Shift + Middle-Drag or Wheel')],
         [t('顶视图 / 前视图 / 左视图 / 透视图', 'Top / Front / Left / Perspective View'), 'T / F / L / P'],
         [t('进入所选渲染相机视图', 'Enter Selected Camera View'), 'C'],
-        [t('切换线框与材质或白模着色显示', 'Toggle Wireframe / Shaded Display'), 'F3'],
+        [t('切换线框与材质或白模显示', 'Toggle Wireframe / Clay Display'), 'F3'],
         [t('显示或隐藏 SketchUp 模型边线', 'Toggle SketchUp Model Edges'), 'F4'],
         [t('材质区域多选 / 同编号追加标点', 'Multi-Select Surfaces / Add Pin Target'), t('Ctrl（或 Shift）+ 左键点击', 'Ctrl (or Shift) + Left-Click')],
         [t('取消放置相机 / 关闭弹窗', 'Cancel Camera Placement / Close Dialog'), 'Esc'],
@@ -538,11 +560,11 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
               <h3 className="desktop-setting-group">{t('建模软件插件', '3D Software Plugins')}</h3>
               <div className="desktop-setting-row" id="settings-plugins" tabIndex={-1}>
                 <div className="min-w-0">
-                  <div className="font-medium">{t('实时联动与模型导入插件', 'Live Sync & Direct Import Plugins')}</div>
+                  <div className="font-medium">{t('视口同步与模型导入插件', 'Viewport Sync & Direct Import Plugins')}</div>
                   <p className="desktop-settings-muted mt-1 text-xs">
                     {t(
-                      '自动扫描本机已安装的 SketchUp / 3ds Max / Blender 版本并一键写入最新 3SI 插件（安装后重启建模软件生效）。',
-                      'Automatically detects installed SketchUp, 3ds Max, and Blender versions on this PC and installs the latest 3SI plugins in one click (restart your 3D app to apply).',
+                      '安装后请重启 SketchUp、3ds Max 或 Blender。在插件中点「同步当前视口」发送一张画面。AI 建模连接默认关闭，需要时单独开启。',
+                      'Restart SketchUp, 3ds Max or Blender after installation. Click Sync Current Viewport in the plugin to send one frame. Enable AI Modeling separately when needed.',
                     )}
                   </p>
                   {pluginInstallResult && <p className="mt-1.5 text-xs">{pluginInstallResult}</p>}
@@ -580,6 +602,17 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
               <div className="desktop-setting-row" id="settings-about" tabIndex={-1}>
                 <div className="min-w-0">
                   <div className="font-medium">3SI {preferences.version}</div>
+                  <div className="desktop-settings-muted mt-1 text-xs">© 2026 3SI Studio · MIT</div>
+                  <div className="desktop-settings-muted mt-1 text-xs">
+                    <button className="underline" onClick={() => void desktop?.maxCredits?.('ultra')}>Max Ultra MCP · 3DGROUND ↗</button>
+                    {' · '}{t('独立第三方工具，按原作者条款使用', 'External tool subject to its own terms')}
+                  </div>
+                  <div className="desktop-settings-muted mt-1 text-xs">
+                    3SI MAX Converter · <button className="underline" onClick={() => void desktop?.maxCredits?.('gpl')}>GPL-3.0-or-later</button>
+                    {' · '}<button className="underline" onClick={() => void desktop?.maxCredits?.('maxdrop')}>MaxDrop</button>
+                    {' · '}<button className="underline" onClick={() => void desktop?.maxCredits?.('blender')}>Blender</button>
+                    {' · '}<button className="underline" onClick={() => void desktop?.maxCredits?.('zstandard')}>python-zstandard</button>
+                  </div>
                   <div className="desktop-settings-muted mt-1 text-xs">
                     {updateInfo
                       ? (updateInfo.hasUpdate

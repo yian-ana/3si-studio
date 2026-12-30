@@ -1,10 +1,10 @@
 bl_info = {
-    "name": "3SI Studio 实时联动与模型导入",
+    "name": "3SI Studio 视口同步与模型导入",
     "author": "3SI Studio",
     "version": (1, 0, 0),
     "blender": (3, 6, 0),
     "location": "View3D > 侧边栏 (N) > 3SI 联动",
-    "description": "将 Blender 当前视口实时同步到 3SI Studio 进行 AI 渲染，或一键导出 GLB 模型进 3SI 3D 视口",
+    "description": "将 Blender 当前视口手动同步到 3SI Studio 进行 AI 渲染，或一键导出 GLB 模型进 3SI 3D 视口",
     "category": "Import-Export",
 }
 
@@ -16,7 +16,6 @@ import os
 import queue
 import tempfile
 import threading
-import time
 import urllib.error
 import urllib.request
 import uuid
@@ -29,16 +28,12 @@ import bpy
 # ---------------------------------------------------------------------------
 
 _STATE = {
-    "live_follow": False,
     "status": "未同步",
-    "last_sig": None,
-    "pending_sig": None,
-    "sig_changed_at": 0.0,
-    "last_push_at": 0.0,
-    "push_busy": False,
-    "poll_stop": False,
-    "poll_thread": None,
-    "cmd_queue": queue.Queue(),
+    "upload": None,
+    "session": None,
+    "stop": None,
+    "cmd_queue": None,
+    "results": None,
 }
 
 
@@ -79,6 +74,11 @@ def _http_json(method, path, payload=None, timeout=4.0):
 
 
 def _find_view3d_context():
+    area = bpy.context.area
+    if area and area.type == "VIEW_3D":
+        for region in area.regions:
+            if region.type == "WINDOW":
+                return bpy.context.window, area, region
     wm = bpy.context.window_manager
     if not wm:
         return None, None, None
@@ -156,30 +156,6 @@ def _extract_camera_info(area, region):
 def _vec3(x, y, z):
     from mathutils import Vector
     return Vector((x, y, z))
-
-
-def _camera_signature():
-    _, area, region = _find_view3d_context()
-    if not area or not region:
-        return None
-    space = area.spaces.active
-    rv3d = space.region_3d if space else None
-    if not rv3d:
-        return None
-    m = rv3d.view_matrix
-    vals = [round(m[r][c], 4) for r in range(4) for c in range(4)]
-    cam_vals = []
-    if rv3d.view_perspective == "CAMERA" and bpy.context.scene and bpy.context.scene.camera:
-        cm = bpy.context.scene.camera.matrix_world
-        cam_vals = [round(cm[r][c], 4) for r in range(4) for c in range(4)]
-    return (
-        rv3d.view_perspective,
-        round(getattr(space, "lens", 50.0), 2),
-        region.width,
-        region.height,
-        tuple(vals),
-        tuple(cam_vals),
-    )
 
 
 def _capture_viewport_jpeg_data_url():
@@ -260,32 +236,51 @@ def _capture_viewport_jpeg_data_url():
             pass
 
 
-def _sync_viewport_now():
-    if _STATE["push_busy"]:
-        return False, "正在同步中…"
-    _STATE["push_busy"] = True
+def _upload_viewport(payload, results):
+    # No bpy calls on the network thread.
     try:
+        _http_json("POST", "/v1/dcc/viewport", payload, timeout=6.0)
+        results.put("已同步 " + datetime.datetime.now().strftime("%H:%M:%S"))
+    except Exception as exc:
+        results.put(f"同步失败：{exc}")
+
+
+def _finish_upload():
+    try:
+        _STATE["status"] = _STATE["upload"].get_nowait()
+    except queue.Empty:
+        return 0.1
+    _STATE["upload"] = None
+    _tag_redraw_view3d()
+    return None
+
+
+def _sync_viewport_now():
+    if _STATE["upload"] is not None:
+        return False, "正在同步中…"
+    try:
+        if not _load_bridge_info():
+            raise RuntimeError("请先打开 3SI Studio。")
         image_data_url, camera_info = _capture_viewport_jpeg_data_url()
         payload = {
             "provider": "blender",
             "sceneName": _get_scene_name(),
             "sourcePath": bpy.data.filepath or "",
             "version": f"Blender {bpy.app.version_string}",
-            "capabilities": ["viewport", "camera"],
+            "capabilities": ["manual-viewport", "camera"],
             "camera": camera_info,
             "image": image_data_url,
         }
-        _http_json("POST", "/v1/dcc/viewport", payload, timeout=6.0)
-        now_str = datetime.datetime.now().strftime("%H:%M:%S")
-        _STATE["status"] = f"已同步 {now_str}"
-        _STATE["last_push_at"] = time.monotonic()
-        _STATE["last_sig"] = _camera_signature()
+        results = _STATE["upload"] = queue.Queue()
+        _STATE["status"] = "正在同步当前视口…"
+        threading.Thread(target=_upload_viewport, args=(payload, results), daemon=True).start()
+        bpy.app.timers.register(_finish_upload, first_interval=0.1, persistent=True)
         return True, _STATE["status"]
     except Exception as exc:
+        _STATE["upload"] = None
         _STATE["status"] = f"同步失败：{exc}"
         return False, str(exc)
     finally:
-        _STATE["push_busy"] = False
         _tag_redraw_view3d()
 
 
@@ -344,7 +339,7 @@ def _export_glb_to_3si():
         except Exception:
             pass
         raise RuntimeError(
-            f"导出后仍达 {size_mb:.0f} MiB（超过 512 MiB 上限），建议使用上方的「同步当前视口到 3SI」实时联动模式，无需导出即可出图。"
+            f"导出后仍达 {size_mb:.0f} MiB（超过 512 MiB 上限），建议使用上方的「同步当前视口到 3SI」视口同步模式，无需导出即可出图。"
         )
 
     manifest = {
@@ -379,28 +374,44 @@ def _tag_redraw_view3d():
 # 后台远程指令轮询线程（不阻塞 Blender UI）+ 主线程 Timer 执行
 # ---------------------------------------------------------------------------
 
-def _poll_loop():
-    while not _STATE["poll_stop"]:
+def _poll_loop(session, stop, commands, results):
+    while not stop.is_set():
         try:
-            info = _load_bridge_info()
-            if info:
-                res = _http_json("GET", "/v1/dcc/commands/poll?provider=blender", timeout=2.0)
-                cmd = res.get("command") if isinstance(res, dict) else None
-                if isinstance(cmd, dict) and cmd.get("id"):
-                    _STATE["cmd_queue"].put(cmd)
+            if not _load_bridge_info():
+                stop.wait(1.0)
+                continue
+            res = _http_json("GET", f"/v1/dcc/commands/poll?provider=blender&session={session}", timeout=2.0)
+            cmd = res.get("command") if isinstance(res, dict) else None
+            if isinstance(cmd, dict) and cmd.get("id") and not stop.is_set():
+                commands.put(cmd)
+                while not stop.is_set():
+                    try:
+                        payload = results.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    if not stop.is_set():
+                        _http_json("POST", "/v1/dcc/commands/result", payload, timeout=4.0)
+                    break
         except Exception:
             pass
-        time.sleep(0.8)
+        stop.wait(0.8)
 
 
-def _ensure_poll_thread():
-    t = _STATE.get("poll_thread")
-    if t and t.is_alive():
-        return
-    _STATE["poll_stop"] = False
-    t = threading.Thread(target=_poll_loop, name="ThreeSIBridgePoll", daemon=True)
-    t.start()
-    _STATE["poll_thread"] = t
+def _stop_modeling():
+    if _STATE["stop"] is not None:
+        _STATE["stop"].set()
+    _STATE.update(session=None, stop=None, cmd_queue=None, results=None)
+    if bpy.app.timers.is_registered(_main_timer_tick):
+        bpy.app.timers.unregister(_main_timer_tick)
+
+
+def _start_modeling():
+    session, stop = uuid.uuid4().hex, threading.Event()
+    commands, results = queue.Queue(), queue.Queue()
+    _STATE.update(session=session, stop=stop, cmd_queue=commands, results=results)
+    bpy.app.timers.register(_main_timer_tick, first_interval=0.3, persistent=True)
+    threading.Thread(target=_poll_loop, args=(session, stop, commands, results),
+                     name="ThreeSIBridgePoll", daemon=True).start()
 
 
 def _collect_scene_info():
@@ -470,93 +481,51 @@ def _run_modeling_script(params):
 
 
 def _main_timer_tick():
-    if _STATE["poll_stop"]:
+    if not _STATE["session"]:
         return None
-
-    # 1. 处理 3SI 远程发来的指令（抓图 / 查场景 / 执行建模脚本）
     try:
-        while True:
-            cmd = _STATE["cmd_queue"].get_nowait()
-            cmd_id = cmd.get("id")
-            action = cmd.get("action")
-            params = cmd.get("params") if isinstance(cmd.get("params"), dict) else {}
-            try:
-                if action == "capture_viewport":
-                    ok, msg = _sync_viewport_now()
-                    payload = {"id": cmd_id, "ok": ok, "error": None if ok else msg, "result": {"status": msg}}
-                elif action == "get_scene_info":
-                    data = _collect_scene_info()
-                    payload = {"id": cmd_id, "ok": True, "data": data}
-                elif action == "run_script":
-                    data = _run_modeling_script(params)
-                    _STATE["status"] = f"Agent 建模完成 {datetime.datetime.now().strftime('%H:%M:%S')}"
-                    _tag_redraw_view3d()
-                    payload = {"id": cmd_id, "ok": True, "data": data}
-                else:
-                    payload = {"id": cmd_id, "ok": False, "error": f"暂不支持的指令：{action}"}
-            except Exception as exc:
-                payload = {"id": cmd_id, "ok": False, "error": str(exc)[:1000]}
-            try:
-                _http_json("POST", "/v1/dcc/commands/result", payload, timeout=4.0)
-            except Exception:
-                pass
+        cmd = _STATE["cmd_queue"].get_nowait()
     except queue.Empty:
-        pass
-
-    # 2. 实时跟随：检测镜头变动并等停稳 0.35s 后再推送（旋转中途不卡顿）
-    if _STATE["live_follow"] and not _STATE["push_busy"]:
-        sig = _camera_signature()
-        now = time.monotonic()
-        if sig is not None and sig != _STATE["last_sig"]:
-            if sig != _STATE["pending_sig"]:
-                _STATE["pending_sig"] = sig
-                _STATE["sig_changed_at"] = now
-            elif now - _STATE["sig_changed_at"] >= 0.35 and now - _STATE["last_push_at"] >= 0.45:
-                _STATE["pending_sig"] = None
-                _STATE["sig_changed_at"] = 0.0
-                _sync_viewport_now()
+        return 0.3
+    action = cmd.get("action")
+    try:
+        if action == "get_scene_info":
+            data = _collect_scene_info()
+        elif action == "run_script":
+            data = _run_modeling_script(cmd.get("params") or {})
         else:
-            _STATE["pending_sig"] = None
-            _STATE["sig_changed_at"] = 0.0
+            raise RuntimeError(f"暂不支持的指令：{action}")
+        payload = {"id": cmd["id"], "ok": True, "data": data}
+    except Exception as exc:
+        payload = {"id": cmd["id"], "ok": False, "error": str(exc)[:1000]}
+    _STATE["results"].put(payload)
+    return 0.3
 
-    return 0.35
-
-
-# ---------------------------------------------------------------------------
-# Blender Operators & UI Panel
-# ---------------------------------------------------------------------------
 
 class THREESI_OT_sync_viewport(bpy.types.Operator):
     bl_idname = "threesi.sync_viewport"
     bl_label = "同步当前视口到 3SI"
-    bl_description = "抓取当前 3D 视口画面并实时推送到 3SI Studio"
+    bl_description = "只发送当前视口画面一次，不导出模型"
 
     def execute(self, context):
         ok, msg = _sync_viewport_now()
         if ok:
-            self.report({"INFO"}, f"3SI 实时视口{msg}")
+            self.report({"INFO"}, msg)
             return {"FINISHED"}
         self.report({"ERROR"}, msg)
         return {"CANCELLED"}
 
 
-class THREESI_OT_toggle_follow(bpy.types.Operator):
-    bl_idname = "threesi.toggle_follow"
-    bl_label = "实时跟随镜头"
-    bl_description = "开启后，旋转/移动 Blender 镜头时自动同步最新画面到 3SI Studio"
+class THREESI_OT_toggle_modeling(bpy.types.Operator):
+    bl_idname = "threesi.toggle_modeling"
+    bl_label = "AI 建模连接"
+    bl_description = "允许 3SI 读取场景信息并执行建模脚本，默认关闭，仅本次会话有效"
 
     def execute(self, context):
-        _STATE["live_follow"] = not _STATE["live_follow"]
-        if _STATE["live_follow"]:
-            ok, msg = _sync_viewport_now()
-            if not ok:
-                _STATE["live_follow"] = False
-                self.report({"ERROR"}, msg)
-                return {"CANCELLED"}
-            self.report({"INFO"}, "已开启 3SI 实时跟随")
+        if _STATE["session"]:
+            _stop_modeling()
         else:
-            _STATE["status"] = "已停止实时跟随"
-            self.report({"INFO"}, "已关闭 3SI 实时跟随")
+            _start_modeling()
         _tag_redraw_view3d()
         return {"FINISHED"}
 
@@ -589,13 +558,10 @@ class VIEW3D_PT_threesi_bridge(bpy.types.Panel):
         layout.label(text=f"状态：{_STATE['status']}")
 
         box = layout.box()
-        box.label(text="实时画面联动（免导出）")
+        box.label(text="手动同步视口（免导出）")
         col = box.column(align=True)
         col.scale_y = 1.25
         col.operator("threesi.sync_viewport", icon="RENDER_STILL")
-        follow_text = "停止实时跟随" if _STATE["live_follow"] else "开启实时跟随（自动同步镜头）"
-        follow_icon = "PAUSE" if _STATE["live_follow"] else "PLAY"
-        col.operator("threesi.toggle_follow", text=follow_text, icon=follow_icon, depress=_STATE["live_follow"])
 
         box2 = layout.box()
         box2.label(text="完整模型导入（3D 视口）")
@@ -603,12 +569,14 @@ class VIEW3D_PT_threesi_bridge(bpy.types.Panel):
         col2.scale_y = 1.2
         col2.operator("threesi.export_model", icon="EXPORT")
 
+        enabled = bool(_STATE["session"])
+        layout.operator("threesi.toggle_modeling", text="关闭 AI 建模连接" if enabled else "开启 AI 建模连接", depress=enabled)
         layout.label(text="提示：请保持 3SI 桌面端处于打开状态", icon="INFO")
 
 
 _CLASSES = (
     THREESI_OT_sync_viewport,
-    THREESI_OT_toggle_follow,
+    THREESI_OT_toggle_modeling,
     THREESI_OT_export_model,
     VIEW3D_PT_threesi_bridge,
 )
@@ -617,16 +585,13 @@ _CLASSES = (
 def register():
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
-    _ensure_poll_thread()
-    if not bpy.app.timers.is_registered(_main_timer_tick):
-        bpy.app.timers.register(_main_timer_tick, first_interval=0.5, persistent=True)
 
 
 def unregister():
-    _STATE["poll_stop"] = True
-    _STATE["live_follow"] = False
-    if bpy.app.timers.is_registered(_main_timer_tick):
-        bpy.app.timers.unregister(_main_timer_tick)
+    _stop_modeling()
+    if bpy.app.timers.is_registered(_finish_upload):
+        bpy.app.timers.unregister(_finish_upload)
+    _STATE["upload"] = None
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)
 

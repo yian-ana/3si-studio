@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen, Bot, Box, Check, ChevronsUpDown, Copy, ExternalLink, Folder, Loader2, LogOut, MessageSquare,
-  PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Star, Users, X,
+  Plug, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Star, Users, X,
 } from 'lucide-react';
 import type { DesktopSkill, ProjectSummary } from '../types';
 import type { TrialStatus } from './TrialAccount';
+import { McpTools } from './McpTools';
 import { CommunityView } from './CommunityView';
 import { ResourceLibraryView } from './ResourceLibraryView';
 import { LanguageToggleButton, useI18n } from '../lib/i18n';
 
 
-export type HomeTab = 'projects' | 'community' | 'library';
+export type HomeTab = 'projects' | 'community' | 'library' | 'mcp';
 
 interface Props {
   projects: ProjectSummary[];
@@ -34,7 +35,9 @@ interface Props {
   onAgent(): void;
   agentOpen: boolean;
   importBusy: boolean;
+  onImportMax?: (file:File)=>void;
   onImportSkp?: (file: File, parentToken?: string) => Promise<void>;
+  onImportGlb?: (file: File, parentToken?: string) => Promise<void>;
   skills: DesktopSkill[];
   activeSkillId: string | null;
   onSelectActiveSkill(id: string | null): void;
@@ -46,7 +49,7 @@ interface Props {
 export function DesktopProjects({
   projects, loading, error, onRetry, defaultFolder, onCreate, onOpen,
   onOpenFromDisk, onChooseParent, onResolveSkpParent, onOpenFolder, onRename, onDelete,
-  onSettings, accountButton, trialStatus, onOpenCloudAccount, onDisconnectCloudAccount, onAgent, agentOpen, importBusy, onImportSkp,
+  onSettings, accountButton, trialStatus, onOpenCloudAccount, onDisconnectCloudAccount, onAgent, agentOpen, importBusy, onImportMax, onImportSkp, onImportGlb,
   skills, activeSkillId, onSelectActiveSkill, onRefreshSkills,
   activeTab: controlledTab, onTabChange,
 }: Props) {
@@ -63,6 +66,7 @@ export function DesktopProjects({
   const [editor, setEditor] = useState<'new' | ProjectSummary | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
+  const maxInput=useRef<HTMLInputElement>(null);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [location, setLocation] = useState<{ token: string; folder: string } | null>(null);
   const [actionError, setActionError] = useState('');
@@ -220,8 +224,15 @@ export function DesktopProjects({
 
   function prepareImport(files: FileList) {
     const file = files[0];
-    if (files.length !== 1 || !/\.skp$/i.test(file?.name ?? '')) {
-      setActionError(t('请一次选择一个 .skp 文件。', 'Please select one .skp file at a time.'));
+    if (files.length === 1 && onImportMax && /\.max$/i.test(file?.name ?? '')) {
+      setActionError('');setImportFile(null);setEditor(null);
+      onImportMax(file);
+      return;
+    }
+    const isSkp = Boolean(onImportSkp && /\.skp$/i.test(file?.name ?? ''));
+    const isGlb = Boolean(onImportGlb && /\.glb$/i.test(file?.name ?? ''));
+    if (files.length !== 1 || (!isSkp && !isGlb)) {
+      setActionError(t('请一次选择一个支持的模型文件（.skp、.max 或 .glb）。', 'Choose one supported .skp, .max, or .glb file.'));
       return;
     }
     setActiveTab('projects');
@@ -260,14 +271,15 @@ export function DesktopProjects({
     { id: 'projects', label: t('项目', 'Projects'), Icon: Folder, badge: projects.length || undefined },
     { id: 'community', label: t('公社', 'Community'), Icon: Users },
     { id: 'library', label: t('资源库', 'Library'), Icon: BookOpen },
+    { id: 'mcp', label: t('MCP 工具', 'MCP Tools'), Icon: Plug },
   ];
 
   return (
     <div
       className="desktop-interface desktop-studio-shell flex h-full flex-col bg-[var(--desktop-surface)]"
       ref={(node) => { if (node) node.inert = importBusy; }}
-      onDragOver={(event) => { if (onImportSkp) event.preventDefault(); }}
-      onDrop={(event) => { if (onImportSkp) { event.preventDefault(); if (!busy && !loading && !importBusy) prepareImport(event.dataTransfer.files); } }}
+      onDragOver={(event) => { if (onImportMax || onImportSkp) event.preventDefault(); }}
+      onDrop={(event) => { if (onImportMax || onImportSkp) { event.preventDefault(); if (!busy && !loading && !importBusy) prepareImport(event.dataTransfer.files); } }}
     >
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[var(--desktop-sidebar)] px-4">
         <div className="flex items-center gap-2.5">
@@ -321,11 +333,12 @@ export function DesktopProjects({
                   <button
                     key={id}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => setActiveTab(id)}
                     className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[14px] transition ${
                       active
-                        ? 'bg-white/[0.1] font-medium text-white'
-                        : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                        ? 'bg-[var(--desktop-active)] font-medium text-[var(--desktop-text)]'
+                        : 'text-[var(--desktop-muted)] hover:bg-[var(--desktop-hover)] hover:text-[var(--desktop-text)]'
                     }`}
                   >
                     <Icon size={17} className="shrink-0" />
@@ -497,6 +510,7 @@ export function DesktopProjects({
               onSkillSaved={() => void onRefreshSkills()}
             />
           )}
+          {activeTab === 'mcp' && <McpTools query={searchQuery} onSettings={onSettings} />}
           {activeTab === 'library' && (
             <ResourceLibraryView searchQuery={searchQuery} />
           )}
@@ -507,6 +521,10 @@ export function DesktopProjects({
                   <h1 className="text-[26px] font-semibold tracking-tight text-white">{t('项目', 'Projects')}</h1>
                 </div>
                 <div className="flex gap-2.5">
+                  {onImportMax&&<>
+                    <input type="file" accept=".max" hidden ref={maxInput} onChange={e=>{if(e.target.files?.length) prepareImport(e.target.files);e.target.value='';}}/>
+                    <button type="button" className="secondary-button" disabled={busy||loading||importBusy} onClick={()=>maxInput.current?.click()}><Box size={16}/>{t('导入 MAX','Import MAX')}</button>
+                  </>}
                   <button type="button" className="primary-button" disabled={busy || loading} onClick={() => {
                     setName(''); setLocation(null); setImportFile(null); setEditor('new');
                   }}><Plus size={16} /> {t('新建项目', 'New Project')}</button>
@@ -533,9 +551,11 @@ export function DesktopProjects({
               {importFile && (
                 <form className="mb-6 flex items-end gap-3 rounded-xl border border-white/[0.1] bg-[var(--desktop-card)] p-5" onSubmit={(event) => {
                   event.preventDefault();
-                  if (!onImportSkp) return;
+                  const isGlb = /\.glb$/i.test(importFile.name);
+                  const handler = isGlb ? onImportGlb : onImportSkp;
+                  if (!handler) return;
                   void perform(async () => {
-                    await onImportSkp(importFile, location?.token);
+                    await handler(importFile, location?.token);
                     setImportFile(null);
                   });
                 }}>

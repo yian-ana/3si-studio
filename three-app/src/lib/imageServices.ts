@@ -74,6 +74,20 @@ export function inferModelCapabilities(modelId: string, protocol = '', purpose: 
   };
 }
 
+// Public model IDs from the legacy Cloud catalog. Never infer from translated names.
+const legacyReferenceModels = new Set([
+  'a6876622-92cb-4d11-9b16-b83a008f719a',
+  'f2d24340-20e5-4a6b-99c2-56d931b9e293',
+  '596e018b-705c-4de1-ba2c-ea6bf88e0931',
+]);
+
+function optionCapabilities(profile: ImageServiceProfile, model: string, purpose: ServicePurpose) {
+  const caps = profile.modelCapabilities?.[model] ?? inferModelCapabilities(model, profile.protocol, purpose);
+  if (purpose !== 'video' || profile.id !== '3si-cloud' || caps.quoteRequired ||
+      caps.supportsReferenceVideo !== undefined || caps.videoEdit !== undefined || !legacyReferenceModels.has(model)) return caps;
+  return { ...caps, supportsReferenceVideo: true };
+}
+
 export function modelOptions(profiles: ImageServiceProfile[], purpose: ServicePurpose) {
   return profiles.filter(profile => profile.configured && profile.purposes.includes(purpose))
     .flatMap(profile => profile.models.map(model => ({
@@ -81,7 +95,7 @@ export function modelOptions(profiles: ImageServiceProfile[], purpose: ServicePu
       label: `${trGlobal(profile.name)} · ${trGlobal(profile.modelLabels?.[model] || model)}`,
       serviceName: trGlobal(profile.name),
       protocol: profile.protocol,
-      capabilities: profile.modelCapabilities?.[model] ?? inferModelCapabilities(model, profile.protocol, purpose),
+      capabilities: optionCapabilities(profile, model, purpose),
       pricing: profile.modelPricing?.[model] ?? null,
     })));
 }

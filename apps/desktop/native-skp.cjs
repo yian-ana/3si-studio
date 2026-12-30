@@ -139,6 +139,9 @@ async function importNativeSkp({ worker, db, user, file, initialWorkspace, paren
     const needsRebind = Boolean(workspace.materialBindings?.length &&
       (workspace.sketchUpLink?.modelHash !== modelHash || workspace.sketchUpLink?.cacheVersion !== cacheVersion));
     if (needsRebind) workspace.materialBindings = [];
+    if (workspace.sketchUpLink?.modelHash !== modelHash || workspace.sketchUpLink?.cacheVersion !== cacheVersion) {
+      delete workspace.viewportEdits;
+    }
     const syncedAt = new Date().toISOString();
     workspace.sketchUpLink = { modelHash, syncedAt, warnings, cacheVersion, hasModelEdges };
     db.saveProjectBundle(user, {

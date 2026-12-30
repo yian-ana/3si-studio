@@ -211,10 +211,9 @@ module ThreeSI
       fov = cam.perspective? ? cam.fov.to_f.round(2) : 35.0
       w = [view.vpwidth.to_i, 320].max
       h = [view.vpheight.to_i, 240].max
-      sig = "#{pos.join(',')}|#{tgt.join(',')}|#{fov}|#{w}x#{h}"
-      [{ name: 'SketchUp Viewport', fov: fov, position: pos, target: tgt, width: w, height: h }, sig]
+      { name: 'SketchUp Viewport', fov: fov, position: pos, target: tgt, width: w, height: h }
     rescue StandardError
-      [{ width: view.vpwidth.to_i, height: view.vpheight.to_i }, '']
+      { width: view.vpwidth.to_i, height: view.vpheight.to_i }
     end
 
     def bridge_http_async(method, path, payload = nil, &callback)
@@ -239,7 +238,7 @@ module ThreeSI
         @inflight_requests[req_key] = req
         req.start do |_request, response|
           @inflight_requests.delete(req_key) if @inflight_requests
-          code = response.status_code.to_i
+          code = response ? response.status_code.to_i : 0
           if code.between?(200, 299)
             body = response.body.to_s.strip
             parsed = body.empty? ? {} : (JSON.parse(body) rescue {})
@@ -261,7 +260,7 @@ module ThreeSI
       end
     end
 
-    def sync_live_viewport(silent: false, preview: false, async: false)
+    def send_viewport
       now_mono = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       if @live_syncing && @live_sync_started_at && (now_mono - @live_sync_started_at) > 10.0
         @live_syncing = false
@@ -272,13 +271,14 @@ module ThreeSI
       tmp_jpg = nil
       async_dispatched = false
       begin
+        raise '请先打开 3SI Studio。' unless bridge_info
         model = Sketchup.active_model
         view = model&.active_view
         raise '未找到可用的 SketchUp 视口。' unless view
 
         w = [view.vpwidth.to_i, 320].max
         h = [view.vpheight.to_i, 240].max
-        max_edge = preview ? 1280 : 1920
+        max_edge = 1920
         long_edge = [w, h].max
         if long_edge > max_edge
           scale = max_edge.to_f / long_edge.to_f
@@ -291,8 +291,8 @@ module ThreeSI
           filename: tmp_jpg,
           width: w,
           height: h,
-          antialias: !preview,
-          compression: preview ? 0.85 : 0.92
+          antialias: true,
+          compression: 0.92
         )
         raise 'SketchUp 视口抓图失败。' unless ok && File.file?(tmp_jpg) && File.size(tmp_jpg) > 64
 
@@ -300,7 +300,7 @@ module ThreeSI
         FileUtils.rm_f(tmp_jpg)
         tmp_jpg = nil
 
-        camera_hash, sig = live_camera_info(view)
+        camera_hash = live_camera_info(view)
         camera_hash[:width] = w
         camera_hash[:height] = h
         scene_name = model.path.empty? ? (model.title.to_s.strip.empty? ? 'SketchUpScene' : model.title) : File.basename(model.path, File.extname(model.path))
@@ -310,33 +310,21 @@ module ThreeSI
           sceneName: scene_name,
           sourcePath: model.path.to_s,
           version: "SketchUp #{Sketchup.version}",
-          capabilities: ['viewport', 'camera', 'scene-info', 'run-script'],
+          capabilities: ['manual-viewport', 'camera'],
           camera: camera_hash,
           image: "data:image/jpeg;base64,#{b64}"
         }
 
-        if async && defined?(Sketchup::Http::Request)
-          async_dispatched = bridge_http_async(:post, '/v1/dcc/viewport', payload) do |ok_req, err_msg, _res|
-            @live_syncing = false
-            if ok_req
-              @last_live_sig = sig
-              @last_live_push = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-              Sketchup.set_status_text("3SI 实时视口已同步 (#{Time.now.strftime('%H:%M:%S')})")
-            else
-              Sketchup.set_status_text("3SI 实时同步失败：#{err_msg}")
-            end
+        async_dispatched = bridge_http_async(:post, '/v1/dcc/viewport', payload) do |ok_req, err_msg, _res|
+          @live_syncing = false
+          if ok_req
+            Sketchup.set_status_text("3SI 视口已同步 (#{Time.now.strftime('%H:%M:%S')})")
+          else
+            UI.messagebox("同步到 3SI 失败。\n#{err_msg}")
           end
-          return async_dispatched
         end
-
-        bridge_http(:post, '/v1/dcc/viewport', payload, 6.0)
-        @last_live_sig = sig
-        @last_live_push = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        Sketchup.set_status_text("3SI 实时视口已同步 (#{Time.now.strftime('%H:%M:%S')})")
-        true
       rescue StandardError => error
-        Sketchup.set_status_text("3SI 实时同步失败：#{error.message}")
-        UI.messagebox("实时同步到 3SI 失败。\n#{error.message}") unless silent
+        UI.messagebox("同步到 3SI 失败。\n#{error.message}")
         false
       ensure
         FileUtils.rm_f(tmp_jpg) if tmp_jpg
@@ -344,93 +332,35 @@ module ThreeSI
       end
     end
 
-    def toggle_live_follow
-      if @live_follow
-        @live_follow = false
-        if @live_follow_timer
-          UI.stop_timer(@live_follow_timer)
-          @live_follow_timer = nil
-        end
-        Sketchup.set_status_text('已关闭 3SI 实时跟随。')
+    # 新会话不会执行上次关闭连接后才返回的指令。
+    def toggle_modeling
+      if @remote_poll_timer
+        UI.stop_timer(@remote_poll_timer)
+        @remote_poll_timer = @modeling_session = nil
+        Sketchup.set_status_text('已关闭 3SI AI 建模连接')
         return
       end
-
-      return unless sync_live_viewport(silent: false, preview: false, async: false)
-      @live_follow = true
-      @pending_live_sig = nil
-      @live_sig_changed_at = nil
-      @live_follow_timer = UI.start_timer(0.5, true) do
-        next unless @live_follow && !@live_syncing
-        view = Sketchup.active_model&.active_view
-        next unless view
-        _, sig = live_camera_info(view)
-        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        if sig != @last_live_sig
-          if sig != @pending_live_sig
-            @pending_live_sig = sig
-            @live_sig_changed_at = now
-          elsif @live_sig_changed_at && (now - @live_sig_changed_at) >= 5.0 && (now - (@last_live_push || 0.0)) >= 1.0
-            @pending_live_sig = nil
-            @live_sig_changed_at = nil
-            sync_live_viewport(silent: true, preview: true, async: false)
-          end
-        else
-          @pending_live_sig = nil
-          @live_sig_changed_at = nil
-        end
+      unless defined?(Sketchup::Http::Request)
+        UI.messagebox('此版本不支持异步连接，请升级 SketchUp 后使用 AI 建模。')
+        return
       end
-      Sketchup.set_status_text('已开启 3SI 实时跟随（停手 5 秒后自动同步）。')
-    end
-
-    def live_follow_active?
-      @live_follow == true
-    end
-
-    def start_remote_command_poll
-      return if @remote_poll_timer
-      @poll_fail_count = 0
-      @poll_next_at = 0.0
+      session = @modeling_session = SecureRandom.uuid
+      busy = false
       @remote_poll_timer = UI.start_timer(1.2, true) do
-        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        if @polling_cmd && @poll_started_at && (now - @poll_started_at) > 10.0
-          @polling_cmd = false
-        end
-        next if @live_syncing || @polling_cmd
-        next if now < (@poll_next_at || 0.0)
-        info = bridge_info
-        next unless info
-        @polling_cmd = true
-        @poll_started_at = now
-
-        if defined?(Sketchup::Http::Request)
-          dispatched = bridge_http_async(:get, '/v1/dcc/commands/next?provider=sketchup', nil) do |ok_req, _err_msg, res|
-            @polling_cmd = false
-            if ok_req
-              @poll_fail_count = 0
-              cmd = res.is_a?(Hash) ? res['command'] : nil
-              handle_remote_command(cmd) if cmd.is_a?(Hash) && cmd['id']
-            else
-              @poll_fail_count = (@poll_fail_count || 0) + 1
-              backoff = [@poll_fail_count * 2.0, 10.0].min
-              @poll_next_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + backoff
-            end
-          end
-          @polling_cmd = false unless dispatched
-        else
-          begin
-            res = bridge_http(:get, '/v1/dcc/commands/next?provider=sketchup', nil, 0.5)
-            @poll_fail_count = 0
+        next if @modeling_session != session || busy || @live_syncing || !bridge_info
+        busy = true
+        begin
+          bridge_http_async(:get, "/v1/dcc/commands/next?provider=sketchup&session=#{session}") do |ok, _err, res|
+            busy = false
+            next unless ok && @modeling_session == session
             cmd = res.is_a?(Hash) ? res['command'] : nil
             handle_remote_command(cmd) if cmd.is_a?(Hash) && cmd['id']
-          rescue StandardError
-            @poll_fail_count = (@poll_fail_count || 0) + 1
-            backoff = [@poll_fail_count * 2.0, 10.0].min
-            @poll_next_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + backoff
-          ensure
-            @polling_cmd = false
           end
+        rescue StandardError
+          busy = false
         end
       end
+      Sketchup.set_status_text('已开启 3SI AI 建模连接，再次点击可关闭')
     end
 
     def collect_scene_info
@@ -472,7 +402,7 @@ module ThreeSI
       end
       mats = model.materials.map(&:display_name).first(60)
       layers = model.layers.map(&:name).first(60)
-      cam_hash, = live_camera_info(model.active_view)
+      cam_hash = live_camera_info(model.active_view)
       {
         sceneName: model.path.empty? ? (model.title.to_s.strip.empty? ? 'SketchUpScene' : model.title) : File.basename(model.path, File.extname(model.path)),
         sourcePath: model.path.to_s,
@@ -528,36 +458,16 @@ module ThreeSI
       action = cmd['action'].to_s
       params = cmd['params'].is_a?(Hash) ? cmd['params'] : {}
       begin
-        if action == 'capture_viewport'
-          ok = sync_live_viewport(silent: true, preview: false, async: false)
-          bridge_http(:post, result_path, {
-            id: cmd['id'],
-            ok: ok,
-            error: ok ? nil : 'SketchUp 视口抓图失败'
-          }, 3.0)
-        elsif action == 'get_scene_info'
-          data = collect_scene_info
-          bridge_http(:post, result_path, { id: cmd['id'], ok: true, data: data }, 4.0)
-        elsif action == 'run_script'
-          data = run_modeling_script(params)
-          Sketchup.set_status_text("3SI Agent 已执行建模操作 (#{Time.now.strftime('%H:%M:%S')})")
-          bridge_http(:post, result_path, { id: cmd['id'], ok: true, data: data }, 4.0)
-        else
-          bridge_http(:post, result_path, {
-            id: cmd['id'],
-            ok: false,
-            error: "暂不支持的指令：#{action}"
-          }, 2.0)
-        end
+        data = case action
+               when 'get_scene_info' then collect_scene_info
+               when 'run_script' then run_modeling_script(params)
+               else raise "暂不支持的指令：#{action}"
+               end
+        result = { id: cmd['id'], ok: true, data: data }
       rescue StandardError => e
-        bridge_http(:post, result_path, {
-          id: cmd['id'],
-          ok: false,
-          error: e.message.to_s[0, 1000]
-        }, 3.0) rescue nil
+        result = { id: cmd['id'], ok: false, error: e.message.to_s[0, 1000] }
       end
-    rescue StandardError
-      # Ignore transient post-result failures.
+      bridge_http_async(:post, result_path, result)
     end
 
     unless file_loaded?(__FILE__)
@@ -567,33 +477,28 @@ module ThreeSI
       command.small_icon = File.join(__dir__, 'toolbar.png')
       command.large_icon = command.small_icon
 
-      live_sync_cmd = UI::Command.new('同步当前视口到 3SI') { sync_live_viewport(silent: false) }
-      live_sync_cmd.tooltip = '同步当前视口到 3SI（实时画面）'
+      live_sync_cmd = UI::Command.new('同步当前视口到 3SI') { send_viewport }
+      live_sync_cmd.tooltip = '只同步一次当前视口到 3SI'
       live_sync_cmd.status_bar_text = '免导出，直接将当前 SketchUp 视口画面同步到 3SI Studio 进行 AI 渲染。'
       live_sync_cmd.small_icon = command.small_icon
       live_sync_cmd.large_icon = command.large_icon
 
-      live_follow_cmd = UI::Command.new('3SI 实时跟随镜头') { toggle_live_follow }
-      live_follow_cmd.tooltip = '开启/关闭 3SI 实时跟随（自动同步镜头）'
-      live_follow_cmd.status_bar_text = '开启后，转动 SketchUp 镜头会自动同步最新画面到 3SI Studio。'
-      live_follow_cmd.small_icon = command.small_icon
-      live_follow_cmd.large_icon = command.large_icon
-      live_follow_cmd.set_validation_proc { live_follow_active? ? MF_CHECKED : MF_ENABLED }
+      modeling_cmd = UI::Command.new('AI 建模连接') { toggle_modeling }
+      modeling_cmd.tooltip = '开启或关闭 3SI AI 建模连接'
+      modeling_cmd.status_bar_text = '允许 3SI 读取场景信息和执行建模脚本，仅本次会话有效。'
+      modeling_cmd.set_validation_proc { @remote_poll_timer ? MF_CHECKED : MF_ENABLED }
 
       submenu = UI.menu('Extensions').add_submenu('3SI Studio')
       submenu.add_item(live_sync_cmd)
-      submenu.add_item(live_follow_cmd)
-      submenu.add_separator
       submenu.add_item(command)
+      submenu.add_separator
+      submenu.add_item(modeling_cmd)
 
       toolbar = UI::Toolbar.new('3SI')
       toolbar.add_item(live_sync_cmd)
-      toolbar.add_item(live_follow_cmd)
-      toolbar.add_separator
       toolbar.add_item(command)
       toolbar.get_last_state == TB_NEVER_SHOWN ? toolbar.show : toolbar.restore
       receive_path_request
-      start_remote_command_poll
       file_loaded(__FILE__)
     end
   end

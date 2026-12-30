@@ -4,7 +4,7 @@
 
 An open-source **Real-time 3D Viewport × AI Rendering Studio** for interior & architectural designers.
 
-- **协议 / License**：[MIT](./LICENSE) © 2026 3SI Studio
+- **客户端协议 / Client license**：[MIT](./LICENSE) © 2026 3SI Studio。独立 [MAX 转换组件](./tools/max-converter/README.md)采用 GPL-3.0-or-later。
 - **在线官网 / 免配置官方云服务**：[https://3sicloud.yiandesign.cc](https://3sicloud.yiandesign.cc)
 
 ---
@@ -81,4 +81,4 @@ npm run desktop:build
 
 ## 开源协议
 
-本项目基于 [MIT License](./LICENSE) 开源。你可以自由使用、修改、分发和用于商业项目，仅需保留版权声明与 LICENSE 文件。
+3SI Studio 客户端采用 [MIT License](./LICENSE)。独立 MAX 转换程序采用 [GPL-3.0-or-later](./tools/max-converter/COPYING)。第三方依赖与外部工具见[授权说明](./THIRD_PARTY_NOTICES.md)。

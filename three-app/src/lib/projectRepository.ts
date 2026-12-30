@@ -62,13 +62,23 @@ async function readApiResponse<T>(response: Response): Promise<T> {
 }
 
 async function uploadAsset(blob: Blob, projectId?: string) {
+  const mimeType = blob.type || 'application/octet-stream';
+  const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+  const rawResponse = await fetch(`/api/project-assets/raw${query}`, {
+    method: 'POST',
+    headers: { 'Content-Type': mimeType },
+    body: blob,
+  });
+  if (rawResponse.status !== 404) {
+    return readApiResponse<{ id: string; reference: string; mimeType: string }>(rawResponse);
+  }
   const dataUrl = await blobToDataUrl(blob);
   const response = await fetch('/api/project-assets', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       data: dataUrl,
-      mimeType: blob.type || 'application/octet-stream',
+      mimeType,
       projectId,
     }),
   });
@@ -103,6 +113,7 @@ function summarize(project: StoredProjectPayload): ProjectSummary {
 export class ServerProjectRepository implements ProjectRepository {
   private dataUrlAssetIds = new Map<string, string>();
   private modelAssetIds = new WeakMap<Blob, { projectId: string; assetId: string }>();
+  private backgroundAssetIds = new WeakMap<Blob, { projectId: string; assetId: string }>();
 
   async listProjects() {
     const response = await fetch(`/api/projects?kind=${PROJECT_KIND}`);
@@ -150,6 +161,7 @@ export class ServerProjectRepository implements ProjectRepository {
       hydrate(workspace) as Promise<Omit<ProjectWorkspace, 'modelBlob' | 'backgroundBlob'>>,
     ]);
     if (modelBlob && project.modelAssetId) this.modelAssetIds.set(modelBlob, { projectId: id, assetId: project.modelAssetId });
+    if (backgroundBlob && project.backgroundAssetId) this.backgroundAssetIds.set(backgroundBlob, { projectId: id, assetId: project.backgroundAssetId });
 
     return {
       id: project.id,
@@ -161,6 +173,18 @@ export class ServerProjectRepository implements ProjectRepository {
   }
 
   async saveProject(project: ProjectRecord, projectParentToken?: string) {
+    let nextParentToken = projectParentToken;
+    if (nextParentToken) {
+      const prep = await fetch('/api/projects/prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: project.id, name: project.name, projectParentToken: nextParentToken }),
+      });
+      if (prep.status !== 404) {
+        await readApiResponse<{ ok: true }>(prep);
+        nextParentToken = undefined;
+      }
+    }
     const pendingAssets = new Map<string, Promise<string>>();
     const persist = async (value: unknown): Promise<unknown> => {
       if (typeof value === 'string' && isDataUrl(value)) {
@@ -191,19 +215,22 @@ export class ServerProjectRepository implements ProjectRepository {
     const { modelBlob, backgroundBlob, ...workspace } = project.workspace;
     const cached = modelBlob ? this.modelAssetIds.get(modelBlob) : undefined;
     const cachedModel = cached?.projectId === project.id ? cached.assetId : undefined;
+    const cachedBg = backgroundBlob ? this.backgroundAssetIds.get(backgroundBlob) : undefined;
+    const cachedBgId = cachedBg?.projectId === project.id ? cachedBg.assetId : undefined;
     const [modelAsset, backgroundAsset, persistedWorkspace] = await Promise.all([
       modelBlob ? cachedModel ? Promise.resolve({ id: cachedModel }) : uploadAsset(modelBlob, project.id) : Promise.resolve(null),
-      backgroundBlob ? uploadAsset(backgroundBlob, project.id) : Promise.resolve(null),
+      backgroundBlob ? cachedBgId ? Promise.resolve({ id: cachedBgId }) : uploadAsset(backgroundBlob, project.id) : Promise.resolve(null),
       persist(workspace) as Promise<Omit<ProjectWorkspace, 'modelBlob' | 'backgroundBlob'>>,
     ]);
     if (modelBlob && modelAsset) this.modelAssetIds.set(modelBlob, { projectId: project.id, assetId: modelAsset.id });
+    if (backgroundBlob && backgroundAsset) this.backgroundAssetIds.set(backgroundBlob, { projectId: project.id, assetId: backgroundAsset.id });
 
     const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...project,
-        projectParentToken,
+        projectParentToken: nextParentToken,
         kind: PROJECT_KIND,
         modelAssetId: modelAsset?.id ?? workspace.sketchUpLink?.nativeAssetId ?? null,
         backgroundAssetId: backgroundAsset?.id ?? null,

@@ -21,7 +21,7 @@ import type { AgentAttachment, AgentEntry, AgentProvider, CanvasImageJob, Canvas
 import {
   AlertCircle,
   ArrowRight,
-  BookOpen,
+  BookOpen, Plug,
   Bot,
   Brush,
   Camera as CameraIcon,
@@ -57,11 +57,15 @@ import { ThreeViewport, type EditorView, type MirrorSurfaceSpec, type MotionVide
 import { DccLiveWorkspace, DCC_KEEP_VIEWPORT_DIRECTIVE, DCC_KEEP_VIEWPORT_DIRECTIVE_EN, type VisibleLivePin } from './components/DccLiveWorkspace';
 import { CameraMotionModal } from './components/CameraMotionModal';
 import { CAMERA_MOTION_PRESETS, motionLabelWithDirection, sampleCameraMotionPose, type CameraMotionConfig } from './lib/cameraMotion';
+import { McpTools } from './components/McpTools';
 import { DesktopProjects, type HomeTab } from './components/DesktopProjects';
 import { CommunityView } from './components/CommunityView';
 import { ResourceLibraryView } from './components/ResourceLibraryView';
 import { LibraryPickerModal } from './components/LibraryPickerModal';
 import { TrialAccount, TrialAccountButton, type TrialStatus } from './components/TrialAccount';
+import { EmbeddedObjectActions, useViewportEditor } from './components/ViewportTools';
+import { emptyEdits } from './lib/viewportEdits';
+import { MaxImport } from './components/MaxImport';
 import { DesktopSettings, desktop, type DesktopPreferences, type SettingsSection } from './components/DesktopSettings';
 import { LanguageToggleButton, isEnLocale, tGlobal, trGlobal, useI18n } from './lib/i18n';
 import { blobAsDataUrl, downloadImageSource, getImageDimensions } from './lib/imageTools';
@@ -1130,6 +1134,8 @@ export default function App() {
     setPrompt((current) => (isDefaultRenderPrompt(current) ? (isEn ? DEFAULT_RENDER_PROMPT_EN : DEFAULT_RENDER_PROMPT) : current));
   }, [isEn]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isCapturingRender, setIsCapturingRender] = useState(false);
+  const [maxInputFile,setMaxInputFile]=useState<File|null>(null);
   const [isOptimizingModel, setIsOptimizingModel] = useState(false);
   const [modelOptimizationSummary, setModelOptimizationSummary] = useState<string | null>(null);
   const [renderModelChoice, setRenderModelChoice] = useState<RenderModel | null>(null);
@@ -1143,7 +1149,7 @@ export default function App() {
   const [homeTab, setHomeTab] = useState<HomeTab>('projects');
   const [workspaceSidebarOpen, setWorkspaceSidebarOpen] = useState(false);
   const [workspaceSidebarQuery, setWorkspaceSidebarQuery] = useState('');
-  const [workspaceModal, setWorkspaceModal] = useState<'community' | 'library' | null>(null);
+  const [workspaceModal, setWorkspaceModal] = useState<'community' | 'library' | 'mcp' | null>(null);
   const loadDesktopSkills = useCallback(async () => {
     if (!desktop) return;
     try {
@@ -1268,14 +1274,14 @@ export default function App() {
   const dccOpenProjectRef = useRef<((id: string, opts?: { updateUrl?: boolean }) => Promise<void>) | null>(null);
   const dccCreateProjectRef = useRef<((name: string, opts?: { openAfterCreate?: boolean }) => Promise<string | null | undefined>) | null>(null);
   const [dccLiveActive, setDccLiveActive] = useState(false);
-  const [dccLiveRefreshing, setDccLiveRefreshing] = useState(false);
   const [dccGuideLoading, setDccGuideLoading] = useState(false);
   const [dccKeepViewportPrompt, setDccKeepViewportPrompt] = useState(true);
-  const [dccAutoCaptureOnRender, setDccAutoCaptureOnRender] = useState(true);
   const [dccAspectRatio, setDccAspectRatio] = useState<LiveAspectPreset>('auto');
   const [dccCameraChangedNotice, setDccCameraChangedNotice] = useState(false);
   const [replacingBindingId, setReplacingBindingId] = useState<string | null>(null);
   const [hoveredBindingId, setHoveredBindingId] = useState<string | null>(null);
+  const [materialDropTargetId, setMaterialDropTargetId] = useState<string | null>(null);
+  const copiedMaterialImageRef = useRef<string | null>(null);
   const [cameraMotionOpen, setCameraMotionOpen] = useState(false);
   const [motionPreviewing, setMotionPreviewing] = useState(false);
   const [motionRecording, setMotionRecording] = useState(false);
@@ -1358,8 +1364,7 @@ export default function App() {
   }
   const projectRenderChoice = renderServiceChoice ?? (renderModelChoice
     ? { serviceId: renderModelChoice === DEFAULT_GPT_IMAGE_MODEL ? 'gpt' : 'render', model: renderModelChoice } : null);
-  const defaultRenderChoice = desktopPreferences?.serviceAssignments?.render ?? cloudChoice;
-  const activeRenderChoice = projectRenderChoice ?? defaultRenderChoice;
+  const activeRenderChoice = projectRenderChoice;
   const activeRenderOption = configuredRenderOptions.find(item => choiceKey(item.choice) === choiceKey(activeRenderChoice));
   const activeRenderResolutions = (activeRenderOption?.capabilities?.resolutions?.filter(
     (r): r is GeminiImageSize => r === '1K' || r === '2K' || r === '4K' || r === '8K',
@@ -1430,22 +1435,49 @@ export default function App() {
     (item: { cameraId?: string }) => !item.cameraId || !viewedCameraId || item.cameraId === viewedCameraId,
     [viewedCameraId],
   );
+  const liveImage = !!(dccLiveActive && dccLiveFrame);
+  const toolsDisabled = projectScreen !== 'workspace' || activePage !== 'config' || !!(isCapturingRender || agentBusy ||
+    isOptimizingModel || sketchUpSyncing || maxInputFile || workspaceModal || desktopSettingsSection ||
+    isHistoryDialogOpen || isPromptDialogOpen || guidePreview || previewImage || cameraMotionOpen || cameraPlacement);
+  const viewEditor = useViewportEditor(liveImage ? 'live' : viewedCameraId ? 'camera:'+viewedCameraId : 'free',
+    !toolsDisabled && !liveImage && !isMaterialBindingMode && annotationMode === 'none', !liveImage);
+  const viewEditorCancel = viewEditor.cancel;
+  useEffect(() => { viewEditorCancel(); }, [editorView, viewEditorCancel]);
+  const {data:viewportEdits,reset:resetViewportEdits,visibility} = viewEditor;
+  const objectChanges = !!(viewEditor.hidden.length || viewportEdits.removed.length || Object.keys(viewportEdits.offsets).length);
+  const stopDrawing = () => {
+    setAnnotationMode('none');
+    setIsMaterialBindingMode(false);
+  };
+  useEffect(() => {
+    if (visibility.brushHidden && (annotationMode === 'brush' || annotationMode === 'eraser')) setAnnotationMode('none');
+    if (visibility.notesHidden) {
+      if (annotationMode === 'text') setAnnotationMode('none');
+      if (isMaterialBindingMode) setIsMaterialBindingMode(false);
+    }
+  }, [visibility, annotationMode, isMaterialBindingMode]);
   const activeMaterialBindings = useMemo(
-    () => materialBindings.filter((binding) => !binding.hidden && isAnnotationForActiveCamera(binding)),
-    [isAnnotationForActiveCamera, materialBindings],
+    () => {
+      const excluded = [...viewportEdits.removed, ...viewEditor.hidden];
+      return materialBindings.filter(binding => !binding.hidden && isAnnotationForActiveCamera(binding)
+        && !(visibility.notesHidden && binding.regions.some(region=>region.meshPath.startsWith('dcc-pin:')))
+        && !(excluded.length && binding.regions.length && binding.regions.every(region=>excluded.some(
+          path=>region.meshPath===path || region.meshPath.startsWith(path+'/')))));
+    },
+    [isAnnotationForActiveCamera, materialBindings, viewportEdits, visibility],
   );
   const currentCameraAnnotations = useMemo<ViewportAnnotations>(() => ({
     strokes: viewportAnnotations.strokes.filter(isAnnotationForActiveCamera),
     texts: viewportAnnotations.texts.filter(isAnnotationForActiveCamera),
   }), [isAnnotationForActiveCamera, viewportAnnotations]);
   const activeViewportAnnotations = useMemo<ViewportAnnotations>(() => ({
-    strokes: currentCameraAnnotations.strokes.filter((s) => !s.hidden),
-    texts: currentCameraAnnotations.texts.filter((item) => !item.hidden),
-  }), [currentCameraAnnotations]);
+    strokes: visibility.brushHidden ? [] : currentCameraAnnotations.strokes.filter((s) => !s.hidden),
+    texts: visibility.notesHidden ? [] : currentCameraAnnotations.texts.filter((item) => !item.hidden),
+  }), [currentCameraAnnotations,visibility]);
   const handleViewportAnnotationsChange = useCallback<React.Dispatch<React.SetStateAction<ViewportAnnotations>>>((nextOrUpdater) => {
     setViewportAnnotations((prev) => {
-      const keepStroke = (s: { cameraId?: string; hidden?: boolean }) => Boolean(s.hidden) || !isAnnotationForActiveCamera(s);
-      const keepText = (item: { cameraId?: string; hidden?: boolean }) => Boolean(item.hidden) || !isAnnotationForActiveCamera(item);
+      const keepStroke = (s: { cameraId?: string; hidden?: boolean }) => Boolean(visibility.brushHidden || s.hidden) || !isAnnotationForActiveCamera(s);
+      const keepText = (item: { cameraId?: string; hidden?: boolean }) => Boolean(visibility.notesHidden || item.hidden) || !isAnnotationForActiveCamera(item);
       const prevActive: ViewportAnnotations = {
         strokes: prev.strokes.filter((s) => !keepStroke(s)),
         texts: prev.texts.filter((item) => !keepText(item)),
@@ -1462,19 +1494,7 @@ export default function App() {
         ],
       };
     });
-  }, [isAnnotationForActiveCamera, viewedCameraId]);
-  const allCurrentCameraAnnotationsHidden = useMemo(() => {
-    const total = currentCameraAnnotations.strokes.length + currentCameraAnnotations.texts.length;
-    if (!total) return false;
-    return activeViewportAnnotations.strokes.length === 0 && activeViewportAnnotations.texts.length === 0;
-  }, [activeViewportAnnotations, currentCameraAnnotations]);
-  const toggleCurrentCameraAnnotationsHidden = useCallback(() => {
-    const nextHidden = !allCurrentCameraAnnotationsHidden;
-    setViewportAnnotations((prev) => ({
-      strokes: prev.strokes.map((s) => (isAnnotationForActiveCamera(s) ? { ...s, hidden: nextHidden } : s)),
-      texts: prev.texts.map((item) => (isAnnotationForActiveCamera(item) ? { ...item, hidden: nextHidden } : item)),
-    }));
-  }, [allCurrentCameraAnnotationsHidden, isAnnotationForActiveCamera]);
+  }, [isAnnotationForActiveCamera, viewedCameraId,visibility]);
   const visibleMaterialBindings = useMemo(
     () => materialBindings.filter((binding) => binding.category === activeMaterialCategory && isAnnotationForActiveCamera(binding)),
     [activeMaterialCategory, isAnnotationForActiveCamera, materialBindings],
@@ -1503,6 +1523,7 @@ export default function App() {
     return map;
   }, [activeMaterialBindings]);
   const visibleLivePins = useMemo<VisibleLivePin[]>(() => {
+    if (visibility.notesHidden) return [];
     const pins: VisibleLivePin[] = [];
     let maxPin = 0;
     for (const binding of activeMaterialBindings) {
@@ -1522,7 +1543,11 @@ export default function App() {
           targetY: ry,
           labelX: region.pinLabelX ?? Math.min(0.92, Math.max(0.02, rx - 0.02)),
           labelY: region.pinLabelY ?? Math.max(0.03, ry - 0.08),
-          objectName: binding.objectName,
+          objectName: typeof binding.objectName === 'string'
+            ? binding.objectName
+            : binding.instruction
+                .replace(/^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*#[0-9A-Fa-f]{6}$/i, '')
+                .split(/\r?\n/)[0],
           instruction: binding.instruction,
           hasReference: Boolean(binding.referenceImage),
           active,
@@ -1547,7 +1572,7 @@ export default function App() {
       });
     }
     return pins;
-  }, [highlightedBindingId, hoveredBindingId, materialBindings, pinNumberByBindingId, selectedMaterialRegions]);
+  }, [highlightedBindingId, hoveredBindingId, activeMaterialBindings, visibility.notesHidden, pinNumberByBindingId, selectedMaterialRegions]);
   const previewRegions = regionDialogBinding?.regions;
   useEffect(() => {
     if (!previewRegions || previewRegions.some((r) => r.meshPath.startsWith('dcc-pin:'))) {
@@ -1611,13 +1636,14 @@ export default function App() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (agentPending.current || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey
         || document.querySelector('dialog[open]')) return;
-      if (projectScreen !== 'workspace' || activePage !== 'config' || annotationMode !== 'none' || isGenerating
+      if (projectScreen !== 'workspace' || activePage !== 'config' || annotationMode !== 'none' || isCapturingRender
         || isHistoryDialogOpen || isPromptDialogOpen || guidePreview || previewImage) return;
       const onDisplayMenu = event.target instanceof HTMLSelectElement &&
         (event.target.getAttribute('aria-label') === '视口显示模式' || event.target.getAttribute('aria-label') === 'Viewport Display Mode');
       if (event.code === 'F4' && sketchUpLink?.nativeAssetId && (!isEditableTarget(event.target) || onDisplayMenu)) {
         event.preventDefault();
-        if (!modelEdgesUrl) showMissingModelEdges();
+        if (objectChanges) setSketchUpNotice(tGlobal('编辑物体后暂停叠加原始边线。','Original edges are paused while objects are edited.'));
+        else if (!modelEdgesUrl) showMissingModelEdges();
         else if (displayMode === 'wireframe') {
           setDisplayMode(lastSolidMode.current);
           setShowModelEdges(true);
@@ -1648,7 +1674,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activePage, annotationMode, cameraPlacement, cameras, changeEditorView, displayMode, guidePreview, isGenerating,
+  }, [activePage, annotationMode, cameraPlacement, cameras, objectChanges, changeEditorView, displayMode, guidePreview, isCapturingRender,
     isHistoryDialogOpen, isPromptDialogOpen, modelEdgesUrl, previewImage, projectScreen, selectedCameraId,
     showMissingModelEdges, sketchUpLink?.nativeAssetId, viewCamera]);
 
@@ -1794,6 +1820,7 @@ export default function App() {
     autoRemoveMaterialBackground,
     materialBindings,
     viewportAnnotations,
+    viewportEdits,
     history,
     canvasNodes,
     canvasEdges,
@@ -1833,6 +1860,7 @@ export default function App() {
     viewedCameraId,
     lastViewedCameraId,
     viewportAnnotations,
+    viewportEdits,
   ]);
 
   const applyWorkspace = useCallback((workspace: ProjectWorkspace, reopening = false) => {
@@ -1840,6 +1868,7 @@ export default function App() {
     const resumeId = [workspace.viewedCameraId, workspace.lastViewedCameraId, workspace.selectedCameraId]
       .find(id => restoredCameras.some(camera => camera.id === id)) ?? restoredCameras[0]?.id ?? null;
     setModelOptimizationSummary(null);
+    resetViewportEdits(workspace.viewportEdits);
     setModelBlob(workspace.modelBlob);
     setGuidePreview(null);
     setSketchUpLink(workspace.sketchUpLink);
@@ -1851,7 +1880,8 @@ export default function App() {
     setDisplayMode('textured');
     lastSolidMode.current = 'textured';
     setSelectedCameraId(reopening ? resumeId : workspace.selectedCameraId);
-    setViewedCameraId(reopening ? resumeId : workspace.viewedCameraId);
+    const restoreFreeView = workspace.viewportEdits?.views?.free && !workspace.viewedCameraId;
+    setViewedCameraId(reopening && !restoreFreeView ? resumeId : workspace.viewedCameraId);
     setLastViewedCameraId(reopening ? resumeId : workspace.lastViewedCameraId ?? workspace.viewedCameraId);
     const loadedMode = workspace.promptSelections?.generationMode ?? defaultPromptSelections.generationMode;
     setPrompt(workspace.prompt?.trim() ? workspace.prompt : (loadedMode === 'normal_render' ? DEFAULT_RENDER_PROMPT : ''));
@@ -1925,7 +1955,7 @@ export default function App() {
       const number = Number(camera.name.match(/^(?:Camera|相机) (\d+)$/)?.[1]);
       return Number.isSafeInteger(number) && number < Number.MAX_SAFE_INTEGER ? Math.max(sequence, number) : sequence;
     }, restoredCameras.length);
-  }, [promptPresetCatalog]);
+  }, [promptPresetCatalog, resetViewportEdits]);
 
   const updateProjectSummary = useCallback((summary: ProjectSummary) => {
     setProjects((items) => [summary, ...items.filter((item) => item.id !== summary.id)]
@@ -1960,7 +1990,7 @@ export default function App() {
   }, [collectWorkspace, updateProjectSummary]);
 
   const flushDesktopProject = useCallback(async () => {
-    if (sketchUpPending.current || agentPending.current || desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current || webCanvasSubmissions.current > 0 || isOptimizingModel) {
+    if (maxInputFile || motionRecording || sketchUpPending.current || agentPending.current || desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current || webCanvasSubmissions.current > 0 || isOptimizingModel) {
       const busyMessage = tGlobal('请等待当前任务完成后再离开项目。', 'Please wait for the active task to finish before leaving the project.');
       setError(busyMessage);
       if (desktop) setSketchUpNotice(busyMessage);
@@ -1970,7 +2000,7 @@ export default function App() {
     const saved = await saveCurrentProject();
     if (!saved && desktop) setSketchUpNotice(tGlobal('项目保存失败，请检查磁盘空间或保存目录后再关闭。', 'Project save failed. Please check disk space and your save folder before closing.'));
     return saved;
-  }, [isOptimizingModel, saveCurrentProject]);
+  }, [maxInputFile, motionRecording, isOptimizingModel, saveCurrentProject]);
 
   useEffect(() => desktop?.onBeforeClose(async () => {
     if (isTrialLocked) return true;
@@ -1999,25 +2029,197 @@ export default function App() {
     setViewedCameraId(null);
   };
 
+  const requestMaxImport = (file: File) => {
+    if (!desktop?.maxConvert || maxInputFile) return;
+    if (isOptimizingModel || sketchUpSyncing || agentBusy || sketchUpPending.current || agentPending.current ||
+        desktopRenderPending.current || desktopAnalysisPending.current || canvasJobPending.current) {
+      setSketchUpNotice(t('请等待当前任务完成后再导入 MAX。','Finish the current task before importing MAX.'));
+      return;
+    }
+    if (!requireAuth(t('请先登录再导入模型','Sign in to import a model'))) return;
+    setMaxInputFile(file);
+  };
+  const isCurrentWorkspaceSceneEmpty = isWorkspaceReadyRef.current
+    && Boolean(activeProjectRef.current)
+    && !modelBlob
+    && !sketchUpLink?.nativeAssetId
+    && sceneObjects.length === 0
+    && !backgroundBlob
+    && cameras.length === 0
+    && materialBindings.length === 0
+    && viewportAnnotations.strokes.length === 0
+    && viewportAnnotations.texts.length === 0
+    && canvasNodes.length === 0
+    && !(webCanvas?.workflow?.nodes?.length);
+
+  const saveMaxModel = async (id: string) => {
+    if (!desktop?.maxSave) throw Error(t('请重新打开桌面端。','Reopen the desktop app.'));
+    if (isWorkspaceReadyRef.current && !await saveCurrentProject()) throw Error(t('请先保存当前项目。','Save the current project first.'));
+    const active = activeProjectRef.current;
+    const reuseEmptyActive = isCurrentWorkspaceSceneEmpty && active
+      ? { id: active.id, name: active.name, createdAt: active.createdAt }
+      : undefined;
+    const baseWorkspace = reuseEmptyActive
+      ? {
+          ...collectWorkspace(),
+          modelBlob: null,
+          sketchUpLink: undefined,
+          sceneObjects: [],
+          cameras: [],
+          selectedCameraId: null,
+          viewedCameraId: null,
+          materialBindings: [],
+          viewportAnnotations: emptyViewportAnnotations(),
+          viewportEdits: emptyEdits(),
+        }
+      : createEmptyWorkspace(promptPresetCatalog?.defaults ?? defaultPromptSelections);
+    const summary = await desktop.maxSave(id, baseWorkspace, reuseEmptyActive);
+    updateProjectSummary(summary);
+    await openProject(summary.id,{updateUrl:true,skipSave:true});
+    if (!isWorkspaceReadyRef.current || activeProjectRef.current?.id !== summary.id) {
+      setProjectError(t('已保存到项目库，请从项目库打开。','Saved to Projects. Open it from the library.'));
+    }
+  };
+
+  const importLibraryGlb = async (file: File, projectParentToken?: string) => {
+    if (!requireAuth(t('请先登录再导入模型', 'Sign in to import a model'))) return;
+    if (!/\.glb$/i.test(file.name)) {
+      setSketchUpNotice(t('请选择 .glb 模型文件。', 'Please select a .glb model file.'));
+      return;
+    }
+    setSketchUpSyncing(true);
+    setSketchUpNotice(t(`读取并优化模型 · ${file.name}…`, `Reading & optimizing · ${file.name}…`));
+    try {
+      const { model, summary } = await optimizeModelFile(file);
+      const now = new Date().toISOString();
+      const projectName = file.name.replace(/\.glb$/i, '').trim() || t('导入的模型', 'Imported Model');
+      const workspace = createEmptyWorkspace(promptPresetCatalog?.defaults ?? defaultPromptSelections);
+      workspace.modelBlob = model;
+      const project: ProjectRecord = {
+        id: crypto.randomUUID(),
+        name: projectName,
+        createdAt: now,
+        updatedAt: now,
+        workspace,
+      };
+      const savedSummary = await projectRepository.saveProject(project, projectParentToken);
+      updateProjectSummary(savedSummary);
+      await openProject(savedSummary.id, { updateUrl: true, skipSave: true });
+      setModelOptimizationSummary(summary);
+      setSketchUpNotice(t(`已导入并保存为项目「${savedSummary.name}」。`, `Imported and saved as project "${savedSummary.name}".`));
+    } finally {
+      setSketchUpSyncing(false);
+    }
+  };
+
   const importModelFileToWorkspace = async (file: File) => {
+    if (isOptimizingModel || sketchUpSyncing || Boolean(maxInputFile) || isCapturingRender) return;
+    if (desktop && /\.max$/i.test(file.name)) {
+      requestMaxImport(file);
+      return;
+    }
     if (desktop && /\.skp$/i.test(file.name)) {
       await importLibrarySkp(file);
       return;
     }
     if (!file.name.toLowerCase().endsWith('.glb')) {
       setError(desktop
-        ? t('请选择 .skp 或 .glb 三维模型文件。', 'Please select a .skp or .glb 3D model file.')
+        ? t('请选择 .max、.skp 或 .glb 三维模型文件。', 'Please select a .max, .skp or .glb model.')
         : t('请选择单文件 .glb 模型。', 'Please select a single-file .glb 3D model.'));
       return;
+    }
+    const hasExistingSceneWork = Boolean(
+      modelBlob
+      || sketchUpLink?.nativeAssetId
+      || sceneObjects.length > 0
+      || cameras.length > 0
+      || materialBindings.length > 0
+      || viewportAnnotations.strokes.length > 0
+      || viewportAnnotations.texts.length > 0
+      || objectChanges,
+    );
+    if (hasExistingSceneWork) {
+      const ok = window.confirm(t(
+        '替换当前项目的三维模型将清空现有的相机、材质绑定、标注和视口物体编辑。确定替换当前模型吗？',
+        'Replacing the 3D model in this project will clear existing cameras, material bindings, annotations, and viewport object edits. Replace current model?',
+      ));
+      if (!ok) return;
     }
     setError(null);
     setModelOptimizationSummary(null);
     setIsOptimizingModel(true);
     try {
       const { model, summary } = await optimizeModelFile(file);
+      const active = activeProjectRef.current;
+      const canPersistImmediately = Boolean(active && isWorkspaceReadyRef.current);
+
+      if (canPersistImmediately && active) {
+        if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+        const nextWorkspace: ProjectWorkspace = {
+          ...collectWorkspace(),
+          modelBlob: model,
+          sketchUpLink: undefined,
+          sceneObjects: [],
+          cameras: [],
+          selectedCameraId: null,
+          viewedCameraId: null,
+          materialBindings: [],
+          viewportAnnotations: emptyViewportAnnotations(),
+          viewportEdits: emptyEdits(),
+          stylePromptAnalysisDraft: null,
+        };
+        let saveErr: unknown = null;
+        const persistImportedGlb = async () => {
+          setSaveStatus('saving');
+          const updatedAt = new Date().toISOString();
+          try {
+            const savedSummary = await projectRepository.saveProject({ ...active, updatedAt, workspace: nextWorkspace });
+            if (activeProjectRef.current?.id === active.id) activeProjectRef.current = { ...active, updatedAt };
+            updateProjectSummary(savedSummary);
+            setSaveStatus('saved');
+            return true;
+          } catch (saveError) {
+            saveErr = saveError;
+            setSaveStatus('failed');
+            return false;
+          }
+        };
+        let persistedOk = false;
+        if (desktop) {
+          const queued = desktopSaveQueue.current.then(persistImportedGlb, persistImportedGlb);
+          desktopSaveQueue.current = queued.catch(() => false);
+          persistedOk = Boolean(await queued);
+        } else {
+          persistedOk = await persistImportedGlb();
+        }
+        if (!persistedOk) {
+          throw new Error(saveErr instanceof Error
+            ? t(`项目保存失败，已保留原模型与编辑：${saveErr.message}`, `Failed to save project; original model & edits preserved: ${saveErr.message}`)
+            : t('项目保存失败，已保留原模型与编辑。', 'Failed to save project; original model & edits preserved.'));
+        }
+        flushSync(() => {
+          setSceneObjects([]);
+          clearRenderCameras();
+          resetViewportEdits();
+          setModelBlob(model);
+          setSketchUpLink(undefined);
+          setMaterialBindings([]);
+          setSelectedMaterialRegions([]);
+          setIsMaterialBindingMode(false);
+          setViewportAnnotations(emptyViewportAnnotations());
+          setAnnotationMode('none');
+          setStylePromptAnalysisDraft(null);
+          setStylePromptAnalysisStatus('');
+          setModelOptimizationSummary(summary);
+          setSaveStatus('saved');
+        });
+        viewportRef.current?.resetCamera();
+        return;
+      }
 
       setSceneObjects([]);
       clearRenderCameras();
+      resetViewportEdits();
       setModelBlob(model);
       setSketchUpLink(undefined);
       setMaterialBindings([]);
@@ -2190,52 +2392,248 @@ export default function App() {
     if (file) await bindMaterialReferenceFile(file);
   };
 
-  const pasteMaterialReferenceFromClipboard = useCallback(async () => {
-    if (selectedMaterialRegions.length === 0) {
-      setError(tGlobal('请先开启材质绑定模式，并点击模型表面选择材质区域。', 'Enable Material Binding mode first, then click a surface region to select it.'));
-      return;
-    }
-    if (!navigator.clipboard?.read) {
-      setError(tGlobal('当前浏览器不支持主动读取剪贴板。请直接按 Ctrl+V，或使用“上传材质”。', 'Direct clipboard read is not supported. Press Ctrl+V or click "Upload Material".'));
-      return;
-    }
+  const applyMaterialDataUrlToBinding = useCallback((bindingId: string, referenceImage: string) => {
+    setMaterialBindings((items) => items.map((entry) => {
+      if (entry.id !== bindingId) return entry;
+      const cleanedInstruction = /^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*#[0-9A-Fa-f]{6}$/i.test(entry.instruction.trim())
+        ? ''
+        : entry.instruction;
+      return { ...entry, referenceImage, instruction: cleanedInstruction };
+    }));
+    setError(null);
+  }, []);
+
+  const handleDropMaterialOnBinding = useCallback(async (bindingId: string, file: File) => {
     try {
-      const clipboardItems = await navigator.clipboard.read();
-      for (const clipboardItem of clipboardItems) {
-        const imageType = clipboardItem.types.find((type) => type.startsWith('image/'));
-        if (!imageType) continue;
-        const blob = await clipboardItem.getType(imageType);
-        const extension = imageType.split('/')[1]?.split('+')[0] || 'png';
-        await bindMaterialReferenceFile(new File([blob], `clipboard-material-${Date.now()}.${extension}`, { type: imageType }));
-        return;
-      }
-      setError(tGlobal('剪贴板中没有可用图片。请先从微信、网页或截图工具复制图片。', 'No image found in clipboard. Copy an image first.'));
-    } catch {
-      setError(tGlobal('无法读取剪贴板图片。请允许剪贴板权限，或直接按 Ctrl+V / 使用“上传材质”。', 'Cannot read clipboard image. Press Ctrl+V directly or click "Upload Material".'));
+      const valid = await validateReferenceImage(file);
+      const referenceImage = await readFileAsDataUrl(valid);
+      applyMaterialDataUrlToBinding(bindingId, referenceImage);
+      setHighlightedBindingId(bindingId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tGlobal('无法读取拖入的材质图片，请拖入 PNG、JPG 或 WebP 图片。', 'Cannot decode dropped texture. Please drop a PNG, JPG, or WebP image.'));
     }
-  }, [bindMaterialReferenceFile, selectedMaterialRegions.length]);
+  }, [applyMaterialDataUrlToBinding]);
+
+  const readClipboardMaterialDataUrl = useCallback(async (): Promise<string | null> => {
+    if (desktop?.readClipboardImage) {
+      try {
+        const nativeDataUrl = await desktop.readClipboardImage();
+        if (nativeDataUrl) return nativeDataUrl;
+      } catch {}
+    }
+    if (navigator.clipboard?.read) {
+      try {
+        const clipboardItems = await navigator.clipboard.read();
+        for (const item of clipboardItems) {
+          const imageType = item.types.find((type) => type.startsWith('image/'));
+          if (!imageType) continue;
+          const blob = await item.getType(imageType);
+          return await blobAsDataUrl(blob);
+        }
+      } catch {}
+    }
+    return copiedMaterialImageRef.current;
+  }, []);
+
+  const copyBindingMaterialToClipboard = useCallback(async (bindingId: string): Promise<boolean> => {
+    const binding = materialBindings.find((item) => item.id === bindingId);
+    if (!binding?.referenceImage) return false;
+    copiedMaterialImageRef.current = binding.referenceImage;
+    if (desktop?.writeClipboardImage) {
+      try {
+        await desktop.writeClipboardImage(binding.referenceImage);
+      } catch {}
+    } else if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      try {
+        const resp = await fetch(binding.referenceImage);
+        const blob = await resp.blob();
+        const pngBlob = blob.type === 'image/png' ? blob : new Blob([blob], { type: 'image/png' });
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      } catch {}
+    }
+    setSketchUpNotice(tGlobal('已复制材质贴图（可按 Ctrl+V 粘贴到其他材质区域）', 'Copied material texture (press Ctrl+V on another target to paste)'));
+    return true;
+  }, [materialBindings]);
+
+  const resolveActiveMaterialPasteTargetId = useCallback((): string | null => {
+    if (regionDialogBindingId && materialBindings.some((b) => b.id === regionDialogBindingId)) {
+      return regionDialogBindingId;
+    }
+    if (
+      projectScreen !== 'workspace'
+      || activePage !== 'config'
+      || guidePreview
+      || previewImage
+      || isHistoryDialogOpen
+      || isPromptDialogOpen
+      || cameraMotionOpen
+      || workspaceModal
+      || desktopSettingsSection
+    ) {
+      return null;
+    }
+    if (highlightedBindingId && materialBindings.some((b) => b.id === highlightedBindingId)) {
+      return highlightedBindingId;
+    }
+    return null;
+  }, [
+    activePage,
+    cameraMotionOpen,
+    desktopSettingsSection,
+    guidePreview,
+    highlightedBindingId,
+    isHistoryDialogOpen,
+    isPromptDialogOpen,
+    materialBindings,
+    previewImage,
+    projectScreen,
+    regionDialogBindingId,
+    workspaceModal,
+  ]);
 
   useEffect(() => {
+    let pasteHandledAt = 0;
+    let fallbackPasteTimer = 0;
+    const isCleanConfigSurface = () => (
+      projectScreen === 'workspace'
+      && activePage === 'config'
+      && !guidePreview
+      && !previewImage
+      && !isHistoryDialogOpen
+      && !isPromptDialogOpen
+      && !cameraMotionOpen
+      && !workspaceModal
+      && !desktopSettingsSection
+      && !document.querySelector('dialog[open]')
+    );
+
+    const extractEventImageFile = (clipboardData: DataTransfer | null): File | null => {
+      if (!clipboardData) return null;
+      const fromItems = fileFromClipboardItems(clipboardData.items);
+      if (fromItems) return fromItems;
+      for (const f of Array.from(clipboardData.files || [])) {
+        if (f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name)) return f;
+      }
+      return null;
+    };
+
     const handlePaste = (event: ClipboardEvent) => {
-      if (activePage !== 'config' || !isMaterialBindingMode || selectedMaterialRegions.length === 0 || isRemovingMaterialBackground) return;
-      const target = event.target;
-      if (target instanceof HTMLElement && (
-        target.matches('input, textarea, select, [data-custom-select]')
-        || Boolean(target.closest('[data-custom-select]'))
-        || target.isContentEditable
-        || Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'))
-      )) return;
-      const file = event.clipboardData ? fileFromClipboardItems(event.clipboardData.items) : null;
-      if (!file) {
-        setError(tGlobal('剪贴板中没有可用图片。请先从微信、网页或截图工具复制图片。', 'No image found in clipboard. Copy an image first.'));
+      if (isRemovingMaterialBackground) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest('.desktop-agent-panel')) return;
+
+      const targetBindingId = resolveActiveMaterialPasteTargetId();
+      const canCreateFromRegions = !targetBindingId && isCleanConfigSurface() && isMaterialBindingMode && selectedMaterialRegions.length > 0;
+      if (!targetBindingId && !canCreateFromRegions) return;
+
+      const inEditable = isEditableTarget(target);
+      const imageFile = extractEventImageFile(event.clipboardData);
+      if (imageFile) {
+        event.preventDefault();
+        pasteHandledAt = Date.now();
+        if (targetBindingId) {
+          void handleDropMaterialOnBinding(targetBindingId, imageFile);
+        } else {
+          void bindMaterialReferenceFile(imageFile);
+        }
         return;
       }
+
+      const plainText = event.clipboardData?.getData('text/plain') ?? '';
+      if (inEditable && plainText) return;
+
+      // Windows Explorer Ctrl+C file copy puts FileNameW on native clipboard without image items in DOM paste event
       event.preventDefault();
-      void bindMaterialReferenceFile(file);
+      pasteHandledAt = Date.now();
+      void (async () => {
+        const dataUrl = await readClipboardMaterialDataUrl();
+        if (!dataUrl) {
+          if (regionDialogBindingId || !inEditable) {
+            setError(tGlobal('剪贴板中没有可用图片。请先复制图片（或复制贴图文件），或直接将图片拖入材质框。', 'No image found in clipboard. Copy an image/file first, or drag & drop a texture onto the card.'));
+          }
+          return;
+        }
+        if (targetBindingId) {
+          applyMaterialDataUrlToBinding(targetBindingId, dataUrl);
+        } else if (canCreateFromRegions) {
+          const resp = await fetch(dataUrl);
+          const blob = await resp.blob();
+          const ext = (blob.type.split('/')[1] || 'png').split('+')[0];
+          await bindMaterialReferenceFile(new File([blob], `clipboard-material-${Date.now()}.${ext}`, { type: blob.type || 'image/png' }));
+        }
+      })();
     };
+
+    const handleClipboardHotkeys = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'c' && key !== 'v') return;
+      const target = event.target instanceof HTMLElement ? event.target : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      if (target?.closest('.desktop-agent-panel')) return;
+
+      const targetBindingId = resolveActiveMaterialPasteTargetId();
+      const canCreateFromRegions = !targetBindingId && isCleanConfigSurface() && isMaterialBindingMode && selectedMaterialRegions.length > 0;
+
+      if (key === 'c') {
+        if (!targetBindingId) return;
+        if (isEditableTarget(target)) return;
+        const selectionText = window.getSelection?.()?.toString() ?? '';
+        if (selectionText.trim()) return;
+        const binding = materialBindings.find((b) => b.id === targetBindingId);
+        if (!binding?.referenceImage) return;
+        event.preventDefault();
+        void copyBindingMaterialToClipboard(targetBindingId);
+        return;
+      }
+
+      // Ctrl+V fallback when Chromium doesn't dispatch a DOM paste event (e.g. non-input focus with CF_HDROP file copy)
+      if (key === 'v') {
+        if (!targetBindingId && !canCreateFromRegions) return;
+        if (isEditableTarget(target)) return;
+        if (fallbackPasteTimer) window.clearTimeout(fallbackPasteTimer);
+        fallbackPasteTimer = window.setTimeout(() => {
+          fallbackPasteTimer = 0;
+          if (Date.now() - pasteHandledAt < 180) return;
+          void (async () => {
+            const dataUrl = await readClipboardMaterialDataUrl();
+            if (!dataUrl) {
+              setError(tGlobal('剪贴板中没有可用图片。请先复制图片（或复制贴图文件），或直接将图片拖入材质框。', 'No image found in clipboard. Copy an image/file first, or drag & drop a texture onto the card.'));
+              return;
+            }
+            if (targetBindingId) {
+              applyMaterialDataUrlToBinding(targetBindingId, dataUrl);
+            } else if (canCreateFromRegions) {
+              const resp = await fetch(dataUrl);
+              const blob = await resp.blob();
+              const ext = (blob.type.split('/')[1] || 'png').split('+')[0];
+              await bindMaterialReferenceFile(new File([blob], `clipboard-material-${Date.now()}.${ext}`, { type: blob.type || 'image/png' }));
+            }
+          })();
+        }, 40);
+      }
+    };
+
     window.addEventListener('paste', handlePaste);
-    return () => window.removeEventListener('paste', handlePaste);
-  }, [activePage, bindMaterialReferenceFile, isMaterialBindingMode, isRemovingMaterialBackground, selectedMaterialRegions.length]);
+    window.addEventListener('keydown', handleClipboardHotkeys);
+    return () => {
+      if (fallbackPasteTimer) window.clearTimeout(fallbackPasteTimer);
+      window.removeEventListener('paste', handlePaste);
+      window.removeEventListener('keydown', handleClipboardHotkeys);
+    };
+  }, [
+    activePage,
+    applyMaterialDataUrlToBinding,
+    bindMaterialReferenceFile,
+    copyBindingMaterialToClipboard,
+    handleDropMaterialOnBinding,
+    isMaterialBindingMode,
+    isRemovingMaterialBackground,
+    materialBindings,
+    readClipboardMaterialDataUrl,
+    regionDialogBindingId,
+    resolveActiveMaterialPasteTargetId,
+    selectedMaterialRegions.length,
+  ]);
 
   const removeMaterialRegion = (bindingId: string, regionToRemove: MaterialRegion) => {
     setMaterialBindings((items) => items.flatMap((item) => {
@@ -2265,9 +2663,22 @@ export default function App() {
 
   const updateMaterialBindingInstruction = (bindingId: string, value: string) => {
     if (value.trim().length > MAX_MATERIAL_INSTRUCTION_LENGTH) return;
-    setMaterialBindings((items) => items.map((item) => (
-      item.id === bindingId ? { ...item, instruction: value } : item
-    )));
+    const stripSolid = (s: string) => s.replace(/^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*#[0-9A-Fa-f]{6}$/i, '');
+    setMaterialBindings((items) => items.map((item) => {
+      if (item.id !== bindingId) return item;
+      const prevCleaned = stripSolid(item.instruction);
+      const prevFirstLine = prevCleaned.split(/\r?\n/)[0];
+      const prevName = item.objectName ?? '';
+      const shouldSyncName = !prevName.trim()
+        || prevName.trim() === prevFirstLine.trim()
+        || prevName.trim() === prevCleaned.trim();
+      const nextFirstLine = stripSolid(value).split(/\r?\n/)[0];
+      return {
+        ...item,
+        instruction: value,
+        ...(shouldSyncName ? { objectName: nextFirstLine } : {}),
+      };
+    }));
   };
 
   const deleteMaterialBinding = (bindingId: string) => {
@@ -2278,6 +2689,23 @@ export default function App() {
   const updateCamera = useCallback((nextCamera: RenderCamera) => {
     setCameras((items) => items.map((camera) => camera.id === nextCamera.id ? normalizeRenderCamera(nextCamera) : camera));
   }, []);
+
+  const addViewportCamera = () => {
+    const anchor = viewportRef.current?.getMotionAnchor();
+    if (!anchor || editorView !== 'perspective') return;
+    cameraSequence.current += 1;
+    const camera = normalizeRenderCamera({
+      ...anchor.state,
+      id: crypto.randomUUID(),
+      name: t(`相机 ${String(cameraSequence.current).padStart(2, '0')}`, `Camera ${String(cameraSequence.current).padStart(2, '0')}`),
+      target: [...(viewedCamera?.target ?? anchor.target)] as Vector3Tuple,
+      targetLocks: { sameHeight: false, sameX: false },
+      frame: viewedCamera ? { ...viewedCamera.frame } : { mode: 'viewport', preset: '16:9', width: 1920, height: 1080 },
+    });
+    setCameras(items => [...items, camera]);
+    viewCamera(camera.id);
+    setError(null);
+  };
 
   const beginCameraPlacement = () => {
     changeEditorView('top');
@@ -2355,7 +2783,7 @@ export default function App() {
     if (offset.lengthSq() < 0.0001) offset.set(0, 0, -1);
     offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), direction * Math.PI / 2);
     const nextTarget = position.clone().add(offset).toArray() as Vector3Tuple;
-    if (selectedCamera.targetLocks.sameHeight || selectedCamera.projectionMode === 'two-point') nextTarget[1] = selectedCamera.position[1];
+    if (selectedCamera.targetLocks.sameHeight) nextTarget[1] = selectedCamera.position[1];
     ensureTargetOffset(selectedCamera.position, nextTarget);
     updateCamera({
       ...selectedCamera,
@@ -2387,7 +2815,7 @@ export default function App() {
   };
 
   const handleTargetLockChange = (property: 'sameHeight' | 'sameX', enabled: boolean) => {
-    if (!selectedCamera || (property === 'sameHeight' && selectedCamera.projectionMode === 'two-point')) return;
+    if (!selectedCamera) return;
     const targetLocks = { ...selectedCamera.targetLocks, [property]: enabled };
     if (property === 'sameX') {
       updateCamera({ ...selectedCamera, targetLocks });
@@ -2406,28 +2834,8 @@ export default function App() {
 
   const handleProjectionModeChange = (projectionMode: CameraState['projectionMode']) => {
     if (!selectedCamera || selectedCamera.projectionMode === projectionMode) return;
-    if (projectionMode === 'perspective') {
-      updateCamera({ ...selectedCamera, projectionMode });
-      return;
-    }
-
-    const position = new THREE.Vector3().fromArray(selectedCamera.position);
-    const curTarget = new THREE.Vector3().fromArray(selectedCamera.target);
-    const dx = curTarget.x - position.x;
-    const dz = curTarget.z - position.z;
-    const targetDistance = Math.max(Math.hypot(dx, dz), position.distanceTo(curTarget), 0.1);
-    const target: CameraState['position'] = [
-      selectedCamera.position[0],
-      selectedCamera.position[1],
-      selectedCamera.position[2],
-    ];
-    // Snap look direction strictly onto the nearest horizontal world axis (Red X or Blue Z) for frontal 2-point view.
-    if (Math.abs(dz) >= Math.abs(dx)) {
-      target[2] = selectedCamera.position[2] + (dz >= 0 ? 1 : -1) * targetDistance;
-    } else {
-      target[0] = selectedCamera.position[0] + (dx >= 0 ? 1 : -1) * targetDistance;
-    }
-    ensureTargetOffset(selectedCamera.position, target, targetDistance);
+    const target = [...selectedCamera.target] as Vector3Tuple;
+    ensureTargetOffset(selectedCamera.position, target);
     updateCamera({
       ...selectedCamera,
       projectionMode,
@@ -2574,7 +2982,7 @@ export default function App() {
       }, null, 2);
     }
     return JSON.stringify(base, null, 2);
-  }, [buildGenerationRequestPayload, dccAspectRatio, dccKeepViewportPrompt, dccLiveActive, dccLiveFrame, materialBindings]);
+  }, [buildGenerationRequestPayload, dccAspectRatio, dccKeepViewportPrompt, dccLiveActive, dccLiveFrame, activeMaterialBindings]);
 
   const openPromptPreview = () => {
     setPromptCopyStatus('idle');
@@ -2767,7 +3175,8 @@ export default function App() {
       return { ok: false, error: message };
     }
     if (desktop && !activeImageApiConfigured) {
-      setDesktopSettingsSection('service-render');
+      if (configuredRenderOptions.length) setError(t('请先选择渲染模型', 'Select a render model first'));
+      else setDesktopSettingsSection('service-render');
       return;
     }
     if (renderBalanceInsufficient) {
@@ -2783,13 +3192,13 @@ export default function App() {
       ? {
         ...(viewedCamera ?? {
           id: 'dcc-live-camera',
-          name: dccLiveFrame?.camera?.name || t('实时视口相机', 'Live Viewport Camera'),
+          name: dccLiveFrame?.camera?.name || t('同步视口相机', 'Synced Viewport Camera'),
           ...defaultCamera,
           target: dccLiveFrame?.camera?.target ?? [0, 0, 0],
           targetLocks: { sameHeight: false, sameX: false },
           frame: { mode: 'viewport', preset: '16:9', width: 3840, height: 2160 },
         }),
-        name: dccLiveFrame?.camera?.name || viewedCamera?.name || t('实时视口相机', 'Live Viewport Camera'),
+        name: dccLiveFrame?.camera?.name || viewedCamera?.name || t('同步视口相机', 'Synced Viewport Camera'),
         frame: {
           mode: (officialGoogleRender || officialOpenAiRender || useLegacyGptFrame) ? 'preset' : 'viewport',
           preset: '16:9',
@@ -2813,6 +3222,7 @@ export default function App() {
     setError(null);
     if (desktop) desktopRenderPending.current = true;
     setIsGenerating(true);
+    setIsCapturingRender(true);
     const startedAt = performance.now();
     try {
       signal?.throwIfAborted();
@@ -2821,34 +3231,8 @@ export default function App() {
       const camera: RenderCamera = liveMode
         ? effectiveCamera
         : { ...effectiveCamera, ...viewport?.getCameraState(), frame: { ...effectiveCamera.frame } };
-      let activeLiveFrame = dccLiveFrame;
-      if (liveMode && activeLiveFrame && dccAutoCaptureOnRender) {
-        try {
-          const cmdRes = await fetch('/api/dcc/commands', {
-            method: 'POST',
-            signal,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              provider: activeLiveFrame.provider,
-              action: 'capture_viewport',
-              timeoutMs: 2500,
-            }),
-          });
-          if (cmdRes.ok) {
-            const latestRes = await fetch('/api/dcc/viewport/latest', { signal });
-            if (latestRes.ok) {
-              const latestPayload = await latestRes.json() as { frame?: DccLiveFrame | null };
-              if (latestPayload?.frame) {
-                activeLiveFrame = latestPayload.frame;
-                dccLiveSeqRef.current = latestPayload.frame.seq;
-                setDccLiveFrame(latestPayload.frame);
-              }
-            }
-          }
-        } catch {
-          // Gracefully fall back to the already-synced live frame if DCC auto-polling is paused.
-        }
-      }
+      // Render exactly what the user sent and annotated. Do not recapture on generation.
+      const activeLiveFrame = dccLiveFrame;
       let inputs: RenderInputImages | undefined;
       let latestMaterialBindings = materialBindings;
       let liveResolvedAspectRatio: string | undefined = liveMode && activeLiveFrame
@@ -3007,6 +3391,7 @@ export default function App() {
         ...(liveMode && liveResolvedAspectRatio ? { aspectRatio: liveResolvedAspectRatio } : {}),
         ...(liveDirective ? { prompt: [liveDirective, baseRequest.prompt].filter(Boolean).join('\n') } : {}),
       };
+      setIsCapturingRender(false);
       const response = await fetch('/api/3d/images/generations', {
         method: 'POST',
         signal,
@@ -3057,6 +3442,7 @@ export default function App() {
       return { ok: false, error: message };
     } finally {
       desktopRenderPending.current = false;
+      setIsCapturingRender(false);
       setIsGenerating(false);
       if (!desktop) fetch('/api/auth/me')
         .then((response) => readApiResponse<{ authenticated: boolean; user?: AuthUser }>(response))
@@ -3068,6 +3454,7 @@ export default function App() {
   const resetScene = () => {
     setEditorView('perspective');
     setCameraPlacement(null);
+    resetViewportEdits();
     setModelBlob(null);
     setSketchUpLink(undefined);
     setModelOptimizationSummary(null);
@@ -3333,7 +3720,7 @@ export default function App() {
       canvasEdges.some(edge => edge.source === config.id && edge.kind === 'workflow-output'
         && canvasNodes.some(node => node.id === edge.target && node.workflowResult?.status === 'running'))) return;
     const { operation, aspectRatio } = workflow;
-    const serviceChoice = workflow.serviceChoice ?? desktopPreferences?.serviceAssignments?.[operation];
+    const serviceChoice = workflow.serviceChoice;
     if (!serviceChoice || !modelOptions(imageProfiles, operation).some(item => choiceKey(item.choice) === choiceKey(serviceChoice))) {
       setDesktopSettingsSection(`service-${operation}`);
       return;
@@ -3366,11 +3753,28 @@ export default function App() {
         return;
       }
       canvasJobPending.current = true;
-      const response = await fetch('/api/3d/canvas/videos/create', {
+      const caps = modelOptions(imageProfiles, operation).find(item => choiceKey(item.choice) === choiceKey(serviceChoice))?.capabilities;
+      if (caps?.supportsFirstFrame === false) throw new Error(t('该模型请在全能参考节点中使用。', 'Use this model in reference mode.'));
+      const duration = caps?.durations?.includes(workflow.duration ?? 5) ? workflow.duration ?? 5 : caps?.defaultDuration ?? 5;
+      const resolution = caps?.resolutions.includes(workflow.resolution ?? '') ? workflow.resolution : caps?.defaultResolution;
+      const ratio = caps?.aspectRatios.includes(aspectRatio) ? aspectRatio : caps?.defaultAspectRatio ?? aspectRatio;
+      const send = async <T,>(payload: object) => readApiResponse<T>(await fetch('/api/3d/canvas/videos/create', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId, serviceChoice, prompt, aspectRatio, duration: workflow.duration ?? 5, referenceImage: source?.image }),
-      });
-      const data = await readApiResponse<{ jobId: string; serviceName: string }>(response);
+        body: JSON.stringify({ projectId, serviceChoice, ...payload }),
+      }));
+      let request: object = { prompt, aspectRatio: ratio, duration, resolution, referenceImage: source?.image };
+      if (caps?.quoteRequired) {
+        const q = await send<{ quoteId: string; points: number; maxPoints: number }>({ ...request, quoteOnly: true });
+        if (!q.quoteId || !Number.isSafeInteger(q.maxPoints) || q.maxPoints <= 0) throw new Error(t('报价无效。', 'Invalid quote.'));
+        if (controller.signal.aborted || !window.confirm(t(
+          `${resolution} · ${duration} 秒，预计 ${q.points} 积分，最多预扣 ${q.maxPoints} 积分。按实结算，多退不补。确认生成？`,
+          `${resolution} · ${duration}s, estimated ${q.points} pts, capped at ${q.maxPoints} pts. Generate?`))) {
+          controller.abort();
+          throw new Error('Cancelled');
+        }
+        request = { quoteId: q.quoteId };
+      }
+      const data = await send<{ jobId: string; serviceName: string }>(request);
       updateCanvasNode(result.id, { workflowResult: { ...running, providerJobId: data.jobId, serviceName: data.serviceName } });
     } catch (failure) {
       updateCanvasNode(result.id, { workflowResult: { ...running, status: controller.signal.aborted ? 'cancelled' : 'failed',
@@ -3450,8 +3854,8 @@ export default function App() {
     if (!workflow) return null;
     const { operation } = workflow;
     const video = operation === 'video';
-    const options = modelOptions(imageProfiles, operation);
-    const choice = workflow.serviceChoice ?? desktopPreferences?.serviceAssignments?.[operation];
+    const options = modelOptions(imageProfiles, operation).filter(item => !video || item.capabilities?.supportsFirstFrame !== false);
+    const choice = workflow.serviceChoice;
     const active = options.find(item => choiceKey(item.choice) === choiceKey(choice));
     const text = workflowInput(node.id, 'prompt-input')?.text?.trim();
     const image = workflowInput(node.id, video ? 'first-frame' : 'image-input');
@@ -3477,19 +3881,25 @@ export default function App() {
             ...(video && nextDurations?.length && !nextDurations.includes(workflow.duration ?? 5) ? { duration: nextCaps?.defaultDuration ?? nextDurations[0] } : {}),
           });
         }}>
-        <option value="">{!workflow.serviceChoice && active ? `${t('默认', 'Default')} · ${tr(active.label)}` : t('使用默认模型', 'Use Default Model')}</option>
+        <option value="">{t('请选择模型', 'Select a model')}</option>
         {workflow.serviceChoice && !active && <option value={choiceKey(workflow.serviceChoice)} disabled>{t('模型不可用', 'Model Unavailable')}</option>}
         {options.map(item => <option key={choiceKey(item.choice)} value={choiceKey(item.choice)}>{tr(item.label)}</option>)}
       </select></label>
+      {video && !!caps?.resolutions.length && <label className="field-label">{t('分辨率', 'Resolution')}
+        <select className="field-control" disabled={busy}
+          value={caps.resolutions.includes(workflow.resolution ?? '') ? workflow.resolution : caps.defaultResolution}
+          onChange={event => update({ resolution: event.target.value })}>
+          {caps.resolutions.map(r => <option key={r} value={r}>{r.toUpperCase()}</option>)}
+        </select></label>}
       <div className={video ? 'grid grid-cols-2 gap-2' : ''}>
         <label className="field-label">{t('画幅', 'Aspect Ratio')}<select className="field-control" value={currentRatio} disabled={busy}
           onChange={event => update({ aspectRatio: event.target.value as CanvasWorkflow['aspectRatio'] })}>
           {ratioChoices.map(r => <option key={r} value={r}>{r}</option>)}
         </select></label>
-        {video && <label className="field-label">{t('时长（秒）', 'Duration (s)')}<select className="field-control" value={currentDuration} disabled={busy}
-          onChange={event => update({ duration: Number(event.target.value) })}>
-          {durationChoices.map(d => <option key={d} value={d}>{d}</option>)}
-        </select></label>}
+        {video && active && <label className="field-label">{t('时长', 'Duration')} · {currentDuration}s
+          <input type="range" min={0} max={durationChoices.length - 1} value={durationChoices.indexOf(currentDuration)}
+            disabled={busy || durationChoices.length === 1} onChange={event => update({ duration: durationChoices[Number(event.target.value)] })} />
+        </label>}
       </div>
       <div className="truncate workbench-muted" title={text}>{t('提示词', 'Prompt')} · {text || t('请填写或连入文本节点', 'Enter or connect a text node')}</div>
       {operation !== 'generate' && <div className="flex min-w-0 items-center gap-2 workbench-muted">
@@ -3503,7 +3913,7 @@ export default function App() {
             ? Math.max(1, Math.ceil(Number(p.costPointsPerSecond || 0) * Number(currentDuration || 5)))
             : p.costPoints)
           : 0;
-        const ptsSuffix = estPts > 0 ? t(` · ${estPts} 积分`, ` · ${estPts} pts`) : '';
+        const ptsSuffix = caps?.quoteRequired ? t(' · 先报价', ' · Get quote') : estPts > 0 ? t(` · ${estPts} 积分`, ` · ${estPts} pts`) : '';
         return <button type="button" className="primary-button justify-center" disabled={busy || !text || (operation !== 'generate' && !image?.image)}
           onClick={() => void runCanvasWorkflow(node)}>{busy ? t('生成中…', 'Generating…') : `${video ? t('生成视频', 'Generate Video') : t('生成图片', 'Generate Image')}${ptsSuffix}`}</button>;
       })()
@@ -3603,20 +4013,24 @@ export default function App() {
   useEffect(() => {
     if (!desktop || isTrialLocked) return;
     let disposed = false;
-    let polling = false;
-    const pollDcc = async () => {
-      if (disposed || polling || document.hidden) return;
-      polling = true;
+    let receiving = false;
+    let queued = false;
+    let pendingSeq = 0;
+    const receiveViewport = async (seq?: number) => {
+      if (seq !== undefined) pendingSeq = Math.max(pendingSeq, seq);
+      if (disposed || document.hidden || (seq !== undefined && seq <= dccLiveSeqRef.current)) return;
+      if (receiving) {
+        queued = true;
+        return;
+      }
+      receiving = true;
       try {
-        const res = await fetch('/api/dcc/status');
-        if (!res.ok) return;
-        const status = await res.json() as { latestFrameMeta?: { seq?: number } | null };
-        const nextSeq = status?.latestFrameMeta?.seq ?? 0;
-        if (nextSeq > dccLiveSeqRef.current) {
+        do {
+          queued = false;
           const frameRes = await fetch('/api/dcc/viewport/latest');
-          if (!frameRes.ok) return;
+          if (!frameRes.ok) break;
           const payload = await frameRes.json() as { frame?: DccLiveFrame | null };
-          if (payload?.frame && !disposed) {
+          if (payload?.frame && !disposed && payload.frame.seq > dccLiveSeqRef.current) {
             const cam = payload.frame.camera;
             const camSig = cam ? JSON.stringify([cam.position, cam.target, cam.fov]) : '';
             if (camSig && dccLastCameraSigRef.current && dccLastCameraSigRef.current !== camSig) {
@@ -3633,7 +4047,7 @@ export default function App() {
                   : payload.frame.provider === 'blender'
                     ? 'Blender'
                     : 'SketchUp';
-                const sceneLabel = (payload.frame.sceneName || '').trim() || tGlobal('实时联动', 'Live Sync');
+                const sceneLabel = (payload.frame.sceneName || '').trim() || tGlobal('视口同步', 'Viewport Sync');
                 const liveProjectName = `${providerLabel} · ${sceneLabel}`.slice(0, 80);
                 const existing = dccProjectsRef.current.find((p) => p.name === liveProjectName);
                 if (existing && dccOpenProjectRef.current) {
@@ -3648,48 +4062,29 @@ export default function App() {
             if (!disposed) {
               setDccLiveFrame(payload.frame);
               setDccLiveActive(true);
+              setActivePage('config');
               setProjectScreen('workspace');
             }
           }
-        }
+        } while (queued && !disposed);
       } catch {
-        // Ignore transient poll errors while desktop backend initializes.
+        // A new frame or restoring the window will retry a transient failure.
       } finally {
-        polling = false;
+        receiving = false;
       }
     };
-    void pollDcc();
-    const timer = window.setInterval(() => { void pollDcc(); }, 1000);
-    return () => { disposed = true; window.clearInterval(timer); };
+    const unsubscribe = desktop.onDccViewport?.(seq => { void receiveViewport(seq); });
+    const onVisible = () => {
+      if (!document.hidden && (!dccLiveSeqRef.current || pendingSeq > dccLiveSeqRef.current)) void receiveViewport();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    void receiveViewport();
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [isTrialLocked]);
-
-  const refreshDccViewport = async () => {
-    if (!dccLiveFrame || dccLiveRefreshing) return;
-    setDccLiveRefreshing(true);
-    try {
-      const response = await fetch('/api/dcc/commands', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: dccLiveFrame.provider, action: 'capture_viewport', timeoutMs: 18000 }),
-      });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.error ? tr(err.error) : t('未能触发建模软件刷新视口，请确认实时跟随已开启。', 'Could not trigger DCC viewport sync. Make sure Live Follow is enabled in your 3D software.'));
-      }
-      const frameRes = await fetch('/api/dcc/viewport/latest');
-      if (frameRes.ok) {
-        const payload = await frameRes.json() as { frame?: DccLiveFrame | null };
-        if (payload?.frame) {
-          dccLiveSeqRef.current = payload.frame.seq;
-          setDccLiveFrame(payload.frame);
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? tr(err.message) : t('刷新实时视口失败。', 'Failed to refresh live viewport.'));
-    } finally {
-      setDccLiveRefreshing(false);
-    }
-  };
 
   const previewDccGuideMaps = async () => {
     if (!dccLiveFrame || dccGuideLoading) return;
@@ -3815,41 +4210,23 @@ export default function App() {
     }));
   };
 
-  const pasteMaterialToBinding = async (bindingId: string) => {
-    if (!navigator.clipboard?.read) {
-      setError(t('当前浏览器环境不支持读取剪贴板图片，请直接点击「资源库」上传。', 'Clipboard image read is unavailable. Click "Library" to pick or upload a texture.'));
-      return;
-    }
-    try {
-      const clipboardItems = await navigator.clipboard.read();
-      for (const item of clipboardItems) {
-        const imageType = item.types.find((type) => type.startsWith('image/'));
-        if (!imageType) continue;
-        const blob = await item.getType(imageType);
-        const referenceImage = await blobAsDataUrl(blob);
-        setMaterialBindings((items) => items.map((entry) => (
-          entry.id === bindingId ? { ...entry, referenceImage } : entry
-        )));
-        setError(null);
-        return;
-      }
-      setError(t('剪贴板中没有可用图片。请先从微信、网页或截图工具复制一张材质图。', 'No image found in clipboard. Copy a texture image first.'));
-    } catch {
-      setError(t('无法读取剪贴板图片，请确认已复制图片或通过「资源库」上传。', 'Unable to read clipboard image. Copy an image first or use "Library".'));
-    }
-  };
-
   const renameMaterialRegionLabel = (bindingId: string, targetRegion: MaterialRegion, nextLabel: string) => {
+    const stripSolid = (s: string) => s.replace(/^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*#[0-9A-Fa-f]{6}$/i, '');
     setMaterialBindings((items) => items.map((binding) => {
       if (binding.id !== bindingId) return binding;
+      const prevName = (binding.objectName ?? '').trim();
+      const prevRegionLabel = (targetRegion.label ?? '').trim();
       const nextRegions = binding.regions.map((r) => (
         isSameMaterialRegion(r, targetRegion) ? { ...r, label: nextLabel } : r
       ));
       const isFirst = binding.regions.length > 0 && isSameMaterialRegion(binding.regions[0], targetRegion);
+      const cleanedInst = stripSolid(binding.instruction).trim();
+      const syncInst = isFirst && (!cleanedInst || cleanedInst === prevName || cleanedInst === prevRegionLabel);
       return {
         ...binding,
         regions: nextRegions,
         objectName: isFirst ? nextLabel : (binding.objectName ?? nextRegions[0]?.label),
+        ...(syncInst ? { instruction: nextLabel } : {}),
       };
     }));
   };
@@ -3934,14 +4311,25 @@ export default function App() {
   };
 
   const handleRenameLivePin = (bindingId: string, text: string) => {
+    const stripSolid = (s: string) => s.replace(/^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*#[0-9A-Fa-f]{6}$/i, '');
     setMaterialBindings((items) => items.map((binding) => {
       if (binding.id !== bindingId) return binding;
       const prevName = (binding.objectName ?? '').trim();
-      const syncInst = !binding.instruction.trim() || binding.instruction.trim() === prevName;
+      const cleanedInst = stripSolid(binding.instruction).trim();
+      const prevFirstLine = cleanedInst.split(/\r?\n/)[0].trim();
+      const syncInst = !cleanedInst
+        || cleanedInst === prevName
+        || (!prevName && cleanedInst === prevFirstLine && !cleanedInst.includes('\n'));
+      const nextRegions = binding.regions.map((r, idx) => (
+        idx === 0 && r.meshPath.startsWith('dcc-pin:') && text.trim()
+          ? { ...r, label: text.trim() }
+          : r
+      ));
       return {
         ...binding,
         objectName: text,
         instruction: syncInst ? text : binding.instruction,
+        regions: nextRegions,
       };
     }));
   };
@@ -3985,7 +4373,6 @@ export default function App() {
       id: newId,
       cameraId: viewedCameraId || undefined,
       category: activeMaterialCategory,
-      objectName: '',
       regions: [pinRegion],
       referenceImage: '',
       maskImage: '',
@@ -4147,7 +4534,7 @@ export default function App() {
   const handleRecordMotionVideo = async (
     config: CameraMotionConfig,
     style: MotionVideoStyle,
-    durationSec: 3 | 5,
+    durationSec: number,
     videoPrompt: string,
   ) => {
     if (!viewportRef.current || motionRecording) return;
@@ -4165,6 +4552,7 @@ export default function App() {
         return;
       }
     }
+    const recordingProjectId = currentProjectId;
     setMotionRecording(true);
     setMotionProgress(0);
     setError(null);
@@ -4174,11 +4562,14 @@ export default function App() {
         { style, durationSec },
         (rawT) => setMotionProgress(rawT),
       );
+      if (activeProjectRef.current?.id && activeProjectRef.current.id !== recordingProjectId) {
+        throw new Error(t('录制期间项目已切换，已取消导出以避免扣费错位。', 'Project changed during recording; export cancelled to avoid billing mismatch.'));
+      }
       const videoDataUrl = await blobAsDataUrl(blob);
       const res = await fetch('/api/3d/motion-video/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId: currentProjectId, videoDataUrl }),
+        body: JSON.stringify({ projectId: recordingProjectId, videoDataUrl }),
       });
       const saved = await readApiResponse<{ videoUrl: string; assetId: string }>(res);
 
@@ -4559,7 +4950,7 @@ export default function App() {
     const reference = imageFile ? await readStyleReferenceFile(await validateReferenceImage(imageFile), workspace.styleReferenceWeight) : null;
     signal.throwIfAborted();
     const optimized = modelFile ? await optimizeModelFile(modelFile, signal) : null;
-    if (optimized) { workspace.modelBlob = optimized.model; delete workspace.sketchUpLink; }
+    if (optimized) { workspace.modelBlob = optimized.model; delete workspace.sketchUpLink; delete workspace.viewportEdits; }
     if (reference) {
       workspace.styleReference = reference;
       workspace.stylePromptAnalysisDraft = null;
@@ -4586,6 +4977,7 @@ export default function App() {
     activeProjectRef.current = { ...active, updatedAt };
     flushSync(() => {
       if (optimized) {
+        resetViewportEdits();
         setModelBlob(optimized.model);
         setSketchUpLink(undefined);
         setModelOptimizationSummary(optimized.summary);
@@ -4767,7 +5159,7 @@ export default function App() {
     if (name === 'annotate_live_viewport') {
       const isLiveMode = Boolean(dccLiveActive && dccLiveFrame);
       if (!isLiveMode && !currentProjectIdRef.current) {
-        throw new Error(t('请先打开一个项目或开启实时联动视口后再自动标点。', 'Open a project or enable Live Sync viewport first.'));
+        throw new Error(t('请先打开一个项目或手动同步视口后再自动标点。', 'Open a project or sync a viewport first.'));
       }
       const rawPins = Array.isArray(args.pins) ? args.pins as Array<{
         objectName: string; category: 'hard' | 'soft' | 'light_strip'; x: number; y: number;
@@ -5208,6 +5600,15 @@ export default function App() {
       }
       throw new Error(t('不支持的目标界面。', 'Unsupported target view.'));
     }
+    if (name === 'external_mcp') {
+      if (!desktop?.mcpExecute) throw new Error(t('请在 3SI 桌面端使用 MCP 工具。', 'MCP tools require 3SI desktop.'));
+      signal.throwIfAborted();
+      const id = crypto.randomUUID();
+      const cancel = () => { void desktop?.mcpCancel?.(id); };
+      signal.addEventListener('abort', cancel, { once: true });
+      try { return await desktop.mcpExecute(id, args); }
+      finally { signal.removeEventListener('abort', cancel); }
+    }
     if (name === 'dcc_modeling') {
       const action = String(args.action || 'status').trim().toLowerCase();
       const fetchDccStatus = async () => {
@@ -5230,7 +5631,7 @@ export default function App() {
           providers,
           hint: onlineProviders.length
             ? undefined
-            : t('当前没有在线连接的建模软件。你可以直接调用 dcc_modeling(action="launch", provider="3ds-max" | "sketchup" | "blender") 自动启动对应软件并等待连线，无需让用户手动打开。', 'No modeling software is currently connected. You can directly call dcc_modeling(action="launch", provider="3ds-max" | "sketchup" | "blender") to launch it automatically.'),
+            : t('请在建模软件的 3SI 插件中开启「AI 建模连接」。单次视口同步不会开启连接。', 'Enable AI Modeling in the 3SI plugin. Sending a viewport does not enable it.'),
         };
       }
       if (action === 'launch') {
@@ -5240,7 +5641,7 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal,
-          body: JSON.stringify({ provider: targetProvider, ...(filePath ? { filePath } : {}), waitForOnline: true, timeoutMs: 75000 }),
+          body: JSON.stringify({ provider: targetProvider, ...(filePath ? { filePath } : {}), waitForOnline: false }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.error || t(`自动启动 ${targetProvider} 失败。`, `Failed to launch ${targetProvider}.`));
@@ -5251,24 +5652,10 @@ export default function App() {
         const st = await fetchDccStatus();
         const firstOnline = (st.providers ?? []).find((p) => p.online);
         if (!firstOnline) {
-          throw new Error(t('未检测到在线的 SketchUp / Blender / 3ds Max，请先在「设置 → 通用 → 建模软件插件」安装插件并打开软件。', 'No online SketchUp / Blender / 3ds Max detected. Install plugins in Settings -> General -> 3D Software Plugins first.'));
+          throw new Error(t('请在建模软件的 3SI 插件中开启「AI 建模连接」。', 'Enable AI Modeling in the 3SI plugin in your modeling app.'));
         }
         provider = firstOnline.provider;
       }
-      const refreshLiveFrame = async (seq?: number) => {
-        try {
-          const vpRes = await fetch('/api/dcc/viewport/latest', { signal });
-          if (vpRes.ok) {
-            const vpData = await vpRes.json() as { frame?: DccLiveFrame | null };
-            if (vpData.frame?.image && vpData.frame.provider === provider && (seq === undefined || seq === vpData.frame.seq)) {
-              dccLiveFrameRef.current = vpData.frame;
-              setDccLiveFrame(vpData.frame);
-              return vpData.frame.image;
-            }
-          }
-        } catch {}
-        return '';
-      };
       const sendDccCommand = async (cmdAction: string, cmdParams: Record<string, unknown> = {}, timeoutMs = 25000) => {
         const r = await fetch('/api/dcc/commands', {
           method: 'POST',
@@ -5284,24 +5671,12 @@ export default function App() {
         const res = await sendDccCommand('get_scene_info', {}, 15000);
         return { ok: true, provider, scene: res.data ?? res };
       }
-      if (action === 'capture_viewport') {
-        const res = await sendDccCommand('capture_viewport', {}, 20000);
-        const image = await refreshLiveFrame(res.data?.seq);
-        return { ok: true, provider, captured: Boolean(image), result: res.data ?? res, _visionImages: image ? [image] : [] };
-      }
       if (action === 'run_script') {
         const script = typeof args.script === 'string' ? args.script : '';
         if (!script.trim()) throw new Error(t('请提供要执行的建模脚本。', 'Please provide modeling script.'));
         const description = typeof args.description === 'string' ? args.description.trim() : '3SI Agent 建模';
         const res = await sendDccCommand('run_script', { script, description }, 180000);
-        let image = '';
-        if (args.autoCapture !== false) {
-          try {
-            const capture = await sendDccCommand('capture_viewport', {}, 15000);
-            image = await refreshLiveFrame(capture.data?.seq);
-          } catch {}
-        }
-        return { ok: true, provider, description, result: res.data ?? res, viewportCaptured: Boolean(image), _visionImages: image ? [image] : [] };
+        return { ok: true, provider, description, result: res.data ?? res, viewportCaptured: false };
       }
       throw new Error(t('不支持的建模软件操作。', 'Unsupported dcc_modeling action.'));
     }
@@ -5783,7 +6158,7 @@ export default function App() {
           : [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]];
         const target: Vector3Tuple = anchor
           ? anchor.target
-          : [center[0], projectionMode === 'two-point' ? position[1] : center[1], center[2]];
+          : [center[0], center[1], center[2]];
 
         cameraSequence.current += 1;
         const camName = typeof args.cameraName === 'string' && args.cameraName.trim()
@@ -5799,7 +6174,7 @@ export default function App() {
           projectionMode,
           quaternion: quaternionLookingAtTarget(position, target, projectionMode, 0),
           frame: buildFrame(),
-          targetLocks: { sameHeight: projectionMode === 'two-point', sameX: false },
+          targetLocks: { sameHeight: false, sameX: false },
           rollQuarterTurns: 0,
         });
         flushSync(() => {
@@ -5846,7 +6221,7 @@ export default function App() {
         const nextPos: Vector3Tuple = [Number(nextPosVec.x.toFixed(4)), Number(nextPosVec.y.toFixed(4)), Number(nextPosVec.z.toFixed(4))];
         const nextTarget: Vector3Tuple = [
           Number(curTarget.x.toFixed(4)),
-          projectionMode === 'two-point' ? nextPos[1] : Number(curTarget.y.toFixed(4)),
+          baseCam?.targetLocks.sameHeight ? nextPos[1] : Number(curTarget.y.toFixed(4)),
           Number(curTarget.z.toFixed(4)),
         ];
         if (baseCam) {
@@ -6280,7 +6655,7 @@ export default function App() {
           const nodes = Array.from(doc.querySelectorAll<HTMLElement>('button, input, select, textarea, [role="button"]'));
           for (const el of nodes) {
             if (found.length >= 90) break;
-            if (el.closest('.desktop-agent-panel')) continue;
+            if (el.closest('.desktop-agent-panel, [data-mcp-center]')) continue;
             if (el.matches('input[type="password"],input[type="hidden"],[autocomplete="one-time-code"]')) continue;
             const rect = el.getBoundingClientRect();
             if (rect.width < 4 || rect.height < 4) continue;
@@ -6563,8 +6938,12 @@ export default function App() {
   }
 
   const projectDesktop = desktop;
+  const currentNoteOverlayCount = currentCameraAnnotations.texts.length
+    + materialBindings.filter((b) => isAnnotationForActiveCamera(b) && b.regions.some((r) => r.meshPath.startsWith('dcc-pin:'))).length
+    + selectedMaterialRegions.filter((r) => r.meshPath.startsWith('dcc-pin:')).length;
   return (
     <div className="three-app-screen notranslate h-screen min-h-[720px] w-screen min-w-[1100px] overflow-hidden" translate="no">
+      {maxInputFile && <MaxImport file={maxInputFile} intoCurrentProject={projectScreen === 'workspace' && isCurrentWorkspaceSceneEmpty} close={()=>setMaxInputFile(null)} save={saveMaxModel}/>}
       {sketchUpStatus}
       {accountDialog}
       {desktopSettings}
@@ -6586,7 +6965,9 @@ export default function App() {
             onDisconnectCloudAccount={async () => {
               if (desktopAccount?.disconnectTrial) setTrialStatus(await desktopAccount.disconnectTrial());
             }}
+            onImportMax={desktop.maxConvert ? requestMaxImport : undefined}
             onImportSkp={desktopPreferences?.nativeSkp ? importLibrarySkp : undefined}
+            onImportGlb={importLibraryGlb}
             agentOpen={agentOpen} importBusy={agentBusy || sketchUpSyncing}
             skills={desktopSkills} activeSkillId={activeSkillId}
             onSelectActiveSkill={setActiveSkillId} onRefreshSkills={loadDesktopSkills}
@@ -6596,7 +6977,7 @@ export default function App() {
         </>
       ) : (
         <>
-          <input ref={modelInputRef} type="file" accept={desktop ? '.skp,.glb,model/gltf-binary' : '.glb,model/gltf-binary'} className="hidden" onChange={handleModelUpload} />
+          <input ref={modelInputRef} type="file" accept={desktop ? '.max,.skp,.glb,model/gltf-binary' : '.glb,model/gltf-binary'} className="hidden" onChange={handleModelUpload} />
           {guidePreview && <div role="dialog" aria-modal="true" aria-label={t('控制图预览', 'Control Maps Preview')} className="desktop-interface fixed inset-0 z-50 grid place-items-center bg-black/70" onKeyDown={(e) => { if (e.key === 'Escape') setGuidePreview(null); }}>
         <section className="workbench-float max-h-[90vh] w-[min(1000px,90vw)] overflow-auto rounded-lg border p-5 shadow-2xl">
           <div className="mb-3 flex justify-between"><strong>{t('当前视角 · 控制图', 'Current View · Control Maps')}</strong><button autoFocus className="secondary-button" onClick={() => setGuidePreview(null)}>{t('关闭预览', 'Close Preview')}</button></div>
@@ -6655,7 +7036,7 @@ export default function App() {
             ? <>
               <LanguageToggleButton />
               {accountButton}
-              <button type="button" className="secondary-button" aria-pressed={agentOpen} disabled={sketchUpSyncing || agentBusy || isGenerating || isOptimizingModel || isAnalyzingStyleReference} onClick={() => setAgentOpen(open => !open)}><Bot size={15} /> 3SI Agent</button>
+              <button type="button" className="secondary-button" aria-pressed={agentOpen} disabled={sketchUpSyncing || agentBusy || isCapturingRender || isOptimizingModel || isAnalyzingStyleReference} onClick={() => setAgentOpen(open => !open)}><Bot size={15} /> 3SI Agent</button>
               <button type="button" className="secondary-button" disabled={sketchUpSyncing || agentBusy} onClick={() => setDesktopSettingsSection('general')}><Settings size={15} /> {t('设置', 'Settings')}</button>
             </>
             : <button type="button" className="secondary-button points-button-3d" onClick={() => void openBilling()}>{t(`积分 ${authUser?.balancePoints ?? 0}`, `Credits ${authUser?.balancePoints ?? 0}`)}</button>}
@@ -6667,7 +7048,7 @@ export default function App() {
           title={desktop ? (
             <div className="workbench-tabs" role="group" aria-label={t('工作区', 'Workspace')}>
               <button type="button" aria-pressed={activePage === 'config'} onClick={() => setActivePage('config')}>
-                {dccLiveActive && dccLiveFrame ? t('实时联动', 'Live Sync') : t('3D 视口', '3D Viewport')}
+                {dccLiveActive && dccLiveFrame ? t('视口同步', 'Viewport Sync') : t('3D 视口', '3D Viewport')}
               </button>
               <button type="button" aria-pressed={activePage === 'output'} onClick={() => setActivePage('output')}>{t('画布', 'Canvas')}</button>
             </div>
@@ -6676,7 +7057,7 @@ export default function App() {
             <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
               <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--desktop-text, #fafafa)' }} />
               <span className="font-semibold" style={{ color: 'var(--desktop-text, #fafafa)' }}>
-                {t('实时视口', 'Live')} · {dccLiveFrame.provider === '3ds-max' ? '3ds Max' : dccLiveFrame.provider === 'blender' ? 'Blender' : 'SketchUp'}
+                {t('手动同步', 'Manual Sync')} · {dccLiveFrame.provider === '3ds-max' ? '3ds Max' : dccLiveFrame.provider === 'blender' ? 'Blender' : 'SketchUp'}
               </span>
               <span className="max-w-[260px] truncate">
                 {dccLiveFrame.sceneName}{dccLiveFrame.camera?.name ? ` · ${dccLiveFrame.camera.name}` : ''}
@@ -6686,19 +7067,13 @@ export default function App() {
           hint={activePage === 'config' && !(dccLiveActive && dccLiveFrame) && viewedCamera ? tr(viewedCamera.name) : undefined}
           actions={activePage === 'config' && dccLiveActive && dccLiveFrame ? (
             <div className="flex items-center gap-1.5">
+              <span className="text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
+                {t('在建模软件中点击「同步当前视口」更新画面', 'Click Sync Current Viewport in your modeling app to update')}
+              </span>
               <button
                 type="button"
                 className="secondary-button h-6 px-2 text-[11px]"
-                disabled={dccLiveRefreshing}
-                title={t('立即抓取最新视口画面', 'Capture latest viewport frame immediately')}
-                onClick={() => void refreshDccViewport()}
-              >
-                <RotateCw size={11} className={dccLiveRefreshing ? 'animate-spin' : ''} />{t('刷新', 'Sync')}
-              </button>
-              <button
-                type="button"
-                className="secondary-button h-6 px-2 text-[11px]"
-                title={t('退出实时联动，返回 3SI 独立模型模式', 'Exit Live Sync and return to standalone 3D viewport')}
+                title={t('退出同步画面，返回 3SI 独立模型模式', 'Exit synced frame and return to standalone 3D viewport')}
                 onClick={() => void exitDccLiveViewport()}
               >
                 <X size={11} />{t('退出', 'Exit')}
@@ -6722,14 +7097,15 @@ export default function App() {
             onDrop={(event) => {
               if (activePage !== 'config' || (dccLiveActive && dccLiveFrame)) return;
               const file = event.dataTransfer.files?.[0];
-              if (!file || !/\.(skp|glb)$/i.test(file.name)) return;
+              if (!file || !/\.(max|skp|glb)$/i.test(file.name)) return;
               event.preventDefault();
               void importModelFileToWorkspace(file);
             }}
           >
             <ThreeViewport
+              editor={viewEditor}
               modelEdgesUrl={modelEdgesUrl}
-              showModelEdges={showModelEdges}
+              showModelEdges={showModelEdges && !objectChanges && !viewEditor.moving}
               key={currentProjectId}
               ref={viewportRef}
               paused={activePage === 'output' || (dccLiveActive && Boolean(dccLiveFrame))}
@@ -6763,11 +7139,12 @@ export default function App() {
               onMergePins={mergeMaterialBindingInto}
               onSplitPinGroup={handleSplitLivePinGroup}
               onDeletePin={handleDeleteLivePin}
+              onDropPinMaterial={handleDropMaterialOnBinding}
               selectedMaterialRegions={highlightedBinding?.regions ?? selectedMaterialRegions}
               mirrorSurfaces={mirrorSurfaces}
               onMaterialRegionSelect={handleMaterialRegionSelect}
               onModelLoadError={(message) => setError(t(`模型加载失败：${message}`, `Failed to load model: ${message}`))}
-              isGenerating={isGenerating}
+              isGenerating={isCapturingRender}
               annotationMode={annotationMode}
               annotations={activeViewportAnnotations}
               annotationColor={annotationColor}
@@ -6795,17 +7172,20 @@ export default function App() {
                 onMergePins={mergeMaterialBindingInto}
                 onSplitPinGroup={handleSplitLivePinGroup}
                 onDeletePin={handleDeleteLivePin}
+                onDropPinMaterial={handleDropMaterialOnBinding}
                 onClearLivePins={handleClearLivePins}
                 onDismissCameraNotice={() => setDccCameraChangedNotice(false)}
                 onImageClick={(event) => handleDccLiveImageClick(event)}
                 onToggleBrush={() => {
                   setIsMaterialBindingMode(false);
                   setSelectedMaterialRegions([]);
+                  if (visibility.brushHidden) viewEditor.patch({brushHidden:false});
                   setAnnotationMode((mode) => (mode === 'brush' || mode === 'eraser' ? 'none' : 'brush'));
                 }}
                 onToggleMaterialBinding={() => {
                   setAnnotationMode('none');
                   if (isMaterialBindingMode) setSelectedMaterialRegions([]);
+                  if (visibility.notesHidden) viewEditor.patch({notesHidden:false});
                   setIsMaterialBindingMode(!isMaterialBindingMode);
                 }}
                 onOpenLibrary={desktop ? () => setWorkspaceModal('library') : undefined}
@@ -6813,7 +7193,7 @@ export default function App() {
               />
             )}
 
-            <div className="absolute left-3 top-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5">
+            <div className="absolute left-3 top-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 has-[[aria-expanded=true]]:z-[51]">
               <div className="workbench-float flex items-center gap-1 rounded-md border px-1.5 py-1">
                 <select aria-label={t('视口视角', 'Viewport View')} className="field-control !h-7 !w-auto shrink-0 !px-1.5 text-xs"
                   value={viewedCameraId ? 'camera' : editorView}
@@ -6831,7 +7211,8 @@ export default function App() {
                   <option value="camera" disabled={!cameras.length}>{t('相机视图（C）', 'Camera (C)')}</option>
                 </select>
                 <select aria-label={t('视口显示模式', 'Viewport Display Mode')} className="field-control !h-7 !w-auto shrink-0 !px-1.5 text-xs"
-                  value={displayMode !== 'wireframe' && showModelEdges && modelEdgesUrl ? `${displayMode}-edges` : displayMode}
+                  title={objectChanges && modelEdgesUrl ? t('编辑物体后暂停叠加原始边线','Original edges paused while objects are edited') : undefined}
+                  value={displayMode !== 'wireframe' && !objectChanges && showModelEdges && modelEdgesUrl ? `${displayMode}-edges` : displayMode}
                   onChange={event => {
                     const value = event.target.value;
                     const edges = value.endsWith('-edges');
@@ -6847,9 +7228,9 @@ export default function App() {
                     setDisplayMode(mode);
                   }}>
                   <option value="textured">{t('材质', 'Textured')}</option>
-                  {sketchUpLink?.nativeAssetId && <option value="textured-edges">{t('材质 + 边线（F4）', 'Textured + Edges (F4)')}</option>}
-                  <option value="shaded">{t('着色', 'Shaded Clay')}</option>
-                  {sketchUpLink?.nativeAssetId && <option value="shaded-edges">{t('着色 + 边线', 'Shaded + Edges')}</option>}
+                  {sketchUpLink?.nativeAssetId && <option disabled={objectChanges} value="textured-edges">{t('材质 + 边线（F4）', 'Textured + Edges (F4)')}</option>}
+                  <option value="shaded">{t('白模', 'Clay')}</option>
+                  {sketchUpLink?.nativeAssetId && <option disabled={objectChanges} value="shaded-edges">{t('白模 + 边线', 'Clay + Edges')}</option>}
                   <option value="wireframe">{t('线框', 'Wireframe')}</option>
                 </select>
               </div>
@@ -6858,7 +7239,7 @@ export default function App() {
                 title={isOptimizingModel || sketchUpSyncing
                   ? t('正在导入模型...', 'Importing model…')
                   : desktop
-                    ? t('导入 3D 模型（.skp / .glb）到当前项目', 'Import 3D model (.skp / .glb) into this project')
+                    ? t('导入 3D 模型（.max / .skp / .glb）', 'Import 3D model (.max / .skp / .glb)')
                     : t('上传 GLB，保留材质并 Draco 压缩', 'Upload GLB with Draco compression')}
                 disabled={isOptimizingModel || sketchUpSyncing}
                 onClick={() => modelInputRef.current?.click()}
@@ -6886,6 +7267,7 @@ export default function App() {
                 onClick={() => {
                   setIsMaterialBindingMode(false);
                   setSelectedMaterialRegions([]);
+                  if (visibility.brushHidden) viewEditor.patch({brushHidden:false});
                   setAnnotationMode((mode) => (mode === 'brush' || mode === 'eraser' ? 'none' : 'brush'));
                 }}
               >
@@ -6904,23 +7286,12 @@ export default function App() {
                     if (targetCam) viewCamera(targetCam.id);
                   }
                   if (isMaterialBindingMode) setSelectedMaterialRegions([]);
+                  if (visibility.notesHidden) viewEditor.patch({notesHidden:false});
                   setIsMaterialBindingMode(!isMaterialBindingMode);
                 }}
               >
                 <MapPin size={15} />
               </button>
-              {(currentCameraAnnotations.strokes.length > 0 || currentCameraAnnotations.texts.length > 0) && (
-                <button
-                  type="button"
-                  className={`viewport-button ${allCurrentCameraAnnotationsHidden ? '' : 'viewport-button-active'}`}
-                  title={allCurrentCameraAnnotationsHidden
-                    ? t('显示当前相机画笔与灯光标注（恢复参与出图）', 'Show brush & lighting annotations for this camera')
-                    : t('隐藏当前相机画笔与灯光标注（不删除、不参与本次出图）', 'Hide brush & lighting annotations without deleting (excluded from render)')}
-                  onClick={toggleCurrentCameraAnnotationsHidden}
-                >
-                  {allCurrentCameraAnnotationsHidden ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
-              )}
               {desktop && (
                 <>
                   <div className="mx-0.5 h-4 w-px bg-current opacity-15" />
@@ -6938,7 +7309,9 @@ export default function App() {
                     className={`viewport-button ${cameraMotionOpen ? 'viewport-button-active' : ''}`}
                     title={t('自动运镜与关键帧（6 种电影运镜预设 + 实时预览）', 'Auto Camera Motion & Keyframes (6 cinematic presets + live preview)')}
                     aria-label={t('自动运镜', 'Auto Camera Motion')}
+                    disabled={motionRecording}
                     onClick={() => {
+                      if (motionRecording) return;
                       if (cameraMotionOpen) {
                         handleStopCameraMotion();
                         setCameraMotionOpen(false);
@@ -6955,6 +7328,7 @@ export default function App() {
 
             {desktop && cameraMotionOpen && !dccLiveActive && (
               <CameraMotionModal
+                videoModels={modelOptions(imageProfiles, 'video').filter(({ capabilities: caps }) => caps.supportsReferenceVideo || caps.videoEdit)}
                 isPreviewing={motionPreviewing}
                 isRecording={motionRecording}
                 previewProgress={motionProgress}
@@ -6971,6 +7345,7 @@ export default function App() {
                 onGenerateKeyframes={handleGenerateMotionKeyframes}
                 onRecordVideo={(cfg, style, sec, vp) => void handleRecordMotionVideo(cfg, style, sec, vp)}
                 onClose={() => {
+                  if (motionRecording) return;
                   setIsPickingOrbitCenter(false);
                   setCameraMotionOpen(false);
                 }}
@@ -7067,15 +7442,6 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  className="secondary-button h-7 px-2 text-[11px]"
-                  disabled={!currentCameraAnnotations.strokes.length && !currentCameraAnnotations.texts.length}
-                  onClick={toggleCurrentCameraAnnotationsHidden}
-                >
-                  {allCurrentCameraAnnotationsHidden ? <Eye size={12} /> : <EyeOff size={12} />}
-                  {allCurrentCameraAnnotationsHidden ? t('显示', 'Show') : t('隐藏', 'Hide')}
-                </button>
-                <button
-                  type="button"
                   className="secondary-button h-7 px-2 text-[11px] text-red-300"
                   disabled={!currentCameraAnnotations.strokes.length && !currentCameraAnnotations.texts.length}
                   onClick={() => setViewportAnnotations((prev) => ({
@@ -7098,9 +7464,13 @@ export default function App() {
                 : annotationMode === 'text'
                   ? t('文字标注：点击视口添加文字 · 拖动 + 移动 · 标注会提交给 AI', 'Text Callout: Click viewport to place callout · Drag + to reposition · Submitted to AI')
                   : viewedCamera
-                    ? viewedCamera.projectionMode === 'two-point'
-                      ? t('两点透视已锁定正角度转向 · WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉 · Shift 微调', '2-Point Perspective level locked · WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly · Shift Fine-Tune')
-                      : t('WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉 · 右键转向 · Shift 微调 · P 透视图', 'WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly · Right-Drag Look · Shift Fine-Tune · P Free View')
+                    ? viewedCamera.projectionMode === 'two-point' && viewedCamera.targetLocks.sameHeight
+                      ? t('两点透视（禁左右转）· 同高锁定（禁上下转）· WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉', '2-Point (Yaw locked) · Level Lock (Pitch locked) · WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly')
+                      : viewedCamera.projectionMode === 'two-point'
+                        ? t('两点透视（禁左右转，右键可上下微调）· WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉', '2-Point (Yaw locked, Right-Drag vertical shift) · WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly')
+                        : viewedCamera.targetLocks.sameHeight
+                          ? t('同高锁定（禁上下转，右键可左右转向）· WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉', 'Level Lock (Pitch locked, Right-Drag horizontal look) · WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly')
+                          : t('WASD 漫游 · E/Q 升降 · 中键平移 · 滚轮推拉 · 右键转向 · Shift 微调 · P 透视图', 'WASD Fly · E/Q Up/Down · Middle-Drag Pan · Scroll Dolly · Right-Drag Look · Shift Fine-Tune · P Free View')
                     : editorView !== 'perspective'
                       ? t('中键平移 · 滚轮缩放 · C 进入相机', 'Middle-Drag Pan · Scroll Zoom · C Camera View')
                       : t('WASD 漫游 · E/Q 升降 · 右键环视 · 中键平移 · 滚轮缩放 · C 进入相机', 'WASD Fly · E/Q Up/Down · Right-Drag Look · Middle-Drag Pan · Scroll Zoom · C Camera View')}
@@ -7155,21 +7525,15 @@ export default function App() {
                   />
                   {t('提示词保持原视口构图与比例（4K 自动去黑边）', 'Lock exact viewport composition & framing (4K auto-crop bars)')}
                 </label>
-                <label className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                  <input
-                    type="checkbox"
-                    checked={dccAutoCaptureOnRender}
-                    onChange={(event) => setDccAutoCaptureOnRender(event.target.checked)}
-                    style={{ accentColor: 'var(--desktop-focus, #ffffff)' }}
-                  />
-                  {t('点击生成时自动抓取最新画面，成图直发画布', 'Auto-sync latest frame on render & send result to Canvas')}
-                </label>
+                <p className="text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
+                  {t('使用上次同步的画面生成，成图直发画布', 'Render the last synced frame and send the result to Canvas')}
+                </p>
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="shrink-0 text-[11px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
                     {t('出图比例', 'Aspect Ratio')}
                   </span>
                   <SelectControl
-                    ariaLabel={t('实时画面出图比例', 'Live Render Aspect Ratio')}
+                    ariaLabel={t('同步画面出图比例', 'Synced Frame Aspect Ratio')}
                     className="h-7 flex-1 text-[11px]"
                     value={dccAspectRatio}
                     disabled={isGenerating}
@@ -7227,50 +7591,50 @@ export default function App() {
                     </button>
                   </div>
                   <div className="mt-1.5 text-[10px]" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                    {t('实时联动已切换为编号标注定位，直接点击视口打点即可绑定材质', 'Live Sync uses numbered pins — click surfaces in the viewport to assign textures')}
+                    {t('在同步画面上点击打点即可绑定材质', 'Click the synced frame to add material pins')}
                   </div>
                 </div>
               )}
-              {!dccLiveActive && sketchUpLink && (
+              {!dccLiveActive && (sketchUpLink || modelUrl || sceneObjects.length > 0) && (
                 <div className="mt-2 border-t border-white/10 pt-2 text-[11px] text-zinc-400">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">
-                      {sketchUpLink.provider === '3ds-max' ? '3ds Max' : sketchUpLink.provider === 'blender' ? 'Blender' : 'SketchUp'} {t('同步', 'Synced')} · {new Date(sketchUpLink.syncedAt).toLocaleString(isEn ? 'en-US' : 'zh-CN')}
-                    </span>
-                  </div>
-                  {(sketchUpLink.nativeAssetId || sketchUpLink.provider === '3ds-max' || sketchUpLink.provider === 'blender') && (
-                    <button
-                      type="button"
-                      className="secondary-button mt-1.5 h-7 px-2.5 text-[11px]"
-                      disabled={!modelUrl || readyModelUrl !== modelUrl}
-                      onClick={async () => {
-                        try {
-                          const images = viewportRef.current?.captureRenderInputs({ depth: true, normal: true, lineart: true, colorBlocks: true });
-                          if (images) {
-                            const pinsToBake: LiveMaterialPin[] = visibleLivePins.map((p) => ({
-                              number: p.number,
-                              targetX: p.targetX,
-                              targetY: p.targetY,
-                              labelX: p.labelX,
-                              labelY: p.labelY,
-                            }));
-                            const referenceWithPins = images.referenceImage && pinsToBake.length > 0
-                              ? await bakeMaterialPinsOnLiveImage(images.referenceImage, pinsToBake, { x: 0, y: 0, w: 1, h: 1 })
-                              : images.referenceImage;
-                            setGuidePreview({
-                              ...images,
-                              ...(referenceWithPins ? { referenceImage: referenceWithPins } : {}),
-                            });
-                          }
-                        } catch (err) {
-                          setError(err instanceof Error ? tr(err.message) : t('控制图生成失败。', 'Failed to capture control maps.'));
-                        }
-                      }}
-                    >
-                      {t('预览控制图', 'Preview Control Maps')}
-                    </button>
+                  {sketchUpLink && (
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {sketchUpLink.provider === '3ds-max' ? '3ds Max' : sketchUpLink.provider === 'blender' ? 'Blender' : 'SketchUp'} {t('同步', 'Synced')} · {new Date(sketchUpLink.syncedAt).toLocaleString(isEn ? 'en-US' : 'zh-CN')}
+                      </span>
+                    </div>
                   )}
-                  {!!sketchUpLink.warnings?.length && (
+                  <button
+                    type="button"
+                    className="secondary-button h-7 px-2.5 text-[11px]"
+                    disabled={Boolean(modelUrl && readyModelUrl !== modelUrl)}
+                    onClick={async () => {
+                      try {
+                        const images = viewportRef.current?.captureRenderInputs({ depth: true, normal: true, lineart: true, colorBlocks: true });
+                        if (images) {
+                          const pinsToBake: LiveMaterialPin[] = visibleLivePins.map((p) => ({
+                            number: p.number,
+                            targetX: p.targetX,
+                            targetY: p.targetY,
+                            labelX: p.labelX,
+                            labelY: p.labelY,
+                          }));
+                          const referenceWithPins = images.referenceImage && pinsToBake.length > 0
+                            ? await bakeMaterialPinsOnLiveImage(images.referenceImage, pinsToBake, { x: 0, y: 0, w: 1, h: 1 })
+                            : images.referenceImage;
+                          setGuidePreview({
+                            ...images,
+                            ...(referenceWithPins ? { referenceImage: referenceWithPins } : {}),
+                          });
+                        }
+                      } catch (err) {
+                        setError(err instanceof Error ? tr(err.message) : t('控制图生成失败。', 'Failed to capture control maps.'));
+                      }
+                    }}
+                  >
+                    {t('预览控制图', 'Preview Control Maps')}
+                  </button>
+                  {!!sketchUpLink?.warnings?.length && (
                     <details className="mt-1.5 text-[10px]">
                       <summary>{t(`材质导入提示（${sketchUpLink.warnings.length}）`, `Material Import Notes (${sketchUpLink.warnings.length})`)}</summary>
                       {sketchUpLink.warnings.map((message) => <p key={message}>{tr(message)}</p>)}
@@ -7436,9 +7800,7 @@ export default function App() {
                     }
                   }}
                   options={[
-                    { value: '', label: defaultRenderChoice
-                      ? `${t('默认', 'Default')} · ${configuredRenderOptions.find(item => choiceKey(item.choice) === choiceKey(defaultRenderChoice))?.label ?? t('模型不可用', 'Model Unavailable')}`
-                      : t('尚未选择默认模型', 'No Default Model Selected') },
+                    { value: '', label: t('请选择模型', 'Select a model') },
                     ...(projectRenderChoice && !activeRenderOption
                       ? [{ value: choiceKey(projectRenderChoice), label: `${projectRenderChoice.model}${t('（不可用）', ' (Unavailable)')}`, disabled: true }]
                       : []),
@@ -7455,8 +7817,8 @@ export default function App() {
                   ? (activeCloudRenderModel
                     ? (effRes === '1K' && activeCloudRenderModel.costPoints1k != null
                       ? activeCloudRenderModel.costPoints1k
-                      : effRes === '4K'
-                        ? Math.max(activeCloudRenderModel.costPoints, Math.ceil(activeCloudRenderModel.costPoints * 1.35))
+                      : effRes === '4K' || effRes === '8K'
+                        ? Math.ceil(activeCloudRenderModel.costPoints * (effRes === '8K' ? 1.8 : 1.35))
                         : activeCloudRenderModel.costPoints)
                     : (trialStatus.render?.costPoints ?? 0))
                   : 0;
@@ -7489,9 +7851,14 @@ export default function App() {
         <Panel title={t('相机', 'Cameras')} hint={desktop ? undefined : t('自由视口中编辑目标相机', 'Edit cameras in Free View')} className="col-start-1 row-start-1">
           <div className="h-full overflow-y-auto text-xs"
             ref={(node) => { if (node) node.inert = workspaceBlocked; }}>
-            <div className="flex items-center justify-end border-b border-white/10 px-2.5 py-2">
-              <button type="button" className="secondary-button" disabled={Boolean(cameraPlacement) || isGenerating} onClick={beginCameraPlacement}>
-                <Plus size={13} />{t('新建相机', 'New Camera')}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-white/10 px-2 py-2">
+              <button type="button" className="secondary-button flex-1 whitespace-nowrap" disabled={Boolean(cameraPlacement) || isCapturingRender || motionPreviewing || motionRecording || editorView !== 'perspective'}
+                title={editorView === 'perspective' ? t('按当前视口增加相机', 'Create camera from current view') : t('请先切换到透视视口', 'Switch to perspective view first')}
+                onClick={addViewportCamera}>
+                <Plus size={13} />{t('从当前视口', 'From View')}
+              </button>
+              <button type="button" className="secondary-button flex-1 whitespace-nowrap" disabled={Boolean(cameraPlacement) || isCapturingRender} onClick={beginCameraPlacement}>
+                <Plus size={13} />{t('顶视图布置', 'Place from Top')}
               </button>
             </div>
             <div className="max-h-48 space-y-1 overflow-y-auto p-1.5">
@@ -7571,25 +7938,33 @@ export default function App() {
                 </div>
                 <div className="mb-2 grid gap-1">
                   <button
-                    className={`rounded border px-2 py-1.5 text-[11px] ${selectedCamera.projectionMode === 'two-point' ? 'border-emerald-400/60 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/5 text-zinc-400 hover:bg-white/10'}`}
+                    type="button"
+                    title={t('开启后锁定水平左右转向，保持墙体竖线垂直', 'Lock horizontal left/right yaw and keep vertical lines straight')}
+                    className={`flex items-center justify-center gap-1.5 rounded border px-2 py-1.5 text-[11px] transition ${
+                      selectedCamera.projectionMode === 'two-point'
+                        ? 'border-emerald-400/60 bg-emerald-400/15 font-medium text-emerald-200'
+                        : 'border-white/10 bg-white/5 text-zinc-400 hover:bg-white/10'
+                    }`}
+                    aria-pressed={selectedCamera.projectionMode === 'two-point'}
                     onClick={() => handleProjectionModeChange(selectedCamera.projectionMode === 'two-point' ? 'perspective' : 'two-point')}
                   >
+                    <span className={`inline-block h-1.5 w-1.5 rounded-full ${selectedCamera.projectionMode === 'two-point' ? 'bg-emerald-400' : 'bg-zinc-500/50'}`} />
                     {t('两点透视', '2-Point Perspective')}
                   </button>
                 </div>
                 <div className="mb-2 grid gap-1">
                   <button
-                    disabled={selectedCamera.projectionMode === 'two-point'}
-                    title={selectedCamera.projectionMode === 'two-point'
-                      ? t('两点透视始终保持相机与目标点同高', '2-Point Perspective automatically keeps camera and target at equal height')
-                      : t('锁定相机与目标点的世界 Y 坐标', 'Lock camera and target world Y elevation')}
-                    className={`rounded border px-2 py-1.5 text-[11px] ${
-                      selectedCamera.projectionMode === 'two-point' || selectedCamera.targetLocks.sameHeight
-                        ? 'border-sky-400/60 bg-sky-400/15 text-sky-200'
+                    type="button"
+                    aria-pressed={selectedCamera.targetLocks.sameHeight}
+                    title={t('开启后锁定上下俯仰，保持相机与目标点同高', 'Lock vertical up/down pitch and keep camera & target at equal elevation')}
+                    className={`flex items-center justify-center gap-1.5 rounded border px-2 py-1.5 text-[11px] transition ${
+                      selectedCamera.targetLocks.sameHeight
+                        ? 'border-emerald-400/60 bg-emerald-400/15 font-medium text-emerald-200'
                         : 'border-white/10 bg-white/5 text-zinc-400 hover:bg-white/10'
-                    } disabled:cursor-not-allowed disabled:opacity-70`}
+                    }`}
                     onClick={() => handleTargetLockChange('sameHeight', !selectedCamera.targetLocks.sameHeight)}
                   >
+                    <span className={`inline-block h-1.5 w-1.5 rounded-full ${selectedCamera.targetLocks.sameHeight ? 'bg-emerald-400' : 'bg-zinc-500/50'}`} />
                     {t('同高锁定', 'Lock Elevation')}
                   </button>
                 </div>
@@ -7726,24 +8101,33 @@ export default function App() {
                   </button>
                 );
               })}
-              {materialBindings.length > 0 && (
-                <button
-                  type="button"
-                  className="ml-auto flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold transition hover:bg-white/10"
-                  style={{ color: 'var(--desktop-text, #fafafa)' }}
-                  title={t('一键隐藏或恢复全部绑定（换相机出图无需删除）', 'Hide or restore all bindings without deleting')}
-                  onClick={() => {
-                    const allHidden = materialBindings.every((b) => b.hidden);
-                    setMaterialBindings((prev) => prev.map((b) => ({ ...b, hidden: !allHidden })));
-                  }}
-                >
-                  {materialBindings.every((b) => b.hidden) ? <Eye size={11} /> : <EyeOff size={11} />}
-                  {materialBindings.every((b) => b.hidden) ? t('全部显示', 'Show All') : t('全部隐藏', 'Hide All')}
-                </button>
-              )}
-              <span className={`${materialBindings.length > 0 ? '' : 'ml-auto '}rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold`} style={{ color: 'var(--desktop-muted, #8e9099)' }}>
-                {t(`生效 ${activeMaterialBindings.length}/${materialBindings.length}`, `Active ${activeMaterialBindings.length}/${materialBindings.length}`)}
-              </span>
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <EmbeddedObjectActions
+                  editor={viewEditor}
+                  disabled={toolsDisabled}
+                  stopDrawing={stopDrawing}
+                  brushCount={currentCameraAnnotations.strokes.length}
+                  noteCount={currentNoteOverlayCount}
+                />
+                {materialBindings.length > 0 && (
+                  <button
+                    type="button"
+                    className="flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold transition hover:bg-white/10"
+                    style={{ color: 'var(--desktop-text, #fafafa)' }}
+                    title={t('一键隐藏或恢复全部绑定（换相机出图无需删除）', 'Hide or restore all bindings without deleting')}
+                    onClick={() => {
+                      const allHidden = materialBindings.every((b) => b.hidden);
+                      setMaterialBindings((prev) => prev.map((b) => ({ ...b, hidden: !allHidden })));
+                    }}
+                  >
+                    {materialBindings.every((b) => b.hidden) ? <Eye size={11} /> : <EyeOff size={11} />}
+                    {materialBindings.every((b) => b.hidden) ? t('全部显示', 'Show All') : t('全部隐藏', 'Hide All')}
+                  </button>
+                )}
+                <span className="rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold" style={{ color: 'var(--desktop-muted, #8e9099)' }}>
+                  {t(`生效 ${activeMaterialBindings.length}/${materialBindings.length}`, `Active ${activeMaterialBindings.length}/${materialBindings.length}`)}
+                </span>
+              </div>
             </div>
             <div className="flex min-h-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {visibleMaterialBindings.length === 0 ? (
@@ -7770,6 +8154,27 @@ export default function App() {
                       aria-pressed={isHighlighted}
                       onMouseEnter={() => setHoveredBindingId(binding.id)}
                       onMouseLeave={() => setHoveredBindingId((prev) => (prev === binding.id ? null : prev))}
+                      onDragOver={(event) => {
+                        if (Array.from(event.dataTransfer.types || []).includes('Files')) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          event.dataTransfer.dropEffect = 'copy';
+                          if (materialDropTargetId !== binding.id) setMaterialDropTargetId(binding.id);
+                        }
+                      }}
+                      onDragLeave={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget as Node | null) && materialDropTargetId === binding.id) {
+                          setMaterialDropTargetId(null);
+                        }
+                      }}
+                      onDrop={(event) => {
+                        setMaterialDropTargetId(null);
+                        const file = Array.from(event.dataTransfer.files || []).find((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name));
+                        if (!file) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void handleDropMaterialOnBinding(binding.id, file);
+                      }}
                       onClick={(event) => {
                         setActivePage('config');
                         if (!binding.referenceImage) {
@@ -7795,8 +8200,8 @@ export default function App() {
                         : t('单击高亮定位，双击编辑材质与说明', 'Click to highlight · Double-click to edit texture & notes')}
                       className={`group relative flex h-16 w-48 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left transition ${binding.hidden ? 'opacity-45' : ''}`}
                       style={{
-                        borderColor: isSelected ? '#ef4444' : 'var(--desktop-border, rgba(255, 255, 255, 0.12))',
-                        background: isSelected ? 'rgba(239, 68, 68, 0.08)' : 'var(--three-control-bg)',
+                        borderColor: materialDropTargetId === binding.id ? '#10b981' : isSelected ? '#ef4444' : 'var(--desktop-border, rgba(255, 255, 255, 0.12))',
+                        background: materialDropTargetId === binding.id ? 'rgba(16, 185, 129, 0.14)' : isSelected ? 'rgba(239, 68, 68, 0.08)' : 'var(--three-control-bg)',
                       }}
                     >
                       <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-md border border-black/15 bg-black/10">
@@ -8153,25 +8558,50 @@ export default function App() {
 
             <div className="min-h-0 flex-1 overflow-auto p-5">
               <div className="mb-4 grid grid-cols-2 gap-3">
-                <div className="overflow-hidden rounded-md border border-white/10 bg-[var(--three-control-bg)]">
+                <div
+                  onDragOver={(event) => {
+                    if (Array.from(event.dataTransfer.types || []).includes('Files')) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      event.dataTransfer.dropEffect = 'copy';
+                      if (materialDropTargetId !== `dialog:${regionDialogBinding.id}`) {
+                        setMaterialDropTargetId(`dialog:${regionDialogBinding.id}`);
+                      }
+                    }
+                  }}
+                  onDragLeave={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null) && materialDropTargetId === `dialog:${regionDialogBinding.id}`) {
+                      setMaterialDropTargetId(null);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    setMaterialDropTargetId(null);
+                    const file = Array.from(event.dataTransfer.files || []).find((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name));
+                    if (!file) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void handleDropMaterialOnBinding(regionDialogBinding.id, file);
+                  }}
+                  title={regionDialogBinding.referenceImage
+                    ? t('支持 Ctrl+C 复制此贴图 · 按 Ctrl+V 或拖入新图片即可替换', 'Press Ctrl+C to copy · Press Ctrl+V or drag & drop an image to replace')
+                    : t('按 Ctrl+V 粘贴图片或直接从电脑拖入图片', 'Press Ctrl+V to paste or drag & drop an image here')}
+                  className={`overflow-hidden rounded-md border bg-[var(--three-control-bg)] transition ${
+                    materialDropTargetId === `dialog:${regionDialogBinding.id}`
+                      ? 'border-emerald-400 ring-2 ring-emerald-400/40'
+                      : 'border-white/10'
+                  }`}
+                >
                   {regionDialogBinding.referenceImage ? (
                     <img src={regionDialogBinding.referenceImage} className="h-28 w-full object-cover" alt={t(`${materialCategoryLabel(regionDialogBinding.category)}材质参考图`, `${materialCategoryLabel(regionDialogBinding.category)} Reference`)} />
                   ) : (
                     <div className="flex h-28 flex-col items-center justify-center gap-1.5 border-b border-dashed border-red-400/30 px-3 text-center">
                       <span className="text-xs font-medium text-red-400">{t('待配材质（未配图时出图将自动跳过）', 'No texture assigned (skipped during render until bound)')}</span>
-                      <span className="text-[10px] workbench-muted">{t('点击下方上传贴图、选资源库或点纯色即可完成绑定', 'Paste a texture, pick from Library, or click a solid swatch below')}</span>
+                      <span className="text-[10px] workbench-muted">{t('按 Ctrl+V 粘贴、直接拖入图片、选资源库或点纯色即可绑定', 'Press Ctrl+V, drag & drop an image, pick from Library, or click a solid swatch')}</span>
                     </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/10 px-2 py-1.5 text-[11px] workbench-muted">
                     <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        className="secondary-button !h-6 !px-2 text-[10px]"
-                        onClick={() => void pasteMaterialToBinding(regionDialogBinding.id)}
-                      >
-                        <ClipboardPaste size={11} />{t('粘贴材质', 'Paste')}
-                      </button>
-                      {desktop && (
+                      {desktop ? (
                         <button
                           type="button"
                           className="secondary-button !h-6 !px-2 text-[10px]"
@@ -8182,6 +8612,8 @@ export default function App() {
                         >
                           {t('资源库', 'Library')}
                         </button>
+                      ) : (
+                        <span className="text-[10px] workbench-muted">Ctrl+C / Ctrl+V</span>
                       )}
                     </div>
                     <div className="flex items-center gap-1">
@@ -8212,7 +8644,7 @@ export default function App() {
                         <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#1c1c1e] text-sm font-bold text-white shadow">
                           {formatCircledNumber(pinNumberByBindingId.get(regionDialogBinding.id)!)}
                         </span>
-                        <span className="text-[11px] font-medium">{t('实时联动 · 编号箭头定位', 'Live Sync · Numbered Pin Anchor')}</span>
+                        <span className="text-[11px] font-medium">{t('视口同步 · 编号箭头定位', 'Viewport Sync · Numbered Pin Anchor')}</span>
                         <span className="text-[10px] workbench-muted">{t('出图时将自动结合深度图锁定远近与方位', 'Automatically locks 3D depth & spatial zone on render')}</span>
                       </div>
                       <div className="border-t border-white/10 px-2 py-1 text-[11px] workbench-muted">{t('无需黑白 Mask · 省一半参考图额度', 'Mask-free · Saves 50% reference image slots')}</div>
@@ -8403,6 +8835,7 @@ export default function App() {
                 { id: 'projects' as const, label: t('项目', 'Projects'), Icon: Folder, badge: projects.length || undefined },
                 { id: 'community' as const, label: t('公社', 'Community'), Icon: Users, badge: undefined },
                 { id: 'library' as const, label: t('资源库', 'Library'), Icon: BookOpen, badge: undefined },
+                { id: 'mcp' as const, label: t('MCP 工具', 'MCP Tools'), Icon: Plug, badge: undefined },
               ]).map(({ id, label, Icon, badge }) => {
                 const isModalActive = workspaceModal === id;
                 return (
@@ -8497,13 +8930,15 @@ export default function App() {
         >
           <section className="flex h-[min(820px,calc(100vh-88px))] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--desktop-border)] bg-[var(--desktop-surface)] text-[var(--desktop-text)] shadow-2xl">
             <header className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--desktop-border)] bg-[var(--desktop-sidebar)] px-6">
-              <strong className="text-sm font-semibold">{workspaceModal === 'community' ? t('3SI 公社', '3SI Community') : t('本地资源库', 'Local Asset Library')}</strong>
+              <strong className="text-sm font-semibold">{workspaceModal === 'community' ? t('3SI 公社', '3SI Community') : workspaceModal === 'mcp' ? t('MCP 工具中心', 'MCP Tools') : t('本地资源库', 'Local Asset Library')}</strong>
               <button type="button" className="secondary-button !py-1.5" onClick={() => { setWorkspaceModal(null); setWorkspaceSidebarOpen(false); }}>
                 <X size={14} /> {t('返回项目', 'Back to Project')}
               </button>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto">
-              {workspaceModal === 'community' ? (
+              {workspaceModal === 'mcp' ? (
+                <McpTools embedded onSettings={() => { setWorkspaceModal(null); setWorkspaceSidebarOpen(false); setDesktopSettingsSection('general'); }} />
+              ) : workspaceModal === 'community' ? (
                 <CommunityView
                   defaultSection="discover"
                   skills={desktopSkills}

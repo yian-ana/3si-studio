@@ -13,6 +13,7 @@ export interface CloudModelSummary {
   costPoints: number;
   costPoints1k?: number | null;
   costPointsPerSecond?: number | null;
+  agentTariff?: { hours?: string; offPeakInput?: number; offPeakOutput?: number; peakInput?: number; peakOutput?: number };
   inputPointsPerMillion?: number | null;
   outputPointsPerMillion?: number | null;
   officialPriceNote?: string;
@@ -91,10 +92,15 @@ export function TrialAccount({ status, locked = false, onClose, onOpenExternal, 
   const purposeMap = isEn ? purposeLabelsEn : purposeLabelsZh;
 
   function formatModelCost(model: CloudModelSummary) {
+    if (model.capabilities?.quoteRequired) return isEn ? 'Confirm quote before generation' : '生成前按参数确认积分';
     if (model.pricingMode === 'per_second') {
       return isEn
         ? `${model.costPointsPerSecond ?? model.costPoints} pts/s`
         : `${model.costPointsPerSecond ?? model.costPoints} 积分/秒`;
+    }
+    if (model.agentTariff?.hours) {
+      const t = model.agentTariff;
+      return `平时 ${t.offPeakInput}/${t.offPeakOutput} · 高峰 ${t.peakInput}/${t.peakOutput} 积分/百万 Token（${t.hours}）`;
     }
     if (model.pricingMode === 'token') {
       return isEn

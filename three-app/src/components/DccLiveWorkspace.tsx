@@ -8,7 +8,7 @@ export const DCC_KEEP_VIEWPORT_DIRECTIVE =
   '严格保持原视口中的相机角度、透视关系、空间结构、硬装比例与家具位置不变，仅升级真实物理光影、材质质感与照片级写实氛围。';
 
 export const DCC_KEEP_VIEWPORT_DIRECTIVE_EN =
-  'Strictly preserve the exact camera angle, perspective, spatial architecture, proportions, and furniture placement from the live viewport; upgrade only physically accurate lighting, surface materials, and photorealistic atmosphere.';
+  'Strictly preserve the exact camera angle, perspective, spatial architecture, proportions, and furniture placement from the synced viewport; upgrade only physically accurate lighting, surface materials, and photorealistic atmosphere.';
 
 export interface VisibleLivePin {
   id: string;
@@ -44,8 +44,10 @@ interface DccLiveWorkspaceProps {
   onMergePins?: (sourceBindingId: string, targetBindingId: string) => void;
   onSplitPinGroup?: (bindingId: string) => void;
   onDeletePin?: (bindingId: string) => void;
+  onDropPinMaterial?: (bindingId: string, file: File) => void;
   onClearLivePins?: () => void;
   onDismissCameraNotice?: () => void;
+  viewportTools?: React.ReactNode;
   onToggleBrush: () => void;
   onToggleMaterialBinding: () => void;
   onOpenLibrary?: () => void;
@@ -71,8 +73,10 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
   onMergePins,
   onSplitPinGroup,
   onDeletePin,
+  onDropPinMaterial,
   onClearLivePins,
   onDismissCameraNotice,
+  viewportTools,
   onToggleBrush,
   onToggleMaterialBinding,
   onOpenLibrary,
@@ -302,6 +306,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
           >
             <MapPin size={15} />
           </button>
+          {viewportTools}
           {onOpenLibrary && (
             <>
               <div className="mx-0.5 h-4 w-px bg-current opacity-15" />
@@ -355,7 +360,7 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
         <img
           ref={imgRef}
           src={frame.image}
-          alt={t(`${providerLabel} 实时视口`, `${providerLabel} Live Viewport`)}
+          alt={t(`${providerLabel} 同步视口`, `${providerLabel} Synced Viewport`)}
           draggable={false}
           onLoad={(event) => {
             const img = event.currentTarget;
@@ -492,7 +497,11 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
         {pinGroups.map((group) => {
           const isMergeTarget = Boolean(group.bindingId && mergeTargetBindingId === group.bindingId);
           const primaryPin = group.pins[0];
-          const displayText = group.objectName ?? '';
+          const displayText = (group.objectName && group.objectName.length > 0)
+            ? group.objectName
+            : (group.instruction ?? '')
+                .replace(/^(?:纯色材质，主色调|Solid color material,\s*primary hex)\s*#[0-9A-Fa-f]{6}$/i, '')
+                .split(/\r?\n/)[0];
           return (
             <div
               key={`pin-badge-${group.key}`}
@@ -501,6 +510,22 @@ export const DccLiveWorkspace: React.FC<DccLiveWorkspaceProps> = ({
                   e.stopPropagation();
                   onSelectPin(group.bindingId);
                 }
+              }}
+              onDragOver={(e) => {
+                if (!group.bindingId || !onDropPinMaterial) return;
+                if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'copy';
+                }
+              }}
+              onDrop={(e) => {
+                if (!group.bindingId || !onDropPinMaterial) return;
+                const file = Array.from(e.dataTransfer.files || []).find((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name));
+                if (!file) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onDropPinMaterial(group.bindingId, file);
               }}
               className={`absolute z-20 flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold text-white shadow-lg backdrop-blur-[2px] transition-transform ${
                 isMergeTarget

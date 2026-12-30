@@ -84,6 +84,7 @@ const actions = {
   ui_interact: { label: '操作软件界面', labelEn: 'Interacting with UI', doneEn: 'UI action completed', action: 'read' },
   find_local_files: { label: '查找本机文件', labelEn: 'Searching local files', doneEn: 'Local files searched', action: 'read' },
   import_local_model: { label: '导入本机模型', labelEn: 'Importing local model', doneEn: 'Local model imported', action: 'import' },
+  external_mcp: { label: '调用 MCP 工具', labelEn: 'Using MCP tools', doneEn: 'MCP tool finished', action: 'import' },
   dcc_modeling: { label: '操控建模软件', labelEn: 'Modeling in DCC software', doneEn: 'DCC modeling step done', action: 'import' },
   local_read: { label: '读取文件 / 拼版看图', labelEn: 'Reading local files / images', doneEn: 'Local files inspected', action: 'read' },
   local_write: { label: '写入本地文件', labelEn: 'Writing local file', doneEn: 'Local file written', action: 'prompt' },

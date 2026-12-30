@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0" AutodeskProduct="3ds Max" ProductType="Application"
+                    Name="3SI Studio" AppVersion="1.0.0"
+                    ProductCode="{a93872f4-3ec3-42f9-8ecd-dcc860fc675b}"
+                    UpgradeCode="{d3c6e971-0678-498a-9254-2df8266d0637}">
+  <CompanyDetails Name="3SI Studio" />
+  <Components Description="pre-start-up scripts parts">
+    <RuntimeRequirements OS="Win64" Platform="3ds Max" SeriesMin="2025" SeriesMax="2027" />
+    <ComponentEntry AppName="3SI Studio" Version="1.0.0" ModuleName="./threesi_max.ms" />
+  </Components>
+</ApplicationPackage>
