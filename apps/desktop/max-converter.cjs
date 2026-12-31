@@ -59,15 +59,17 @@ function createMaxConverter({folder, cache, progress=()=>{}, retain=false}) {
     signal.throwIfAborted();
     return new Promise((resolve,reject)=>{
       // Never inherit AI credentials, user Python modules or unrelated Blender add-ons.
-      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-        /^(Path|SystemRoot|WINDIR|PATHEXT|ProgramFiles|ProgramData|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i.test(key)));
+      const allowedEnvRe = install
+        ? /^(Path|SystemRoot|WINDIR|PATHEXT|ProgramFiles|ProgramData|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|HTTPS?_PROXY|ALL_PROXY|NO_PROXY)$/i
+        : /^(Path|SystemRoot|WINDIR|PATHEXT|ProgramFiles|ProgramData|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i;
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allowedEnvRe.test(key)));
       Object.assign(env,{TEMP:dir,TMP:dir,USERPROFILE:dir,APPDATA:dir,LOCALAPPDATA:dir,BLENDER_USER_RESOURCES:dir,
         BLENDER_USER_CONFIG:dir,BLENDER_USER_EXTENSIONS:dir,BLENDER_USER_SCRIPTS:dir,
         PYTHONDONTWRITEBYTECODE:'1',PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8',OMP_NUM_THREADS:'4'});
-      const child = spawn(command,args,{cwd:dir,env,windowsHide:true,shell:false,stdio:['ignore','pipe','ignore']});
+      const child = spawn(command,args,{cwd:dir,env,windowsHide:true,shell:false,stdio:['ignore','pipe',install?'pipe':'ignore']});
       const stop = ()=>{ if (child.pid && child.exitCode===null) child.kill(); };
       signal.addEventListener('abort',stop,{once:true});
-      let partial='',stage='';
+      let partial='',stage='',errLog='';
       child.stdout.setEncoding('utf8');
       child.stdout.on('data',data=>{
         const lines=(partial+data).split(/\r?\n/);
@@ -76,12 +78,19 @@ function createMaxConverter({folder, cache, progress=()=>{}, retain=false}) {
           stage=line.slice(10); progress(stage);
         }
       });
+      if (install && child.stderr) {
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data',data=>{ errLog = (errLog + data).slice(-400); });
+      }
       child.once('error',()=>reject(Error('无法启动 MAX 转换组件，请检查安装。')));
       child.once('close',code=>{
         signal.removeEventListener('abort',stop);
         if (signal.aborted) reject(signal.reason);
         else if (!code) resolve();
-        else if (install) reject(Error('安装失败，请检查网络、可用空间和脚本运行权限。'));
+        else if (install) {
+          const detail = errLog.replace(/\s+/g,' ').trim().slice(0,160);
+          reject(Error(detail ? `安装失败（${detail}），请检查网络与磁盘可用空间。` : '安装失败，请检查网络、可用空间和脚本运行权限。'));
+        }
         else if (stage==='empty') reject(Error('场景为空或没有可转换的网格，原项目未更改。'));
         else reject(Error('无法转换此 MAX。请检查文件版本、贴图和可用内存，或改用 GLB。'));
       });
@@ -102,7 +111,7 @@ function createMaxConverter({folder, cache, progress=()=>{}, retain=false}) {
     return exclusive(async signal=>{
       if ((await status()).ready) return status();
       await job(dir=>run(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),
-        ['-NoProfile','-NonInteractive','-File',path.join(folder,'install.ps1')],signal,dir,true));
+        ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(folder,'install.ps1')],signal,dir,true));
       if (!(await status()).ready) throw Error('MAX 转换组件安装不完整。');
       return status();
     });

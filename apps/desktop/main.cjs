@@ -760,7 +760,13 @@ function registerSettings() {
   allowRenderer('desktop:download-and-install-update', async (targetUrl) => {
     if (updateDownloading) throw new Error('正在下载更新，请稍候。');
     const parsed = new URL(String(targetUrl || ''));
-    const allowedHosts = new Set(['dl.yiandesign.cc', '3sicloud.yiandesign.cc', 'github.com', 'objects.githubusercontent.com']);
+    const allowedHosts = new Set([
+      'dl.yiandesign.cc',
+      '3sicloud.yiandesign.cc',
+      'threesi-downloads-1439818340.cos.ap-guangzhou.myqcloud.com',
+      'github.com',
+      'objects.githubusercontent.com',
+    ]);
     if (parsed.protocol !== 'https:' || !allowedHosts.has(parsed.hostname.toLowerCase()) || !parsed.pathname.toLowerCase().endsWith('.exe')) {
       throw new Error('该更新链接不支持应用内直下，请使用手动下载。');
     }
@@ -1105,12 +1111,13 @@ async function launch() {
       if (!bundledStat?.isDirectory()) return;
       await fs.mkdir(maxConverterFolder, { recursive: true });
       for (const file of bootstrapFiles) {
+        const src = path.join(bundledDir, file);
+        const srcBuf = await fs.readFile(src).catch(() => null);
+        if (!srcBuf) continue;
         const dst = path.join(maxConverterFolder, file);
-        const dstStat = await fs.stat(dst).catch(() => null);
-        if (!dstStat?.isFile()) {
-          const src = path.join(bundledDir, file);
-          const srcStat = await fs.stat(src).catch(() => null);
-          if (srcStat?.isFile()) await fs.copyFile(src, dst);
+        const dstBuf = await fs.readFile(dst).catch(() => null);
+        if (!dstBuf || !dstBuf.equals(srcBuf)) {
+          await fs.writeFile(dst, srcBuf);
         }
       }
     } catch {}

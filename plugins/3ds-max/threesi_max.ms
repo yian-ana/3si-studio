@@ -171,25 +171,78 @@ toolTip:"发送当前 3ds Max 场景到 3SI（支持 V-Ray / Corona / Physical /
         if col.r < 6 and col.g < 6 and col.b < 6 then (color 48 50 54) else col
     )
 
+    fn resolveGltfExporter = (
+        for cls in exporterPlugin.classes do (
+            local cname = toLower (cls as string)
+            if (findString cname "gltf") != undefined do return cls
+        )
+        undefined
+    )
+
     fn makeGltfMat matName baseCol level bitmap rough metal alphaVal:1.0 emissiveCol:undefined = (
-        local result = glTFMaterial name:matName
         local factor = if bitmap == undefined then (safeNonBlackColor baseCol) else (color 255 255 255)
         local lv = if level != undefined and level > 0.05 then level else 1.0
-        result.baseColor = color (amin 255 (factor.r * lv)) (amin 255 (factor.g * lv)) (amin 255 (factor.b * lv))
-        result.baseColorMap = bitmap
-        -- 和 SketchUp 导入保持一致：只保留颜色、贴图、透明与自发光，统一哑光、无金属感，
-        -- 避免实时视口里出现大片白色反光（rough / metal 参数保留但不再使用）。
-        try (result.roughness = 1.0) catch ()
-        try (result.metalness = 0.0) catch ()
-        try (result.doubleSided = true) catch ()
+        local finalCol = color (amin 255 (factor.r * lv)) (amin 255 (factor.g * lv)) (amin 255 (factor.b * lv))
+        local result = undefined
+        if glTFMaterial != undefined do (
+            result = try (glTFMaterial name:matName) catch (undefined)
+        )
+        if result != undefined then (
+            result.baseColor = finalCol
+            result.baseColorMap = bitmap
+            -- 和 SketchUp 导入保持一致：只保留颜色、贴图、透明与自发光，统一哑光、无金属感，
+            -- 避免实时视口里出现大片白色反光（rough / metal 参数保留但不再使用）。
+            try (result.roughness = 1.0) catch ()
+            try (result.metalness = 0.0) catch ()
+            try (result.doubleSided = true) catch ()
+            if alphaVal < 0.98 do (
+                try (
+                    result.alphaMode = 3 -- Blend
+                    result.alpha = amax 0.08 alphaVal
+                ) catch ()
+            )
+            if emissiveCol != undefined do (
+                try (result.emissionColor = emissiveCol) catch ()
+            )
+            return result
+        )
+        if PhysicalMaterial != undefined do (
+            result = try (PhysicalMaterial name:matName) catch (undefined)
+        )
+        if result != undefined then (
+            try (result.base_color = finalCol) catch ()
+            if bitmap != undefined do (
+                try (result.base_color_map = bitmap) catch ()
+                try (result.base_color_map_on = true) catch ()
+            )
+            try (result.roughness = 1.0) catch ()
+            try (result.metalness = 0.0) catch ()
+            try (result.reflectivity = 0.0) catch ()
+            try (result.twoSided = true) catch ()
+            if alphaVal < 0.98 do (
+                try (result.transparency = amin 0.92 (1.0 - (amax 0.08 alphaVal))) catch ()
+            )
+            if emissiveCol != undefined do (
+                try (result.emission_color = emissiveCol) catch ()
+                try (result.emission = 1.0) catch ()
+            )
+            return result
+        )
+        result = Standardmaterial name:matName
+        try (result.diffuse = finalCol) catch ()
+        if bitmap != undefined do (
+            try (result.diffuseMap = bitmap) catch ()
+            try (result.diffuseMapEnable = true) catch ()
+        )
+        try (result.twoSided = true) catch ()
+        try (result.specularLevel = 0) catch ()
+        try (result.glossiness = 0) catch ()
         if alphaVal < 0.98 do (
-            try (
-                result.alphaMode = 3 -- Blend
-                result.alpha = amax 0.08 alphaVal
-            ) catch ()
+            try (result.opacity = amax 8.0 (alphaVal * 100.0)) catch ()
         )
         if emissiveCol != undefined do (
-            try (result.emissionColor = emissiveCol) catch ()
+            try (result.selfIllumColor = emissiveCol) catch ()
+            try (result.useSelfIllumColor = true) catch ()
         )
         result
     )
@@ -379,6 +432,8 @@ toolTip:"发送当前 3ds Max 场景到 3SI（支持 V-Ray / Corona / Physical /
     fn exportGeometry model warnings previewFolder previewFiles = (
         local meshes = for node in geometry where not node.isHiddenInVpt collect node
         if meshes.count == 0 do throw "当前场景没有可发送的可见模型。"
+        local gltfExp = resolveGltfExporter()
+        if gltfExp == undefined do throw "当前 3ds Max 缺少内置 glTF 导出器（需 3ds Max 2023 及以上版本）。您可以先保存场景，再直接把 .max 文件拖入 3SI 导入。"
         local previous = selection as array
         local saveRequired = getSaveRequired()
         local assignments = #()
@@ -395,7 +450,7 @@ toolTip:"发送当前 3ds Max 场景到 3SI（支持 V-Ray / Corona / Physical /
                     )
                 )
                 select meshes
-                exportFile model #noPrompt selectedOnly:true using:GLTF_Export
+                exportFile model #noPrompt selectedOnly:true using:gltfExp
             ) catch (
                 restoreExportState assignments previous saveRequired
                 throw()
