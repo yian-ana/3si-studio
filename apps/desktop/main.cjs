@@ -571,8 +571,61 @@ function registerSettings() {
       return removedAny;
     },
   };
-  allowRenderer('desktop:install-dcc-plugins', async () => {
+  allowRenderer('desktop:dcc-plugin-status', async () => {
+    const appData = process.env.APPDATA || app.getPath('appData');
+    const localAppData = process.env.LOCALAPPDATA || appData;
+    const isFile = async (p) => Boolean((await fs.stat(p).catch(() => null))?.isFile());
+
+    const suTargets = [];
+    const suRoot = path.join(appData, 'SketchUp');
+    const suDirs = await fs.readdir(suRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of suDirs) {
+      if (!entry.isDirectory() || !/^SketchUp\s+\d+/i.test(entry.name)) continue;
+      if (await isFile(path.join(suRoot, entry.name, 'SketchUp', 'Plugins', 'threesi_sketchup.rb'))) {
+        suTargets.push(entry.name);
+      }
+    }
+
+    const blTargets = [];
+    const blRoot = path.join(appData, 'Blender Foundation', 'Blender');
+    const blDirs = await fs.readdir(blRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of blDirs) {
+      if (!entry.isDirectory() || !/^\d+\.\d+/.test(entry.name)) continue;
+      if (await isFile(path.join(blRoot, entry.name, 'scripts', 'addons', 'threesi_blender.py'))) {
+        blTargets.push(`Blender ${entry.name}`);
+      }
+    }
+
+    const maxTargets = [];
+    const bundle = maxBundleDir(appData);
+    const hasBundle = await isFile(path.join(bundle, 'threesi_max.ms'));
+    const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
+    const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of maxDirs) {
+      if (!entry.isDirectory()) continue;
+      const modern = /^202[5-7](?:\D|$)/.test(entry.name);
+      const matchedLocales = [];
+      for (const locale of ['ENU', 'CHS', 'CHT']) {
+        const localeDir = path.join(maxRoot, entry.name, locale);
+        if (!(await fs.stat(localeDir).catch(() => null))?.isDirectory()) continue;
+        const ok = modern ? hasBundle : await isFile(path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms'));
+        if (ok) matchedLocales.push(locale);
+      }
+      if (matchedLocales.length) {
+        maxTargets.push(`3ds Max ${entry.name.replace(/\s*-\s*64bit$/i, '')}`);
+      }
+    }
+    if (!maxTargets.length && hasBundle) maxTargets.push('3ds Max 2025+');
+
+    return {
+      '3ds-max': { installed: maxTargets.length > 0, targets: maxTargets },
+      sketchup: { installed: suTargets.length > 0, targets: suTargets },
+      blender: { installed: blTargets.length > 0, targets: blTargets },
+    };
+  });
+  allowRenderer('desktop:install-dcc-plugins', async (target) => {
     await ensureTrialActive();
+    const only = target === '3ds-max' || target === 'sketchup' || target === 'blender' ? target : null;
     const pluginsDir = resolvePluginsDir();
     const installed = [];
     const notFound = [];
@@ -580,92 +633,99 @@ function registerSettings() {
     const localAppData = process.env.LOCALAPPDATA || appData;
 
     // 1. SketchUp (all installed 202x versions)
-    let suCount = 0;
-    const suRoot = path.join(appData, 'SketchUp');
-    const suDirs = await fs.readdir(suRoot, { withFileTypes: true }).catch(() => []);
-    for (const entry of suDirs) {
-      if (!entry.isDirectory() || !/^SketchUp\s+\d+/i.test(entry.name)) continue;
-      const targetPlugins = path.join(suRoot, entry.name, 'SketchUp', 'Plugins');
-      if (!(await fs.stat(targetPlugins).catch(() => null))?.isDirectory()) continue;
-      await removeLegacyPlugins.sketchup(targetPlugins);
-      const srcRb = path.join(pluginsDir, 'sketchup', 'threesi_sketchup.rb');
-      const srcDir = path.join(pluginsDir, 'sketchup', 'threesi_sketchup');
-      if ((await fs.stat(srcRb).catch(() => null))?.isFile()) {
-        await fs.copyFile(srcRb, path.join(targetPlugins, 'threesi_sketchup.rb'));
+    if (!only || only === 'sketchup') {
+      let suCount = 0;
+      const suRoot = path.join(appData, 'SketchUp');
+      const suDirs = await fs.readdir(suRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of suDirs) {
+        if (!entry.isDirectory() || !/^SketchUp\s+\d+/i.test(entry.name)) continue;
+        const targetPlugins = path.join(suRoot, entry.name, 'SketchUp', 'Plugins');
+        if (!(await fs.stat(targetPlugins).catch(() => null))?.isDirectory()) continue;
+        await removeLegacyPlugins.sketchup(targetPlugins);
+        const srcRb = path.join(pluginsDir, 'sketchup', 'threesi_sketchup.rb');
+        const srcDir = path.join(pluginsDir, 'sketchup', 'threesi_sketchup');
+        if ((await fs.stat(srcRb).catch(() => null))?.isFile()) {
+          await fs.copyFile(srcRb, path.join(targetPlugins, 'threesi_sketchup.rb'));
+        }
+        if ((await fs.stat(srcDir).catch(() => null))?.isDirectory()) {
+          await fs.cp(srcDir, path.join(targetPlugins, 'threesi_sketchup'), { recursive: true, force: true });
+        }
+        installed.push(entry.name);
+        suCount += 1;
       }
-      if ((await fs.stat(srcDir).catch(() => null))?.isDirectory()) {
-        await fs.cp(srcDir, path.join(targetPlugins, 'threesi_sketchup'), { recursive: true, force: true });
-      }
-      installed.push(entry.name);
-      suCount += 1;
+      if (!suCount) notFound.push('SketchUp');
     }
-    if (!suCount) notFound.push('SketchUp');
 
     // 2. Blender (all installed versions)
-    let blCount = 0;
-    const blRoot = path.join(appData, 'Blender Foundation', 'Blender');
-    const blDirs = await fs.readdir(blRoot, { withFileTypes: true }).catch(() => []);
-    const srcBl = path.join(pluginsDir, 'blender', 'threesi_blender.py');
-    if ((await fs.stat(srcBl).catch(() => null))?.isFile()) {
-      for (const entry of blDirs) {
-        if (!entry.isDirectory() || !/^\d+\.\d+/.test(entry.name)) continue;
-        const addonsDir = path.join(blRoot, entry.name, 'scripts', 'addons');
-        await fs.mkdir(addonsDir, { recursive: true });
-        await removeLegacyPlugins.blender(addonsDir);
-        await fs.copyFile(srcBl, path.join(addonsDir, 'threesi_blender.py'));
-        installed.push(`Blender ${entry.name}`);
-        blCount += 1;
+    if (!only || only === 'blender') {
+      let blCount = 0;
+      const blRoot = path.join(appData, 'Blender Foundation', 'Blender');
+      const blDirs = await fs.readdir(blRoot, { withFileTypes: true }).catch(() => []);
+      const srcBl = path.join(pluginsDir, 'blender', 'threesi_blender.py');
+      if ((await fs.stat(srcBl).catch(() => null))?.isFile()) {
+        for (const entry of blDirs) {
+          if (!entry.isDirectory() || !/^\d+\.\d+/.test(entry.name)) continue;
+          const addonsDir = path.join(blRoot, entry.name, 'scripts', 'addons');
+          await fs.mkdir(addonsDir, { recursive: true });
+          await removeLegacyPlugins.blender(addonsDir);
+          await fs.copyFile(srcBl, path.join(addonsDir, 'threesi_blender.py'));
+          installed.push(`Blender ${entry.name}`);
+          blCount += 1;
+        }
       }
+      if (!blCount) notFound.push('Blender');
     }
-    if (!blCount) notFound.push('Blender');
 
     // 3. 3ds Max (all installed versions, supporting ENU / CHS / CHT locales)
-    let maxCount = 0;
-    let bundleInstalled = false;
-    const maxSource = path.join(pluginsDir, '3ds-max');
-    const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
-    const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
-    for (const entry of maxDirs) {
-      if (!entry.isDirectory()) continue;
-      for (const locale of ['ENU', 'CHS', 'CHT']) {
-        const localeDir = path.join(maxRoot, entry.name, locale);
-        if (!(await fs.stat(localeDir).catch(() => null))?.isDirectory()) continue;
-        const startupScript = path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms');
-        const src = path.join(maxSource, 'threesi_max.ms');
-        if (/^202[2-7](?:\D|$)/.test(entry.name)) {
-          await fs.mkdir(path.dirname(startupScript), { recursive: true });
-          for (const file of ['threesi_ultra.py', 'threesi_ultra.ms']) {
-            await fs.copyFile(path.join(maxSource, file), path.join(path.dirname(startupScript), file));
+    if (!only || only === '3ds-max') {
+      let maxCount = 0;
+      let bundleInstalled = false;
+      const maxSource = path.join(pluginsDir, '3ds-max');
+      const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
+      const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of maxDirs) {
+        if (!entry.isDirectory()) continue;
+        for (const locale of ['ENU', 'CHS', 'CHT']) {
+          const localeDir = path.join(maxRoot, entry.name, locale);
+          if (!(await fs.stat(localeDir).catch(() => null))?.isDirectory()) continue;
+          const startupScript = path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms');
+          const src = path.join(maxSource, 'threesi_max.ms');
+          if (/^202[2-7](?:\D|$)/.test(entry.name)) {
+            await fs.mkdir(path.dirname(startupScript), { recursive: true });
+            for (const file of ['threesi_ultra.py', 'threesi_ultra.ms']) {
+              await fs.copyFile(path.join(maxSource, file), path.join(path.dirname(startupScript), file));
+            }
           }
-        }
-        // New CUI menus are registered before user startup scripts run.
-        // One Autodesk package covers all supported modern releases and locales.
-        if (/^202[5-7](?:\D|$)/.test(entry.name)) {
-          if (!bundleInstalled) {
-            const bundle = maxBundleDir(appData);
-            await fs.mkdir(bundle, { recursive: true });
-            await fs.copyFile(src, path.join(bundle, 'threesi_max.ms'));
-            await fs.copyFile(path.join(maxSource, 'PackageContents.xml'), path.join(bundle, 'PackageContents.xml'));
-            bundleInstalled = true;
+          // New CUI menus are registered before user startup scripts run.
+          // One Autodesk package covers all supported modern releases and locales.
+          if (/^202[5-7](?:\D|$)/.test(entry.name)) {
+            if (!bundleInstalled) {
+              const bundle = maxBundleDir(appData);
+              await fs.mkdir(bundle, { recursive: true });
+              await fs.copyFile(src, path.join(bundle, 'threesi_max.ms'));
+              await fs.copyFile(path.join(maxSource, 'PackageContents.xml'), path.join(bundle, 'PackageContents.xml'));
+              bundleInstalled = true;
+            }
+            await fs.rm(startupScript, { force: true });
+            // Pre-start scripts load before user macros. Old generated copies could override the new actions.
+            await removeMaxMacros(path.join(localeDir, 'usermacros'), maxPluginMacros);
+          } else {
+            await fs.mkdir(path.dirname(startupScript), { recursive: true });
+            await fs.copyFile(src, startupScript);
           }
-          await fs.rm(startupScript, { force: true });
-          // Pre-start scripts load before user macros. Old generated copies could override the new actions.
-          await removeMaxMacros(path.join(localeDir, 'usermacros'), maxPluginMacros);
-        } else {
-          await fs.mkdir(path.dirname(startupScript), { recursive: true });
-          await fs.copyFile(src, startupScript);
+          await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
+          installed.push(`3ds Max ${entry.name} (${locale})`);
+          maxCount += 1;
         }
-        await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
-        installed.push(`3ds Max ${entry.name} (${locale})`);
-        maxCount += 1;
       }
+      if (!maxCount) notFound.push('3ds Max');
     }
-    if (!maxCount) notFound.push('3ds Max');
 
     return { installed, notFound, pluginsDir };
   });
-  allowRenderer('desktop:uninstall-dcc-plugins', async () => {
+  allowRenderer('desktop:uninstall-dcc-plugins', async (target) => {
     await ensureTrialActive();
+    const only = target === '3ds-max' || target === 'sketchup' || target === 'blender' ? target : null;
     const removed = [];
     const appData = process.env.APPDATA || app.getPath('appData');
     const localAppData = process.env.LOCALAPPDATA || appData;
@@ -677,50 +737,56 @@ function registerSettings() {
     };
 
     // 1. SketchUp
-    const suRoot = path.join(appData, 'SketchUp');
-    const suDirs = await fs.readdir(suRoot, { withFileTypes: true }).catch(() => []);
-    for (const entry of suDirs) {
-      if (!entry.isDirectory() || !/^SketchUp\s+\d+/i.test(entry.name)) continue;
-      const targetPlugins = path.join(suRoot, entry.name, 'SketchUp', 'Plugins');
-      const r1 = await removeIfExists(path.join(targetPlugins, 'threesi_sketchup.rb'));
-      const r2 = await removeIfExists(path.join(targetPlugins, 'threesi_sketchup'), true);
-      const r3 = await removeLegacyPlugins.sketchup(targetPlugins);
-      if (r1 || r2 || r3) removed.push(entry.name);
+    if (!only || only === 'sketchup') {
+      const suRoot = path.join(appData, 'SketchUp');
+      const suDirs = await fs.readdir(suRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of suDirs) {
+        if (!entry.isDirectory() || !/^SketchUp\s+\d+/i.test(entry.name)) continue;
+        const targetPlugins = path.join(suRoot, entry.name, 'SketchUp', 'Plugins');
+        const r1 = await removeIfExists(path.join(targetPlugins, 'threesi_sketchup.rb'));
+        const r2 = await removeIfExists(path.join(targetPlugins, 'threesi_sketchup'), true);
+        const r3 = await removeLegacyPlugins.sketchup(targetPlugins);
+        if (r1 || r2 || r3) removed.push(entry.name);
+      }
     }
 
     // 2. Blender
-    const blRoot = path.join(appData, 'Blender Foundation', 'Blender');
-    const blDirs = await fs.readdir(blRoot, { withFileTypes: true }).catch(() => []);
-    for (const entry of blDirs) {
-      if (!entry.isDirectory() || !/^\d+\.\d+/.test(entry.name)) continue;
-      const addonsDir = path.join(blRoot, entry.name, 'scripts', 'addons');
-      const b1 = await removeIfExists(path.join(addonsDir, 'threesi_blender.py'));
-      const b2 = await removeLegacyPlugins.blender(addonsDir);
-      if (b1 || b2) {
-        removed.push(`Blender ${entry.name}`);
+    if (!only || only === 'blender') {
+      const blRoot = path.join(appData, 'Blender Foundation', 'Blender');
+      const blDirs = await fs.readdir(blRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of blDirs) {
+        if (!entry.isDirectory() || !/^\d+\.\d+/.test(entry.name)) continue;
+        const addonsDir = path.join(blRoot, entry.name, 'scripts', 'addons');
+        const b1 = await removeIfExists(path.join(addonsDir, 'threesi_blender.py'));
+        const b2 = await removeLegacyPlugins.blender(addonsDir);
+        if (b1 || b2) {
+          removed.push(`Blender ${entry.name}`);
+        }
       }
     }
 
     // 3. 3ds Max (ENU / CHS / CHT)
-    const bundle = maxBundleDir(appData);
-    const manifestRemoved = await removeIfExists(path.join(bundle, 'PackageContents.xml'));
-    const scriptRemoved = await removeIfExists(path.join(bundle, 'threesi_max.ms'));
-    if (manifestRemoved || scriptRemoved) {
-      await fs.rmdir(bundle).catch(() => {}); // leave any unrelated files intact
-      removed.push('3ds Max 2025–2027 (3SI Studio)');
-    }
-    const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
-    const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
-    for (const entry of maxDirs) {
-      if (!entry.isDirectory()) continue;
-      for (const locale of ['ENU', 'CHS', 'CHT']) {
-        const localeDir = path.join(maxRoot, entry.name, locale);
-        const u1 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_ultra.ms'));
-        const u2 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_ultra.py'));
-        const m1 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms'));
-        const m2 = await removeMaxMacros(path.join(localeDir, 'usermacros'), maxPluginMacros);
-        const m3 = await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
-        if (m1 || m2 || m3 || u1 || u2) removed.push(`3ds Max ${entry.name} (${locale})`);
+    if (!only || only === '3ds-max') {
+      const bundle = maxBundleDir(appData);
+      const manifestRemoved = await removeIfExists(path.join(bundle, 'PackageContents.xml'));
+      const scriptRemoved = await removeIfExists(path.join(bundle, 'threesi_max.ms'));
+      if (manifestRemoved || scriptRemoved) {
+        await fs.rmdir(bundle).catch(() => {}); // leave any unrelated files intact
+        removed.push('3ds Max 2025–2027 (3SI Studio)');
+      }
+      const maxRoot = path.join(localAppData, 'Autodesk', '3dsMax');
+      const maxDirs = await fs.readdir(maxRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of maxDirs) {
+        if (!entry.isDirectory()) continue;
+        for (const locale of ['ENU', 'CHS', 'CHT']) {
+          const localeDir = path.join(maxRoot, entry.name, locale);
+          const u1 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_ultra.ms'));
+          const u2 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_ultra.py'));
+          const m1 = await removeIfExists(path.join(localeDir, 'scripts', 'startup', 'threesi_max.ms'));
+          const m2 = await removeMaxMacros(path.join(localeDir, 'usermacros'), maxPluginMacros);
+          const m3 = await removeLegacyPlugins.max(path.join(localeDir, 'scripts'), path.join(localeDir, 'usermacros'));
+          if (m1 || m2 || m3 || u1 || u2) removed.push(`3ds Max ${entry.name} (${locale})`);
+        }
       }
     }
 

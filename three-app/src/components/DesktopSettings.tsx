@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Download, ExternalLink, FolderOpen, Globe, Keyboard, Loader2, Monitor, Moon, Plug, RefreshCw, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
+import { Bot, Download, ExternalLink, FolderOpen, Globe, Keyboard, Loader2, Monitor, Moon, RefreshCw, Search, Settings, Sparkles, Sun, X } from 'lucide-react';
 import type { ProjectSummary, ProjectWorkspace, AgentProvider, ImageServiceProfile, ServiceModelChoice, ServicePurpose, SketchUpImport } from '../types';
 import { ImageServiceSettings, type ImageServiceInput } from './ImageServiceSettings';
 import { getPurposeLabel, purposeLabels } from '../lib/imageServices';
@@ -162,8 +162,9 @@ interface DesktopBridge {
   openFolder(): Promise<void>;
   openSkillsFolder?(): Promise<void>;
   openPluginsFolder?(): Promise<void>;
-  installDccPlugins?(): Promise<{ installed: string[]; notFound: string[]; pluginsDir: string }>;
-  uninstallDccPlugins?(): Promise<{ removed: string[] }>;
+  dccPluginStatus?(): Promise<Record<'3ds-max' | 'sketchup' | 'blender', { installed: boolean; targets: string[] }>>;
+  installDccPlugins?(provider?: '3ds-max' | 'sketchup' | 'blender'): Promise<{ installed: string[]; notFound: string[]; pluginsDir: string }>;
+  uninstallDccPlugins?(provider?: '3ds-max' | 'sketchup' | 'blender'): Promise<{ removed: string[] }>;
   checkForUpdates?(): Promise<{ currentVersion: string; latestVersion: string; hasUpdate: boolean; notes: string; downloadUrl: string; checkedAt: number }>;
   downloadAndInstallUpdate?(url: string): Promise<{ ok: boolean; installing?: boolean; devMode?: boolean; installerPath?: string }>;
   onUpdateProgress?(callback: (payload: { stage: string; percent: number; receivedBytes: number; totalBytes: number; message?: string }) => void): () => void;
@@ -209,7 +210,6 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
   const [updateInfo, setUpdateInfo] = useState<{ currentVersion: string; latestVersion: string; hasUpdate: boolean; notes: string; downloadUrl: string; checkedAt: number } | null>(null);
   const [updateProgress, setUpdateProgress] = useState<{ stage: string; percent: number; receivedBytes: number; totalBytes: number; message?: string } | null>(null);
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
-  const [pluginInstallResult, setPluginInstallResult] = useState<string>('');
   const dialogRef = useRef<HTMLDialogElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const focusTarget = useRef<string | null>(null);
@@ -239,7 +239,6 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
     { section: 'general', id: 'settings-language', label: t('语言', 'Language'), category: t('通用', 'General'), keywords: '语言 language english 中文 英文' },
     { section: 'general', id: 'settings-theme', label: t('主题', 'Theme'), category: t('通用', 'General'), keywords: '外观 浅色 深色 跟随系统 颜色 theme light dark appearance' },
     { section: 'general', id: 'settings-folder', label: t('默认项目保存位置', 'Default Storage Folder'), category: t('通用', 'General'), keywords: '存储位置 项目库 文件夹 默认 目录 空间 folder storage path' },
-    { section: 'general', id: 'settings-plugins', label: t('建模软件插件', '3D Software Plugins'), category: t('通用', 'General'), keywords: '插件 SketchUp 3ds Max Blender plugin install' },
     { section: 'general', id: 'settings-about', label: t('关于', 'About & Updates'), category: t('通用', 'General'), keywords: '版本 更新 3SI version update' },
     { section: 'agent', id: 'settings-codex', label: 'Codex', category: '3SI Agent', keywords: '智能体 助手 连接 账号 登录 agent codex' },
     { section: 'claude', id: 'settings-claude', label: 'Claude Code', category: '3SI Agent', keywords: '智能体 助手 连接 账号 登录 安装 agent claude' },
@@ -555,47 +554,6 @@ export function DesktopSettings({ section, preferences, cloudProfiles = [], tria
                   {desktop?.openSkillsFolder && <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => desktop.openSkillsFolder!())}><FolderOpen size={14} /> {t('技能目录', 'Skills Folder')}</button>}
                   <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(() => desktop!.openFolder())}><FolderOpen size={14} /> {t('打开', 'Open')}</button>
                   <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(onChooseFolder)}>{t('更改…', 'Change…')}</button>
-                </div>
-              </div>
-              <h3 className="desktop-setting-group">{t('建模软件插件', '3D Software Plugins')}</h3>
-              <div className="desktop-setting-row" id="settings-plugins" tabIndex={-1}>
-                <div className="min-w-0">
-                  <div className="font-medium">{t('视口同步与模型导入插件', 'Viewport Sync & Direct Import Plugins')}</div>
-                  <p className="desktop-settings-muted mt-1 text-xs">
-                    {t(
-                      '安装后请重启 SketchUp、3ds Max 或 Blender。在插件中点「同步当前视口」发送一张画面。AI 建模连接默认关闭，需要时单独开启。',
-                      'Restart SketchUp, 3ds Max or Blender after installation. Click Sync Current Viewport in the plugin to send one frame. Enable AI Modeling separately when needed.',
-                    )}
-                  </p>
-                  {pluginInstallResult && <p className="mt-1.5 text-xs">{pluginInstallResult}</p>}
-                </div>
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  {desktop?.installDccPlugins && <button type="button" className="primary-button" disabled={busy}
-                    onClick={() => void run(async () => {
-                      const res = await desktop.installDccPlugins!();
-                      const okText = res.installed.length
-                        ? t(`已安装到：${res.installed.join('、')}`, `Installed to: ${res.installed.join(', ')}`)
-                        : t('未检测到已安装的建模软件目录', 'No supported 3D software installations detected');
-                      const missText = res.notFound.length
-                        ? t(`（未检测到：${res.notFound.join('、')}）`, ` (Not detected: ${res.notFound.join(', ')})`)
-                        : '';
-                      setPluginInstallResult(`${okText}${missText}`);
-                    })}>
-                    <Plug size={14} /> {t('一键安装插件', 'Install Plugins')}
-                  </button>}
-                  {desktop?.uninstallDccPlugins && <button type="button" className="secondary-button" disabled={busy}
-                    onClick={() => void run(async () => {
-                      const res = await desktop.uninstallDccPlugins!();
-                      setPluginInstallResult(res.removed.length
-                        ? t(`已卸载插件：${res.removed.join('、')}（重启建模软件后生效）`, `Uninstalled from: ${res.removed.join(', ')} (restart 3D app to apply)`)
-                        : t('未检测到已安装的 3SI 建模软件插件', 'No installed 3SI plugins found'));
-                    })}>
-                    {t('一键卸载插件', 'Uninstall Plugins')}
-                  </button>}
-                  {desktop?.openPluginsFolder && <button type="button" className="secondary-button" disabled={busy}
-                    onClick={() => void run(() => desktop.openPluginsFolder!())}>
-                    <FolderOpen size={14} /> {t('打开插件目录', 'Open Plugins Folder')}
-                  </button>}
                 </div>
               </div>
               <h3 className="desktop-setting-group">{t('关于', 'About')}</h3>

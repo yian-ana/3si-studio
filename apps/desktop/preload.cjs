@@ -80,8 +80,9 @@ contextBridge.exposeInMainWorld('threesiDesktop', {
   openFolder: () => invoke('desktop:open-folder'),
   openSkillsFolder: () => invoke('desktop:open-skills-folder'),
   openPluginsFolder: () => invoke('desktop:open-plugins-folder'),
-  installDccPlugins: () => invoke('desktop:install-dcc-plugins'),
-  uninstallDccPlugins: () => invoke('desktop:uninstall-dcc-plugins'),
+  dccPluginStatus: () => invoke('desktop:dcc-plugin-status'),
+  installDccPlugins: (provider) => invoke('desktop:install-dcc-plugins', provider),
+  uninstallDccPlugins: (provider) => invoke('desktop:uninstall-dcc-plugins', provider),
   checkForUpdates: () => invoke('desktop:check-updates'),
   downloadAndInstallUpdate: (url) => invoke('desktop:download-and-install-update', url),
   onUpdateProgress: (callback) => {
